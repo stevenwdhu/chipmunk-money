@@ -177,6 +177,13 @@ const categoryId = ref<number | null>(null)
 const accountId = ref<number | null>(null)
 /** A transfer's other end: an account of the ledger, or null for outside the app. */
 const transferAccountId = ref<number | null>(null)
+/** What a transfer's other end is: one of the ledger's accounts (a bonded record), or a payee outside the app. */
+const otherEnd = ref<'account' | 'payee'>('account')
+const otherEnds = [
+  { value: 'account', label: 'With an account' },
+  { value: 'payee', label: 'With a payee' },
+] as const
+watch(otherEnd, (v) => v === 'payee' && (transferAccountId.value = null))
 /** A new transfer: the side its account is on. One that exists goes by its amount. */
 const direction = ref<'out' | 'in'>('out')
 const directions = [
@@ -221,6 +228,7 @@ function reset(keep = false) {
     const transfer = namesAccount(tx) || (!tx.split && !tx.parts && leftOut(tx.categoryId))
     kind.value = transfer ? 'transfer' : tx.amountMinor > 0 ? 'income' : 'expense'
     transferAccountId.value = tx.transferAccountId
+    otherEnd.value = transfer && !tx.transferAccountId ? 'payee' : 'account'
     feeText.own = { fee: feeAsText(tx.transferFeeMinor), discount: feeAsText(tx.transferDiscountMinor) }
     feeText.pair = { fee: '', discount: '' }
     feesOpen.own = !!(tx.transferFeeMinor || tx.transferDiscountMinor)
@@ -249,6 +257,7 @@ function reset(keep = false) {
       date.value = d.date ?? today.value
       time.value = ''
       transferAccountId.value = null
+      otherEnd.value = 'account'
       direction.value = 'out'
     }
     feeText.own = { fee: '', discount: '' }
@@ -273,7 +282,7 @@ function reset(keep = false) {
 
 /** The fields, to tell whether you changed anything since it opened. */
 const fields = () =>
-  JSON.stringify([kind.value, amountText.value, payee.value, name.value, categoryId.value, accountId.value, transferAccountId.value, date.value, time.value, tags.value, notes.value, parts.value, direction.value, feeText])
+  JSON.stringify([kind.value, amountText.value, payee.value, name.value, categoryId.value, accountId.value, transferAccountId.value, otherEnd.value, date.value, time.value, tags.value, notes.value, parts.value, direction.value, feeText])
 const initial = ref('')
 const dirty = computed(() => !!initial.value && fields() !== initial.value)
 watch(dirty, (d) => (ui.editorDirty = d), { immediate: true })
@@ -498,7 +507,8 @@ function validate() {
   else if (kind.value === 'transfer' && t && (t.amount <= 0 || t.own <= 0 || (otherAccount.value && t.other <= 0))) e.amount = 'The fee and discount leave nothing to transfer'
   if (!payee.value.trim()) e.payee = kind.value === 'transfer' ? 'Describe the transfer' : 'Enter who you paid'
   if (!accountId.value) e.account = 'Pick an account'
-  if (kind.value === 'transfer' && !editing.value && !transferAccountId.value && outsideCategoryId.value === null) e.transfer = 'Add a category left out of totals first, like Transfer.'
+  if (kind.value === 'transfer' && otherEnd.value === 'account' && !transferAccountId.value) e.transfer = 'Pick the account on the other side'
+  else if (kind.value === 'transfer' && !editing.value && !transferAccountId.value && outsideCategoryId.value === null) e.transfer = 'Add a category left out of totals first, like Transfer.'
   if (!date.value) e.date = 'Pick a date'
   // Said in the editor.
   if (kind.value !== 'transfer' && partsCheck.value?.problem) e.parts = partsCheck.value.problem
@@ -707,7 +717,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
               ? 'As the bank or file sent it. Matching and learning go by it, so it stays as it is. Rename the payee to show another name on all its transactions.'
               : undefined
         "
-        >{{ otherAccount ? 'Description' : 'Payee' }}</FieldLabel
+        >{{ kind === 'transfer' && otherEnd === 'account' ? 'Description' : 'Payee' }}</FieldLabel
       >
       <div class="flex items-center gap-2">
         <Input v-if="payeeFixed" id="tx-payee" :model-value="editing!.payee" readonly class="bg-muted/40 text-muted-foreground" />
@@ -717,7 +727,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
           v-model="payee"
           list="tx-payee-options"
           autocomplete="off"
-          :placeholder="otherAccount ? 'Credit card payment' : kind === 'transfer' ? 'Who is on the other end?' : 'Where did the money go?'"
+          :placeholder="kind !== 'transfer' ? 'Where did the money go?' : otherEnd === 'account' ? 'Credit card payment' : 'Who is on the other end?'"
           :aria-invalid="!!errors.payee"
         />
         <Button v-if="editing && kind !== 'transfer' && !renaming && !splitRow" type="button" variant="outline" size="sm" class="h-9 shrink-0" @click="startRename">
@@ -812,7 +822,9 @@ const kinds: Array<{ value: Kind; label: string }> = [
           <p v-if="errors.account" class="text-xs text-destructive">{{ errors.account }}</p>
         </template>
         <template v-else>
-          <AccountSelect id="tx-transfer" v-model="transferAccountId" :exclude="accountId" allow-all all-label="Outside the app" :disabled="!!split" />
+          <SegmentedToggle v-if="!split" v-model="otherEnd" :options="otherEnds" label="What is on the other side" />
+          <AccountSelect v-if="otherEnd === 'account'" id="tx-transfer" v-model="transferAccountId" :exclude="accountId" :disabled="!!split" />
+          <p v-else class="text-xs text-muted-foreground">The payee above is the other side. No record is added for it.</p>
           <p v-if="errors.transfer" class="text-xs text-destructive">{{ errors.transfer }}</p>
           <p v-if="editing?.transferWaiting && otherAccount && otherAccount.id === editing.transferAccountId" class="text-xs text-muted-foreground">
             Waiting for the other side from {{ otherAccount.name }}
