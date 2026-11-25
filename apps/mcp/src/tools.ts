@@ -115,6 +115,19 @@ const amount = z.number().describe('In dollars, e.g. -12.99. Negative is money o
 const categoryRef = z
   .union([z.string(), z.number().int(), z.null()])
   .describe('Category name (e.g. "Groceries") or id. null or "none" leaves it uncategorized.')
+const fee = z.number().min(0).optional()
+const transferFields = {
+  transferFee: fee.describe('In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer between accounts with the same currency. Not counted in reports.'),
+  transferDiscount: fee.describe('In dollars: this side’s discount. See `transferFee`.'),
+  pairFee: fee.describe('In dollars: the other side’s fee, when `transferAccount` names its account.'),
+  pairDiscount: fee.describe('In dollars: the other side’s discount.'),
+}
+const transferBody = (t: { transferFee?: number; transferDiscount?: number; pairFee?: number; pairDiscount?: number }) => ({
+  transferFeeMinor: t.transferFee === undefined ? undefined : toMinor(t.transferFee),
+  transferDiscountMinor: t.transferDiscount === undefined ? undefined : toMinor(t.transferDiscount),
+  pairFeeMinor: t.pairFee === undefined ? undefined : toMinor(t.pairFee),
+  pairDiscountMinor: t.pairDiscount === undefined ? undefined : toMinor(t.pairDiscount),
+})
 const dryRun = z.boolean().default(false).describe('Report what would change without changing anything.')
 const READ: ToolAnnotations = { readOnlyHint: true, openWorldHint: false }
 const WRITE: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
@@ -540,6 +553,12 @@ export const TOOLS: ToolDef[] = [
             tags: z.array(z.string()).max(20).optional(),
             externalId: z.string().min(1).max(200).optional(),
             pending: z.boolean().optional(),
+            transferAccount: nameOrId
+              .optional()
+              .describe(
+                'Makes it a transfer with another account (name or id). A record there that fits (the other direction, the same amount, within 5 days) becomes its other side. With none, it waits for the bank’s record when that account is synced, and otherwise the record is added there. `amount` is this side’s total, fee and discount counted.',
+              ),
+            ...transferFields,
           }),
         )
         .min(1)
@@ -573,6 +592,8 @@ export const TOOLS: ToolDef[] = [
             tags: t.tags ?? [],
             externalId: t.externalId,
             status: t.pending ? 'pending' : 'cleared',
+            transferAccountId: t.transferAccount === undefined ? undefined : lk.account(t.transferAccount).id,
+            ...transferBody(t),
           }
           const res = await ctx.api.postWithStatus<Transaction>(`/ledgers/${l.slug}/transactions`, body)
           ;(res.status === 200 ? alreadyThere : added).push(res.data)
@@ -609,6 +630,13 @@ export const TOOLS: ToolDef[] = [
       notes: z.string().max(1000).nullable().optional(),
       tags: z.array(z.string()).max(20).optional(),
       pending: z.boolean().optional(),
+      transferAccount: nameOrId
+        .nullable()
+        .optional()
+        .describe(
+          'Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: a transfer to or from outside the app. The old other side is deleted when it was entered in the app, and one from a bank or a file stays. A `category` that counts in totals makes a transfer an expense or income again, the same way.',
+        ),
+      ...transferFields,
     }),
     output: z.object({ ledger: z.string(), transaction: transactionView }),
     annotations: { ...WRITE, idempotentHint: true },
@@ -627,6 +655,8 @@ export const TOOLS: ToolDef[] = [
         notes: args.notes,
         tags: args.tags,
         status: args.pending === undefined ? undefined : args.pending ? 'pending' : 'cleared',
+        transferAccountId: args.transferAccount == null ? args.transferAccount : lk.account(args.transferAccount).id,
+        ...transferBody(args),
       })
       const v = viewTransaction(t, lk)
       return { text: `Updated: ${transactionLine(v)}`, data: { ledger: l.slug, transaction: v } }
@@ -668,7 +698,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Set categories',
     description:
-      'Sets the category of many transactions at once, each to its own category. This is how to work through the review queue: it also teaches the app, so the same payee is categorized automatically next time. Try `dryRun: true` first for big changes.',
+      'Sets the category of many transactions at once, each to its own category. This is how to work through the review queue: it also teaches the app, so the same payee is categorized automatically next time. A transfer with another account keeps its category when the new one counts in totals: use update_transaction to make it an expense or income again. Try `dryRun: true` first for big changes.',
     input: z.object({
       ledger,
       assignments: z

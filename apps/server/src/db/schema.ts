@@ -508,6 +508,20 @@ export const transactions = sqliteTable(
     recurringItemId: integer('recurring_item_id').references(() => recurringItems.id, { onDelete: 'set null' }),
     transferPairId: integer('transfer_pair_id'),
     /**
+     * A transfer's fee and discount on this side, both 0 or more. `amountMinor` is what hits the
+     * account (the side's total): money out is the transfer's amount plus the fee less the discount,
+     * money in is the amount less the fee plus the discount. Only on a transfer, and not counted in
+     * reports, which leave transfers out.
+     */
+    transferFeeMinor: integer('transfer_fee_minor').notNull().default(0),
+    transferDiscountMinor: integer('transfer_discount_minor').notNull().default(0),
+    /**
+     * The other account of a transfer, when you named one of the ledger's: set on a bonded side and
+     * on one still waiting for its other side to arrive from a bank. Null for a transfer to outside
+     * the app, for sides the matching bonded by itself, and for anything that isn't a transfer.
+     */
+    transferAccountId: integer('transfer_account_id').references(() => accounts.id, { onDelete: 'set null' }),
+    /**
      * Money in: how much of it is linked to purchases or bills it pays back (not deleted ones), kept by
      * triggers so the transaction_lines view reads it straight from the row.
      */
@@ -567,6 +581,10 @@ export const transactions = sqliteTable(
     index('tx_transfer_pair')
       .on(t.transferPairId)
       .where(sql`${t.transferPairId} IS NOT NULL`),
+    // Transfers that name an account: the ones waiting for their other side, and what an account that goes is named by.
+    index('tx_transfer_account')
+      .on(t.transferAccountId)
+      .where(sql`${t.transferAccountId} IS NOT NULL`),
     // Account-wide on purpose: the bank's id is unique on the account whatever ledger holds the row.
     uniqueIndex('tx_external_id')
       .on(t.accountId, t.externalId)

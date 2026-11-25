@@ -58,6 +58,7 @@ import { useToday } from '@/composables/useToday'
 import { errorMessage } from '@/lib/api'
 import { shortDate } from '@/lib/format'
 import { currentLedger, lapi } from '@/lib/ledger'
+import { feeNote, namesAccount, transferWith } from '@/lib/transfer'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
 import {
@@ -617,7 +618,7 @@ async function accept(tx: Transaction) {
                 <CategoryParts :parts="tx.parts" />
               </TableCell>
               <TableCell v-else-if="col === 'category'" :style="columns.cellStyle(col)" class="max-w-0" @click.stop>
-                <span v-if="tx.transferPairId" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span v-if="namesAccount(tx)" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, accounts.get(tx.transferAccountId ?? -1)?.name)">
                   <ArrowLeftRight class="size-3.5" />{{ categories.get(tx.categoryId ?? -1)?.name ?? 'Transfer' }}
                 </span>
                 <!-- A refund's or payback's is what it pays back's: shown, not changed here. -->
@@ -643,6 +644,7 @@ async function accept(tx: Transaction) {
               <TableCell v-else-if="col === 'amount'" :style="columns.cellStyle(col)" class="max-w-0 truncate text-right">
                 <MoneyText :amount="tx.amountMinor" />
                 <div v-if="netAmount(tx) !== null" class="text-xs text-muted-foreground">net {{ formatMoney(netAmount(tx)!, tx.currency, { signed: true }) }}</div>
+                <div v-if="feeNote(tx)" class="truncate text-xs text-muted-foreground" :title="feeNote(tx)!">{{ feeNote(tx) }}</div>
               </TableCell>
               <TableCell v-else :style="columns.cellStyle(col)" class="max-w-0 truncate text-right text-muted-foreground">
                 <MoneyText v-if="balanceOf(tx) !== null" :amount="balanceOf(tx)!" :colored="false" :class="overdrawn(tx) && 'text-negative'" />

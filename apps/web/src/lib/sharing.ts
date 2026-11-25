@@ -217,6 +217,11 @@ export function toListRow(row: AccountTransaction, accountId: number): ListRow {
     recurringItemId: null,
     transferPairId: null,
     transferMatched: false,
+    // The All ledgers list doesn't send a transfer's other account.
+    transferAccountId: null,
+    transferWaiting: false,
+    transferFeeMinor: row.transferFeeMinor,
+    transferDiscountMinor: row.transferDiscountMinor,
     links: [],
     bankCategory: null,
     status: row.status,

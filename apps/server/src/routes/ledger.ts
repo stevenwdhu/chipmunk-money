@@ -325,7 +325,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Change many transactions',
       description:
-        'Set a category, add or remove tags, accept suggestions, or delete, for up to 1,000 transactions at once. The result lists each change. Try it with `dryRun=true` first.',
+        'Set a category, add or remove tags, accept suggestions, or delete, for up to 1,000 transactions at once. The result lists each change. Try it with `dryRun=true` first. A transfer with another account keeps its category when the new one counts in totals: make it an expense or income again one at a time, with PATCH /transactions/{id}.',
       body: bulkUpdateSchema,
       response: bulkResultSchema,
       dryRun: true,
@@ -368,11 +368,11 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Find refunds and card payments',
       description:
-        'Runs the rules that run after each sync and import over transactions from `since` on (all of them when left out): refunds take their purchase’s category, and money onto a credit card is paired with the withdrawal that paid it, or goes in the card payment category. Only uncategorized transactions and suggestions waiting for review change.',
+        'Runs the rules that run after each sync and import over transactions from `since` on (all of them when left out): refunds take their purchase’s category, and money onto a credit card is paired with the withdrawal that paid it, or goes in the card payment category. Only uncategorized transactions and suggestions waiting for review change. Then transfers bond with their other side: one that names its other account with the record that arrived there, and two records from banks or files that are both in a category left out of totals (the other direction, the same transfer amount, within 5 days).',
       body: transactionMatchSchema,
       response: z.object({
         refunds: z.number().int(),
-        transfers: z.number().int(),
+        transfers: z.number().int().describe('Transfers bonded: card payments with the withdrawal that paid them, and other transfers with their other side.'),
         payments: z.number().int(),
         cleared: z.number().int().describe('Earlier card payment calls that no longer hold (cash back, say), uncategorized again for AI or you.'),
         dryRun: z.boolean(),
@@ -385,7 +385,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       if (!dryRun && clearedIds.length && aiEnabled(c.var.ctx)) void imports.categorizeUncategorized(c.var.ctx, { ids: clearedIds })
       const parts = [
         result.refunds && `${result.refunds} refund${result.refunds === 1 ? '' : 's'}`,
-        result.transfers && `${result.transfers} card payment${result.transfers === 1 ? '' : 's'} paired with the withdrawal that paid ${result.transfers === 1 ? 'it' : 'them'}`,
+        result.transfers && `${result.transfers} transfer${result.transfers === 1 ? '' : 's'} bonded with ${result.transfers === 1 ? 'its other side' : 'their other sides'}`,
         result.payments && `${result.payments} other card payment${result.payments === 1 ? '' : 's'}`,
         result.cleared && `${result.cleared} earlier card payment${result.cleared === 1 ? '' : 's'} that ${result.cleared === 1 ? 'wasn’t' : 'weren’t'}`,
       ].filter(Boolean)

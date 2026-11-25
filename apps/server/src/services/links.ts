@@ -55,7 +55,7 @@ export function linksFor(ctx: AppContext, ids: number[]): Map<number, Transactio
 
 function side(ctx: AppContext, id: number): Side {
   return ctx.q.mustGet<Side>(
-    `SELECT t.id, t.amount_minor, t.currency, t.payee, t.name, t.date, t.transfer_pair_id, t.recurring_item_id, t.category_id, t.category_source,
+    `SELECT t.id, t.amount_minor, t.currency, t.payee, t.name, t.date, coalesce(t.transfer_pair_id, t.transfer_account_id) AS transfer_pair_id, t.recurring_item_id, t.category_id, t.category_source,
        (t.split_of IS NOT NULL OR EXISTS (SELECT 1 FROM transactions g WHERE g.ledger_id = t.ledger_id AND g.split_of = t.id)) AS split
      FROM transactions t WHERE t.id = ? AND t.ledger_id = @ledger AND t.deleted_at IS NULL`,
     'Transaction not found',

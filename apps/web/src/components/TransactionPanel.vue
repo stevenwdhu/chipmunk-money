@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useUiStore } from '@/stores/ui'
 import { titleOf } from '@/lib/payee'
+import { editorDescription } from '@/lib/transfer'
 import TransactionForm from './TransactionForm.vue'
 
 /**
@@ -17,10 +18,7 @@ import TransactionForm from './TransactionForm.vue'
 const ui = useUiStore()
 const form = useTemplateRef<InstanceType<typeof TransactionForm>>('form')
 const title = computed(() => (ui.editing ? 'Edit transaction' : 'Add transaction'))
-const description = computed(() => {
-  if (!ui.editing?.transferPairId) return 'Amounts are in CAD.'
-  return ui.editing.transferMatched ? 'One side of a transfer the app matched. The other side keeps its own details.' : 'Changes apply to both sides of the transfer.'
-})
+const description = computed(() => editorDescription(ui.editing))
 
 // The page is held still on the root element: dialogs lock the body (and turn its pointer events off,
 // which this panel can't have), so neither undoes the other. The scrollbar's room stays, so nothing shifts.

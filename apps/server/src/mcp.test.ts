@@ -197,6 +197,28 @@ describe('MCP server', () => {
     expect((await reader.listTools()).tools.map((t) => t.name)).not.toContain('split_by_category')
   })
 
+  it('makes a transfer with a fee, shows both sides, and makes it an expense again', async () => {
+    const { key, connect, call } = await setup()
+    const agent = await connect(await key('Agent', ['write']))
+    const added = await call(agent, 'add_transactions', {
+      transactions: [{ account: 'TD Chequing', date: '2026-10-02', amount: -1001.5, payee: 'To TFSA', transferAccount: 'Wealthsimple TFSA', transferFee: 1.5 }],
+    })
+    const out = added.data.added[0]
+    expect(out).toMatchObject({ isTransfer: true, transferAccount: 'Wealthsimple TFSA', transferWaiting: false, transferFeeMinor: 150, transferFee: '$1.50', transferDiscountMinor: 0 })
+    expect(added.text).toContain('transfer to Wealthsimple TFSA · including fee $1.50')
+    // The TFSA isn't synced, so the app added its side, without the fee.
+    const other = (await call(agent, 'search_transactions', { query: 'To TFSA', account: 'Wealthsimple TFSA' })).data.transactions[0]
+    expect(other).toMatchObject({ amountMinor: 100_000, transferAccount: 'TD Chequing', transferFeeMinor: 0 })
+    // A discount on the other side changes its total, and the side entered here follows.
+    const discounted = await call(agent, 'update_transaction', { id: out.id, pairDiscount: 5 })
+    expect(discounted.isError).toBe(false)
+    expect((await call(agent, 'get_transaction', { id: other.id })).data.transaction).toMatchObject({ amountMinor: 100_500, transferDiscount: '$5.00' })
+    // A category that counts makes it an expense: the side entered here goes.
+    const expense = (await call(agent, 'update_transaction', { id: out.id, category: 'Groceries' })).data.transaction
+    expect(expense).toMatchObject({ isTransfer: false, transferAccount: null, transferFeeMinor: 0, amountMinor: -100_150 })
+    expect((await call(agent, 'get_transaction', { id: other.id })).isError).toBe(true)
+  })
+
   it('answers questions with summaries and reports', async () => {
     const { key, connect, call } = await setup()
     const agent = await connect(await key('Reader', ['read']))

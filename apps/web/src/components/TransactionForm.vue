@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useTemplateRef, watch } from 'vue'
 import { watchDebounced } from '@vueuse/core'
 import { toast } from 'vue-sonner'
 import { Loader2, Sparkles, Trash2 } from '@lucide/vue'
@@ -12,6 +12,7 @@ import CategoryPicker from '@/components/CategoryPicker.vue'
 import FieldLabel from '@/components/FieldLabel.vue'
 import PaybackDialog from '@/components/PaybackDialog.vue'
 import RefundPicker from '@/components/RefundPicker.vue'
+import SegmentedToggle from '@/components/SegmentedToggle.vue'
 import MoveToMenu from '@/components/sharing/MoveToMenu.vue'
 import SplitPaymentDialog from '@/components/sharing/SplitPaymentDialog.vue'
 import TagInput from '@/components/TagInput.vue'
@@ -40,6 +41,7 @@ import { money } from '@/lib/format'
 import { checkLines, partLines, type PartLine } from '@/lib/parts'
 import { currentLedger, lapi } from '@/lib/ledger'
 import { titleOf } from '@/lib/payee'
+import { namesAccount, sideTotal, transferAmount } from '@/lib/transfer'
 import { MOVE_SPLIT, SHARES_OVER, sharedNote, sharesFor, splitLock } from '@/lib/sharing'
 import { cn } from '@/lib/utils'
 import { useUiStore, type QuickAddDefaults } from '@/stores/ui'
@@ -130,7 +132,6 @@ async function notPartOfItem() {
     toast.error(errorMessage(err))
   }
 }
-const isTransferEdit = computed(() => !!editing.value?.transferPairId)
 /** Money in linked in full (a refund, a payback) has the category of what it pays back: shown greyed out, never changed here. */
 const isRefund = computed(() => editing.value?.categorySource === 'linked')
 /** A refund of one purchase has that purchase's name (and follows it), so it isn't yours to change. */
@@ -174,7 +175,20 @@ const payee = ref('')
 const name = ref('')
 const categoryId = ref<number | null>(null)
 const accountId = ref<number | null>(null)
+/** A transfer's other end: an account of the ledger, or null for outside the app. */
 const transferAccountId = ref<number | null>(null)
+/** A new transfer: the side its account is on. One that exists goes by its amount. */
+const direction = ref<'out' | 'in'>('out')
+const directions = [
+  { value: 'out', label: 'Out of this account' },
+  { value: 'in', label: 'Into this account' },
+] as const
+/** Each side's fee and discount as typed (`pair`: the other side's), and whether its fields are open. */
+const feeText = reactive({ own: { fee: '', discount: '' }, pair: { fee: '', discount: '' } })
+const feesOpen = reactive({ own: false, pair: false })
+const asText = (minor: number) => (minor / 100).toFixed(2)
+const feeAsText = (minor: number) => (minor ? asText(minor) : '')
+const leftOut = (id: number | null) => !!categoriesById.value.get(id ?? -1)?.excludeFromTotals
 const date = ref('')
 /** Its time of day (HH:MM), if you know it: orders a day's transactions. */
 const time = ref('')
@@ -202,8 +216,18 @@ function lastAccount(): number | null {
 function reset(keep = false) {
   const tx = editing.value
   if (tx) {
-    kind.value = tx.transferPairId ? 'transfer' : tx.amountMinor > 0 ? 'income' : 'expense'
-    amountText.value = (Math.abs(tx.amountMinor) / 100).toFixed(2)
+    // A transfer: with another account, or to or from outside the app, which a category left out of
+    // totals says. A row of a split between ledgers is in such a category too, and changes it here.
+    const transfer = namesAccount(tx) || (!tx.split && !tx.parts && leftOut(tx.categoryId))
+    kind.value = transfer ? 'transfer' : tx.amountMinor > 0 ? 'income' : 'expense'
+    transferAccountId.value = tx.transferAccountId
+    feeText.own = { fee: feeAsText(tx.transferFeeMinor), discount: feeAsText(tx.transferDiscountMinor) }
+    feeText.pair = { fee: '', discount: '' }
+    feesOpen.own = !!(tx.transferFeeMinor || tx.transferDiscountMinor)
+    feesOpen.pair = false
+    // Entered here, a transfer's amount is typed. From a bank or a file, its total is.
+    const total = Math.abs(tx.amountMinor)
+    amountText.value = asText(transfer && tx.origin === 'manual' ? transferAmount(total, tx.amountMinor > 0, tx.transferFeeMinor, tx.transferDiscountMinor) : total)
     payee.value = tx.payee
     name.value = tx.name ?? ''
     categoryId.value = tx.categoryId
@@ -225,7 +249,11 @@ function reset(keep = false) {
       date.value = d.date ?? today.value
       time.value = ''
       transferAccountId.value = null
+      direction.value = 'out'
     }
+    feeText.own = { fee: '', discount: '' }
+    feeText.pair = { fee: '', discount: '' }
+    feesOpen.own = feesOpen.pair = false
     amountText.value = d.amountMinor ? (Math.abs(d.amountMinor) / 100).toFixed(2) : ''
     payee.value = d.payee ?? ''
     name.value = ''
@@ -238,13 +266,14 @@ function reset(keep = false) {
   }
   errors.value = {}
   initial.value = fields()
+  fillPair()
   // An existing one already has its suggestion (from when it came in): it's shown, not asked again.
   askedFor = tx ? suggestionKey() : ''
 }
 
 /** The fields, to tell whether you changed anything since it opened. */
 const fields = () =>
-  JSON.stringify([kind.value, amountText.value, payee.value, name.value, categoryId.value, accountId.value, transferAccountId.value, date.value, time.value, tags.value, notes.value, parts.value])
+  JSON.stringify([kind.value, amountText.value, payee.value, name.value, categoryId.value, accountId.value, transferAccountId.value, date.value, time.value, tags.value, notes.value, parts.value, direction.value, feeText])
 const initial = ref('')
 const dirty = computed(() => !!initial.value && fields() !== initial.value)
 watch(dirty, (d) => (ui.editorDirty = d), { immediate: true })
@@ -273,8 +302,17 @@ const canSplit = computed(() => {
 
 // The note for a shared account whose balances another ledger carries: for the account picked, the
 // one it was on, and the other side of a transfer.
-const someShared = computed(() => [...accountsById.value.values()].some((a) => a.sharing && a.sharing.opening.slug !== currentLedger.value))
-const pair = useTransaction(() => (someShared.value ? (editing.value?.transferPairId ?? null) : null))
+const pair = useTransaction(() => editing.value?.transferPairId ?? null)
+/** The other side's fee and discount, once it's read: not a change of yours. */
+function fillPair() {
+  const p = pair.data.value
+  if (!p || p.id !== editing.value?.transferPairId) return
+  const clean = !dirty.value
+  feeText.pair = { fee: feeAsText(p.transferFeeMinor), discount: feeAsText(p.transferDiscountMinor) }
+  feesOpen.pair = !!(p.transferFeeMinor || p.transferDiscountMinor)
+  if (clean) initial.value = fields()
+}
+watch(() => pair.data.value, fillPair)
 const sharedAccountNote = computed(() =>
   sharedNote(
     [accountId.value, editing.value?.accountId, kind.value === 'transfer' ? transferAccountId.value : null, pair.data.value?.accountId].map((id) =>
@@ -284,14 +322,98 @@ const sharedAccountNote = computed(() =>
   ),
 )
 
-const amountMinor = computed(() => {
+const typedMinor = computed(() => {
   const v = parseMoney(amountText.value)
-  if (v === null) return null
-  const abs = Math.abs(v)
-  // An edited transfer keeps its direction: money in on the receiving side (a card payment, say).
-  if (kind.value === 'transfer' && editing.value) return editing.value.amountMinor > 0 ? abs : -abs
-  return kind.value === 'income' ? abs : -abs
+  return v === null ? null : Math.abs(v)
 })
+
+// A transfer: one amount, and two sides with a fee, a discount and a total each (lib/transfer.ts).
+/** This side receives. An edited one keeps its direction: money in on the receiving side (a card payment, say). */
+const ownIn = computed(() => (editing.value ? editing.value.amountMinor > 0 : direction.value === 'in'))
+const otherAccount = computed(() => (kind.value === 'transfer' && transferAccountId.value ? accountsById.value.get(transferAccountId.value) : undefined))
+/** A fee and a discount need both accounts in one currency. */
+const feesAllowed = computed(() => !otherAccount.value || otherAccount.value.currency === accountsById.value.get(accountId.value ?? -1)?.currency)
+/** From a bank or a file, its total is what the bank says: that's typed (a correction), and the amount is worked out. */
+const ownFixed = computed(() => !!editing.value && editing.value.origin !== 'manual')
+/** Its other side, while it stays the other side: still a transfer with that account. */
+const keptPair = computed(() => {
+  const p = pair.data.value
+  return kind.value === 'transfer' && p && p.id === editing.value?.transferPairId && p.accountId === transferAccountId.value ? p : null
+})
+/** The other side is a bank's or a file's: its total never changes from here, so the amount comes from it. */
+const pairFixed = computed(() => !!keptPair.value && keptPair.value.origin !== 'manual')
+const amountWorked = computed(() => kind.value === 'transfer' && (ownFixed.value || pairFixed.value))
+/** The four fees and discounts in minor units: 0 when empty or not allowed, null when one isn't a number of 0 or more. */
+const fees = computed(() => {
+  const n = (text: string, on = true) => {
+    const v = on && text.trim() ? parseMoney(text) : 0
+    return v === null || v < 0 ? null : v
+  }
+  const [fee, discount, pairFee, pairDiscount] = [
+    n(feeText.own.fee, feesAllowed.value),
+    n(feeText.own.discount, feesAllowed.value),
+    n(feeText.pair.fee, feesAllowed.value && !!otherAccount.value),
+    n(feeText.pair.discount, feesAllowed.value && !!otherAccount.value),
+  ]
+  return fee === null || discount === null || pairFee === null || pairDiscount === null ? null : { fee, discount, pairFee, pairDiscount }
+})
+/** The transfer's amount and each side's total, all above zero when it's right. Null until the numbers are there. */
+const transfer = computed(() => {
+  const f = fees.value
+  if (!f) return null
+  const pairTotal = pairFixed.value ? Math.abs(keptPair.value!.amountMinor) : null
+  const amount = ownFixed.value
+    ? typedMinor.value === null ? null : transferAmount(typedMinor.value, ownIn.value, f.fee, f.discount)
+    : pairTotal !== null ? transferAmount(pairTotal, !ownIn.value, f.pairFee, f.pairDiscount) : typedMinor.value
+  if (amount === null) return null
+  return {
+    amount,
+    own: ownFixed.value ? typedMinor.value! : sideTotal(amount, ownIn.value, f.fee, f.discount),
+    other: pairTotal ?? sideTotal(amount, !ownIn.value, f.pairFee, f.pairDiscount),
+  }
+})
+/** The two sides in the order they show: out, then in. */
+const sides = computed(() => {
+  const own = { key: 'own' as const, label: ownIn.value ? 'Transfer in' : 'Transfer out', fees: feesAllowed.value, total: transfer.value?.own ?? null }
+  const other = { key: 'pair' as const, label: ownIn.value ? 'Transfer out' : 'Transfer in', fees: feesAllowed.value && !!otherAccount.value, total: transfer.value?.other ?? null }
+  return ownIn.value ? [other, own] : [own, other]
+})
+/** Saving deletes its other side, a record entered in the app, when the two stop being one transfer: the account it's in. */
+const deletesOther = computed(() => {
+  const p = pair.data.value
+  if (!p || p.id !== editing.value?.transferPairId || p.origin !== 'manual' || keptPair.value) return null
+  return accountsById.value.get(p.accountId)?.name ?? 'the other account'
+})
+/** The category of a new transfer to or from outside the app: Transfer, or the first one left out of totals. */
+const outsideCategoryId = computed(() => {
+  const out = [...categoriesById.value.values()].filter((c) => c.excludeFromTotals && !c.archived)
+  return (out.find((c) => c.name === 'Transfer') ?? out[0])?.id ?? null
+})
+
+/** What hits the account, signed: a transfer's is its own side's total. */
+const amountMinor = computed(() => {
+  if (kind.value === 'transfer') return transfer.value ? (ownIn.value ? transfer.value.own : -transfer.value.own) : null
+  if (typedMinor.value === null) return null
+  return kind.value === 'income' ? typedMinor.value : -typedMinor.value
+})
+
+function setKind(k: Kind) {
+  const was = kind.value
+  if (k === was) return
+  // What hits the account stays as it is when a fee or discount comes into it or goes out of it.
+  const total = was === 'transfer' ? (transfer.value?.own ?? null) : typedMinor.value
+  const worked = pairFixed.value
+  kind.value = k
+  if ((k === 'transfer') === (was === 'transfer')) return
+  // An expense or income counts in totals, which a transfer's category doesn't.
+  if (k !== 'transfer' && leftOut(categoryId.value)) {
+    categoryId.value = null
+    categoryTouched.value = false
+  }
+  const f = fees.value
+  if (total === null || !f || ownFixed.value || !(f.fee || f.discount || worked)) return
+  amountText.value = asText(k === 'transfer' ? transferAmount(total, ownIn.value, f.fee, f.discount) : total)
+}
 
 const payeeOptions = usePayeeOptions()
 
@@ -370,10 +492,13 @@ const suggestionText = computed(() => {
 
 function validate() {
   const e: Record<string, string> = {}
-  if (amountMinor.value === null || amountMinor.value === 0) e.amount = 'Enter an amount'
+  const t = transfer.value
+  if (kind.value === 'transfer' && !fees.value) e.amount = 'A fee or a discount is a number, 0 or more'
+  else if (amountMinor.value === null || amountMinor.value === 0) e.amount = 'Enter an amount'
+  else if (kind.value === 'transfer' && t && (t.amount <= 0 || t.own <= 0 || (otherAccount.value && t.other <= 0))) e.amount = 'The fee and discount leave nothing to transfer'
   if (!payee.value.trim()) e.payee = kind.value === 'transfer' ? 'Describe the transfer' : 'Enter who you paid'
   if (!accountId.value) e.account = 'Pick an account'
-  if (kind.value === 'transfer' && !isTransferEdit.value && !transferAccountId.value) e.transfer = 'Pick the account the money goes to'
+  if (kind.value === 'transfer' && !editing.value && !transferAccountId.value && outsideCategoryId.value === null) e.transfer = 'Add a category left out of totals first, like Transfer.'
   if (!date.value) e.date = 'Pick a date'
   // Said in the editor.
   if (kind.value !== 'transfer' && partsCheck.value?.problem) e.parts = partsCheck.value.problem
@@ -392,6 +517,22 @@ const datetime = () => {
 }
 const nameChanged = computed(() => (name.value.trim() || null) !== (editing.value?.name ?? null))
 
+/**
+ * A transfer's fees and discounts as the server takes them. The other side's only when you gave it
+ * some or it's there already: left out, a record found in that account keeps its own.
+ */
+function feeFields() {
+  const f = fees.value
+  if (!f) return {}
+  // Accounts in two currencies: a fee or discount it had goes, or the server refuses the other account.
+  if (!feesAllowed.value) return { transferFeeMinor: 0, transferDiscountMinor: 0 }
+  return {
+    transferFeeMinor: f.fee,
+    transferDiscountMinor: f.discount,
+    ...(otherAccount.value && (keptPair.value || f.pairFee || f.pairDiscount) ? { pairFeeMinor: f.pairFee, pairDiscountMinor: f.pairDiscount } : {}),
+  }
+}
+
 /** Saves it: true when it did (and the form is done, unless adding another). */
 async function save(addAnother = false): Promise<boolean> {
   if (!validate()) return false
@@ -403,6 +544,9 @@ async function save(addAnother = false): Promise<boolean> {
     }
     if (editing.value) {
       const before = editing.value
+      // A transfer with an account takes the ledger's transfer category by itself. One to or from outside
+      // the app is said so, unless it's one already (then its category is sent as it is, which accepts a suggested one).
+      const wasOutside = !namesAccount(before) && leftOut(before.categoryId)
       const saved = await m.update.mutateAsync({
         id: editing.value.id,
         accountId: accountId.value!,
@@ -414,13 +558,24 @@ async function save(addAnother = false): Promise<boolean> {
         notes: notes.value.trim() || null,
         tags: tags.value,
         // A refund's is its purchase's (sent as it is, saving accepts it when it's waiting for review).
-        ...(isTransferEdit.value
-          ? {}
+        ...(kind.value === 'transfer'
+          ? {
+              ...(transferAccountId.value
+                ? transferAccountId.value !== before.transferAccountId || before.transferWaiting ? { transferAccountId: transferAccountId.value } : {}
+                : wasOutside ? { categoryId: before.categoryId } : { transferAccountId: null }),
+              ...feeFields(),
+            }
           : parts.value
             ? partsChanged(before) ? { parts: partsInput() } : {}
-            : { categoryId: isRefund.value ? before.categoryId : categoryId.value }),
+            : {
+                categoryId: isRefund.value ? before.categoryId : categoryId.value,
+                // In a category left out of totals it's a transfer still, to or from outside the app: its other side goes.
+                // In any other it's no transfer any more, said so in case the category is the one it had.
+                ...(namesAccount(before) ? (leftOut(categoryId.value) ? { transferAccountId: null } : { transferPairId: null }) : {}),
+              }),
       })
       const said = [
+        saved.transferWaiting && !before.transferWaiting && `It waits for its other side from ${accountsById.value.get(saved.transferAccountId ?? -1)?.name ?? 'the bank'}.`,
         saved.correctedAt && !before.correctedAt && 'You corrected the bank’s data, so bank syncs leave its amount and date alone.',
         // A recurring item's payments share one category.
         saved.recurringItemId && !saved.parts && saved.categoryId !== before.categoryId && 'Its recurring item’s other payments have the new category too.',
@@ -429,7 +584,7 @@ async function save(addAnother = false): Promise<boolean> {
       ].filter(Boolean)
       toast.success('Transaction saved', { description: said.length ? said.join(' ') : undefined })
       // Nothing is learned from a split into categories.
-      if (saved.categorySource !== 'linked' && !saved.parts && (saved.categoryId !== before.categoryId || before.needsReview)) ui.askAboutPayee(saved)
+      if (kind.value !== 'transfer' && saved.categorySource !== 'linked' && !saved.parts && (saved.categoryId !== before.categoryId || before.needsReview)) ui.askAboutPayee(saved)
       emit('done')
       return true
     }
@@ -440,10 +595,11 @@ async function save(addAnother = false): Promise<boolean> {
       amountMinor: amountMinor.value!,
       payee: payee.value.trim(),
       name: kind.value === 'transfer' ? null : name.value.trim() || null,
-      categoryId: kind.value === 'transfer' ? null : categoryId.value,
+      categoryId: kind.value !== 'transfer' ? categoryId.value : transferAccountId.value ? null : outsideCategoryId.value,
       notes: notes.value.trim() || null,
       tags: tags.value,
       transferAccountId: kind.value === 'transfer' ? transferAccountId.value : null,
+      ...(kind.value === 'transfer' ? feeFields() : {}),
       ...(kind.value !== 'transfer' && parts.value ? { parts: partsInput() } : {}),
     })
     toast.success(`Added ${formatMoney(created.amountMinor)} · ${titleOf(created)}`, {
@@ -494,21 +650,21 @@ const kinds: Array<{ value: Kind; label: string }> = [
         <template v-if="splitRow">Its name, notes and tags are yours to change, and its category to another one left out of totals.</template>
       </p>
     </div>
-    <div v-if="!isTransferEdit" class="grid grid-cols-3 rounded-lg bg-muted p-1" role="radiogroup" aria-label="Type">
+    <div class="grid grid-cols-3 rounded-lg bg-muted p-1" role="radiogroup" aria-label="Type">
       <button
         v-for="k in kinds"
         :key="k.value"
         type="button"
         role="radio"
         :aria-checked="kind === k.value"
-        :disabled="(!!editing && k.value === 'transfer') || splitRow"
+        :disabled="splitRow || (!!split && (k.value === 'transfer') !== (kind === 'transfer'))"
         :class="
           cn(
             'rounded-md py-1.5 text-sm font-medium transition-colors disabled:opacity-40',
             kind === k.value ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground',
           )
         "
-        @click="kind = k.value"
+        @click="setKind(k.value)"
       >
         {{ k.label }}
       </button>
@@ -525,15 +681,19 @@ const kinds: Array<{ value: Kind; label: string }> = [
         <Input
           id="tx-amount"
           ref="amountInput"
-          v-model="amountText"
+          :model-value="amountWorked ? (transfer ? asText(transfer.amount) : '') : amountText"
           inputmode="decimal"
           autocomplete="off"
           placeholder="0.00"
-          :readonly="splitRow"
-          :class="cn('h-12 pl-9 text-xl font-semibold tabular', splitRow && 'bg-muted/40 text-muted-foreground')"
+          :readonly="splitRow || amountWorked"
+          :class="cn('h-12 pl-9 text-xl font-semibold tabular', (splitRow || amountWorked) && 'bg-muted/40 text-muted-foreground')"
           :aria-invalid="!!errors.amount"
+          @update:model-value="(v) => (amountText = String(v))"
         />
       </div>
+      <p v-if="amountWorked" class="text-xs text-muted-foreground">
+        Worked out from the total {{ ownFixed ? 'below, which is the bank’s or the file’s' : 'of the other side, which is the bank’s or the file’s' }}.
+      </p>
       <p v-if="errors.amount" class="text-xs text-destructive">{{ errors.amount }}</p>
     </div>
 
@@ -547,7 +707,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
               ? 'As the bank or file sent it. Matching and learning go by it, so it stays as it is. Rename the payee to show another name on all its transactions.'
               : undefined
         "
-        >{{ kind === 'transfer' ? 'Description' : 'Payee' }}</FieldLabel
+        >{{ otherAccount ? 'Description' : 'Payee' }}</FieldLabel
       >
       <div class="flex items-center gap-2">
         <Input v-if="payeeFixed" id="tx-payee" :model-value="editing!.payee" readonly class="bg-muted/40 text-muted-foreground" />
@@ -557,7 +717,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
           v-model="payee"
           list="tx-payee-options"
           autocomplete="off"
-          :placeholder="kind === 'transfer' ? 'Credit card payment' : 'Where did the money go?'"
+          :placeholder="otherAccount ? 'Credit card payment' : kind === 'transfer' ? 'Who is on the other end?' : 'Where did the money go?'"
           :aria-invalid="!!errors.payee"
         />
         <Button v-if="editing && kind !== 'transfer' && !renaming && !splitRow" type="button" variant="outline" size="sm" class="h-9 shrink-0" @click="startRename">
@@ -637,18 +797,59 @@ const kinds: Array<{ value: Kind; label: string }> = [
       <p v-if="editing?.bankCategory" class="text-xs text-muted-foreground">Your bank’s category: {{ editing.bankCategory }}</p>
     </div>
 
-    <div :class="cn('grid gap-3', kind === 'transfer' && !isTransferEdit && 'grid-cols-2')">
-      <div class="grid min-w-0 gap-1.5">
-        <Label for="tx-account">{{ kind !== 'transfer' ? 'Account' : (editing?.amountMinor ?? 0) > 0 ? 'To' : 'From' }}</Label>
-        <AccountSelect id="tx-account" v-model="accountId" :exclude="kind === 'transfer' ? transferAccountId : null" :disabled="!!split" />
-        <p v-if="errors.account" class="text-xs text-destructive">{{ errors.account }}</p>
-      </div>
-      <div v-if="kind === 'transfer' && !isTransferEdit" class="grid min-w-0 gap-1.5">
-        <Label for="tx-transfer">To</Label>
-        <AccountSelect id="tx-transfer" v-model="transferAccountId" :exclude="accountId" />
-        <p v-if="errors.transfer" class="text-xs text-destructive">{{ errors.transfer }}</p>
-      </div>
+    <div v-if="kind !== 'transfer'" class="grid min-w-0 gap-1.5">
+      <Label for="tx-account">Account</Label>
+      <AccountSelect id="tx-account" v-model="accountId" :disabled="!!split" />
+      <p v-if="errors.account" class="text-xs text-destructive">{{ errors.account }}</p>
     </div>
+    <!-- A transfer: its two sides, out then in. One is this transaction's account, the other an account or outside the app. -->
+    <template v-else>
+      <SegmentedToggle v-if="!editing" v-model="direction" :options="directions" label="Which way the money goes" />
+      <div v-for="s in sides" :key="s.key" class="grid min-w-0 gap-2 rounded-md border p-3" role="group" :aria-label="s.label">
+        <Label :for="s.key === 'own' ? 'tx-account' : 'tx-transfer'">{{ s.label }}</Label>
+        <template v-if="s.key === 'own'">
+          <AccountSelect id="tx-account" v-model="accountId" :exclude="transferAccountId" :disabled="!!split" />
+          <p v-if="errors.account" class="text-xs text-destructive">{{ errors.account }}</p>
+        </template>
+        <template v-else>
+          <AccountSelect id="tx-transfer" v-model="transferAccountId" :exclude="accountId" allow-all all-label="Outside the app" :disabled="!!split" />
+          <p v-if="errors.transfer" class="text-xs text-destructive">{{ errors.transfer }}</p>
+          <p v-if="editing?.transferWaiting && otherAccount && otherAccount.id === editing.transferAccountId" class="text-xs text-muted-foreground">
+            Waiting for the other side from {{ otherAccount.name }}
+          </p>
+        </template>
+        <template v-if="s.fees">
+          <button
+            type="button"
+            class="self-start text-xs text-primary underline-offset-4 hover:underline"
+            :aria-expanded="feesOpen[s.key]"
+            @click="feesOpen[s.key] = !feesOpen[s.key]"
+          >
+            Fee or discount
+          </button>
+          <div v-if="feesOpen[s.key]" class="grid grid-cols-2 gap-3">
+            <div class="grid min-w-0 gap-1.5">
+              <Label :for="`tx-${s.key}-fee`">Fee</Label>
+              <Input :id="`tx-${s.key}-fee`" v-model="feeText[s.key].fee" inputmode="decimal" autocomplete="off" placeholder="0.00" class="tabular" />
+            </div>
+            <div class="grid min-w-0 gap-1.5">
+              <Label :for="`tx-${s.key}-discount`">Discount</Label>
+              <Input :id="`tx-${s.key}-discount`" v-model="feeText[s.key].discount" inputmode="decimal" autocomplete="off" placeholder="0.00" class="tabular" />
+            </div>
+          </div>
+        </template>
+        <div v-if="s.key === 'own' || otherAccount" class="flex items-center justify-between gap-3 text-sm">
+          <template v-if="s.key === 'own' && ownFixed">
+            <Label for="tx-total">Total</Label>
+            <Input id="tx-total" v-model="amountText" inputmode="decimal" autocomplete="off" placeholder="0.00" :readonly="!!split" class="h-8 w-32 text-right tabular" />
+          </template>
+          <template v-else>
+            <span class="text-muted-foreground">Total</span>
+            <span class="font-medium tabular">{{ s.total === null ? '—' : money(s.total) }}</span>
+          </template>
+        </div>
+      </div>
+    </template>
 
     <div class="grid grid-cols-2 gap-3">
       <div class="grid min-w-0 gap-1.5">
@@ -716,6 +917,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
     </template>
 
     <p v-if="sharedAccountNote" class="text-xs text-muted-foreground">{{ sharedAccountNote }}</p>
+    <p v-if="deletesOther" class="text-sm text-amber-700 dark:text-amber-400">Saving deletes the other side of this transfer, the record in {{ deletesOther }}.</p>
     <div class="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:items-center">
       <Button
         v-if="editing"

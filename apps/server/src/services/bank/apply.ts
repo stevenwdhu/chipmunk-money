@@ -3,6 +3,7 @@ import { historySuggestion } from '../categorize'
 import type { BankRow } from '../account-rows'
 import type { AppContext, CtxOf } from '../context'
 import type { ActivityActor } from '../activity'
+import { followBankSide } from '../matching'
 import { matchRecurring, paidOff, recalculateRecurring } from '../recurring'
 import { isSplitIntoCategories, learnOwn } from '../category-splits'
 import { followBankPayee } from '../payee-names'
@@ -61,7 +62,7 @@ function couldBePosted(pending: LocalRow, r: RemoteTransaction, key: string) {
 function sameTransaction(local: LocalRow, r: RemoteTransaction, key: string) {
   if (local.amount !== r.amountMinor || Math.abs(daysBetween(local.date, r.date)) > 3) return false
   // A transfer you recorded rarely has the bank's wording ("PAYMENT - THANK YOU"), so the amount and date are enough.
-  if (local.transferPairId !== null) return true
+  if (local.transferPairId !== null || local.transferAccountId !== null) return true
   return local.payeeKey === key || payeeSimilarity(local.payeeKey, key) >= 0.5
 }
 
@@ -198,6 +199,8 @@ export function applyRemoteTransactions(
     // An amount that undid its split into categories: the category it keeps is yours, and its payee learns it again.
     if (wasSplit && !isSplitIntoCategories(at, row.id)) learnOwn(at, row.id, 1)
     followBankPayee(at, row, r.payee)
+    // The other side of its transfer, when that one was entered here, stays in step.
+    if (row.transferPairId !== null) followBankSide(at, row.id)
     if (row.splitPayment) following.set(row.id, row)
     // No longer pending: a recurring item of its ledger takes it now, as it would a new one.
     if (row.status === 'pending' && !r.pending) {

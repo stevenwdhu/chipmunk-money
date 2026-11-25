@@ -849,6 +849,31 @@ describe('moving transactions: a recurring item goes with its payments', () => {
   })
 })
 
+describe('moving a transfer', () => {
+  it('takes the other account off a row that moves and off the side that stays, with a fee only where it’s a transfer still', async () => {
+    const w = world()
+    const chequing = makeAccount(w.personal, 'Chequing')
+    const out = await createTransaction(
+      w.personal,
+      transactionCreateSchema.parse({ accountId: chequing, date: '2026-09-20', amountMinor: -10_100, payee: 'Visa payment', transferAccountId: w.visa, transferFeeMinor: 100, pairFeeMinor: 50 }),
+      { useAi: false },
+    )
+    const paid = out.transferPairId!
+    expect(getTransaction(w.personal, paid)).toMatchObject({ amountMinor: 9_950, transferAccountId: chequing, transferFeeMinor: 50 })
+    // One that names Chequing and still waits, with a fee, in a category that counts in Family.
+    const waiting = w.row(w.personal, '2026-09-21', 2_000, { category: 'Groceries' })
+    w.personal.q.run('UPDATE transactions SET transfer_account_id = ?, transfer_fee_minor = 10 WHERE id = ? AND ledger_id = @ledger', chequing, waiting)
+    expect(getTransaction(w.personal, waiting).transferWaiting).toBe(true)
+
+    w.move(w.personal, [paid, waiting], w.family)
+    // Family doesn't have Chequing: neither row names it there.
+    expect(getTransaction(w.family, paid)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 50, amountMinor: 9_950 })
+    expect(getTransaction(w.family, waiting)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 0, amountMinor: 2_000 })
+    expect(getTransaction(w.personal, out.id)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 100 })
+    w.check()
+  })
+})
+
 describe('moving transactions: dry runs and balances', () => {
   it('reports in a dry run what the move does, and changes nothing in either ledger', () => {
     const w = world()

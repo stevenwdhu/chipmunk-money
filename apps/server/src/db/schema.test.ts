@@ -117,6 +117,37 @@ describe('guard triggers', () => {
     update('transfer_pair_id', w.a.refund)
   })
 
+  it('keep the account a transfer names to its ledger’s, from either side, and let go of it when the account goes', () => {
+    const w = world()
+    const names = (ledger: string, account: number, named: number) =>
+      w.run("INSERT INTO transactions (ledger_id, account_id, date, amount_minor, payee, payee_key, transfer_account_id) VALUES (?, ?, '2026-09-01', -100, 'x', 'x', ?)", ledger, account, named)
+    expect(() => names('A', w.a.account, w.b.account)).toThrow(CROSS)
+    const id = names('A', w.a.account, w.a.savings).lastInsertRowid
+    expect(() => w.run('UPDATE transactions SET transfer_account_id = ? WHERE id = ?', w.b.account, id)).toThrow(CROSS)
+    expect(() => w.run("UPDATE transactions SET ledger_id = 'B', account_id = ? WHERE id = ?", w.b.account, id)).toThrow()
+
+    // A's card shared with B: B's transfer may name it, and B's member row stays while one does.
+    w.run("INSERT INTO account_ledgers (ledger_id, account_id, institution_id) VALUES ('B', ?, ?)", w.a.account, w.b.institution)
+    const theirs = names('B', w.b.savings, w.a.account).lastInsertRowid
+    expect(() => w.run("DELETE FROM account_ledgers WHERE ledger_id = 'B' AND account_id = ?", w.a.account)).toThrow('the ledger still uses the account')
+    w.run('UPDATE transactions SET transfer_account_id = NULL WHERE id = ?', theirs)
+    w.run("DELETE FROM account_ledgers WHERE ledger_id = 'B' AND account_id = ?", w.a.account)
+
+    // An account inserted after a row of another ledger that names it.
+    w.sqlite.transaction(() => {
+      w.sqlite.pragma('defer_foreign_keys = ON')
+      w.run('UPDATE transactions SET transfer_account_id = 9999 WHERE id = ?', id)
+      expect(() => w.run("INSERT INTO accounts (id, ledger_id, name, type, institution_id) VALUES (9999, 'B', 'Late', 'cash', ?)", w.b.institution)).toThrow(CROSS)
+      w.run('UPDATE transactions SET transfer_account_id = ? WHERE id = ?', w.a.savings, id)
+    })()
+
+    // The account deleted: the transfer that named it names none.
+    w.run('DELETE FROM transactions WHERE account_id = ? AND id <> ?', w.a.savings, id)
+    w.run('DELETE FROM recurring_items WHERE account_id = ?', w.a.savings)
+    w.run('DELETE FROM accounts WHERE id = ?', w.a.savings)
+    expect(w.all('SELECT transfer_account_id AS named FROM transactions WHERE id = ?', id)).toEqual([{ named: null }])
+  })
+
   it('keep accounts, import batches and recurring items to their ledger', () => {
     const w = world()
     expect(() => w.run("INSERT INTO accounts (ledger_id, name, type, institution_id) VALUES ('A', 'x', 'cash', ?)", w.b.institution)).toThrow(CROSS)

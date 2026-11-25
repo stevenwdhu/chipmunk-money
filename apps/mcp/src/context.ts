@@ -190,7 +190,14 @@ export const transactionView = z.object({
   notes: z.string().nullable(),
   tags: z.array(z.string()),
   pending: z.boolean(),
-  isTransfer: z.boolean(),
+  isTransfer: z.boolean().describe('Bonded to its other side, or waiting for it.'),
+  transferAccount: z.string().nullable().describe('A transfer’s other account: its other side’s, or the one it waits for. Null for a transfer to or from outside the app, and for anything else.'),
+  transferAccountId: z.number().nullable(),
+  transferWaiting: z.boolean().describe('It names its other account, and the other side isn’t there yet: it bonds when the bank sends it.'),
+  transferFeeMinor: z.number().describe('This side’s fee in cents, 0 or more. `amountMinor` counts it. Not counted in reports.'),
+  transferFee: z.string(),
+  transferDiscountMinor: z.number().describe('This side’s discount in cents, 0 or more. `amountMinor` counts it. Not counted in reports.'),
+  transferDiscount: z.string(),
   links: z
     .array(z.object({ kind: z.enum(['refund', 'payback']), transactionId: z.number(), amount: z.string() }))
     .describe(
@@ -247,7 +254,14 @@ export function viewTransaction(t: Transaction, lk: Lookups): TransactionView {
     notes: t.notes,
     tags: t.tags.map((x) => x.name),
     pending: t.status === 'pending',
-    isTransfer: t.transferPairId !== null,
+    isTransfer: t.transferPairId !== null || t.transferWaiting,
+    transferAccount: t.transferAccountId === null ? null : lk.accountName(t.transferAccountId),
+    transferAccountId: t.transferAccountId,
+    transferWaiting: t.transferWaiting,
+    transferFeeMinor: t.transferFeeMinor,
+    transferFee: money(t.transferFeeMinor, t.currency),
+    transferDiscountMinor: t.transferDiscountMinor,
+    transferDiscount: money(t.transferDiscountMinor, t.currency),
     links: t.links.map((l) => ({ kind: l.kind, transactionId: l.transactionId, amount: money(l.amountMinor, t.currency) })),
     externalId: t.externalId,
     split: viewSplit(t),
@@ -276,6 +290,9 @@ export function transactionLine(t: TransactionView): string {
     t.tags.length ? t.tags.map((x) => `#${x}`).join(' ') : '',
     t.notes ? `“${t.notes}”` : '',
     t.pending ? 'pending' : '',
+    t.transferAccount ? `transfer ${t.amountMinor < 0 ? 'to' : 'from'} ${t.transferAccount}${t.transferWaiting ? ', waiting for its other side' : ''}` : '',
+    t.transferFeeMinor ? `including fee ${t.transferFee}` : '',
+    t.transferDiscountMinor ? `including discount ${t.transferDiscount}` : '',
     splitWords(t),
   ]
     .filter(Boolean)

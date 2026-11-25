@@ -2,6 +2,20 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
+## Unreleased
+
+### Added
+
+- **Transfers have two sides, each with a fee and a discount.** Transfer out and Transfer in each show their own total, with "including fee $1.00" or "including discount $5.00" by it. Fees and discounts are part of the transfer, so reports leave them out. The API (`transferFeeMinor`, `transferDiscountMinor`, `pairFeeMinor`, `pairDiscountMinor`) and the MCP tools `add_transactions` and `update_transaction` (`transferFee`, `transferDiscount`, `pairFee`, `pairDiscount`) take them. [docs/features.md](docs/features.md) has all of it.
+- Transfer can be picked when editing a transaction too, with another account of the ledger or outside the app as its other end. The API takes `transferAccountId` on `PATCH /transactions/{id}` (null: outside the app), and so does `update_transaction` (`transferAccount`).
+- A transfer finds its other side by itself: a row already in the other account that fits, else the bank's row when that account is synced (the transfer waits for it, `transferWaiting` in the API), else the app adds the record. After each sync and import, two bank rows both in a category left out of totals, the same amount the other way in two accounts within 5 days, are bonded as one transfer.
+
+### Changed
+
+- A new transfer to another account is bonded to a fitting row already there, where the app always added a record before. The record the app adds is cleared and has no notes, and a transfer to another account takes the ledger's transfer category unless the one chosen is already left out of totals.
+- Making a transfer an Expense or Income again, in the form or the API, takes its other side off: one entered in the app is deleted (it can be restored), and one from a bank or a file stays. The list's bulk bar, `POST /transactions/bulk` and `set_categories` leave a transfer with another account as it is when the new category counts in totals. "Not a transfer" on a split card payment now deletes the chequing side entered in the app, where it used to stay.
+- A side of a transfer entered in the app follows its other side's status too, besides its amount, date and payee, and follows it when a bank sync changes that side.
+
 ## v0.4.1 (2026-11-20)
 
 ### Changed

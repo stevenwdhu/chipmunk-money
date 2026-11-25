@@ -11,6 +11,7 @@ import { useUiStore } from '@/stores/ui'
 import { errorMessage } from '@/lib/api'
 import { shortDate } from '@/lib/format'
 import { namesOf, shortPayee } from '@/lib/links'
+import { transferWith } from '@/lib/transfer'
 
 /**
  * What the app linked a transaction to: for money in, the purchase a refund is for and the bills a
@@ -100,9 +101,8 @@ const sections = computed<Section[]>(() => {
   }
   if (props.tx.transferMatched) {
     const o = other.data.value
-    const where = o ? accounts.value.get(o.accountId)?.name : undefined
     const lines = o ? [{ tx: o, name: shortPayee(o), meta: meta(o), amount: formatMoney(o.amountMinor, o.currency), of: null }] : []
-    const title = `Transfer ${props.tx.amountMinor < 0 ? 'to' : 'from'} ${where ?? 'another account'}`
+    const title = transferWith(props.tx, accounts.value.get(props.tx.transferAccountId ?? -1)?.name)
     out.push({ key: 'transfer', icon: ArrowLeftRight, title, amount: null, lines, rest: null })
   }
   return out
@@ -130,10 +130,17 @@ async function resumeSyncing() {
   }
 }
 
+/** "Not a transfer" deletes its other side, a record entered in the app (one the bank knows stays): the account it's in. */
+const deletesOther = computed(() => {
+  const o = other.data.value
+  return o && o.origin === 'manual' && !o.externalId ? (accounts.value.get(o.accountId)?.name ?? 'the other account') : null
+})
+
 async function notTransfer() {
   try {
     await m.update.mutateAsync({ id: props.tx.id, transferPairId: null })
-    toast.success('No longer a transfer. Both sides keep their categories.')
+    // A side entered in the app goes with the bond. One from a bank or a file stays.
+    toast.success(deletesOther.value ? 'No longer a transfer. Its other side, entered in the app, was deleted.' : 'No longer a transfer. Both sides keep their categories.')
     emit('unlinked')
   } catch (err) {
     toast.error(errorMessage(err))
@@ -213,7 +220,7 @@ async function unlinkKind(kind: 'refund' | 'payback') {
             {{ sec.key === 'refund-of' ? 'Not a refund' : 'Not a payback' }}
           </Button>
           <Button v-if="sec.key === 'transfer'" type="button" variant="link" size="sm" class="h-auto px-0" :disabled="m.update.isPending.value" @click="notTransfer">
-            Not a transfer
+            Not a transfer{{ deletesOther ? ` (deletes the record in ${deletesOther})` : '' }}
           </Button>
         </div>
       </div>

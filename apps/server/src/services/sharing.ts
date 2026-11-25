@@ -412,6 +412,8 @@ function keepOnOwnAccount(home: AppContext, member: AppContext, ctxOf: CtxOf, ac
   })
   if (changes !== rows.length) throw new Error(`Expected to keep ${rows.length} transactions of account ${accountId} on account ${id}, kept ${changes}`)
   const recurringItems = member.q.run('UPDATE recurring_items SET account_id = ? WHERE ledger_id = @ledger AND account_id = ?', id, accountId).changes
+  // Transfers that named the shared account name its own account now, where their other sides are.
+  member.q.run('UPDATE transactions SET transfer_account_id = ? WHERE ledger_id = @ledger AND transfer_account_id = ?', id, accountId)
   const reports = remapAccountRefs(member, accountId, id)
 
   const made = getAccount(member, id)
@@ -531,6 +533,8 @@ function leave(
     const gone = member.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ? AND deleted_at IS NOT NULL ORDER BY id', accountId)
     for (let i = 0; i < gone.length; i += MOVE_LIMIT) sentAsDeleted += sendAsDeleted(member, ctxOf, { ids: gone.slice(i, i + MOVE_LIMIT), to: home.ledger.id })
     recurringItems = member.q.run('UPDATE recurring_items SET account_id = NULL WHERE ledger_id = @ledger AND account_id = ?', accountId).changes
+    // Transfers that named the account are to or from outside this ledger now.
+    member.q.run('UPDATE transactions SET transfer_account_id = NULL WHERE ledger_id = @ledger AND transfer_account_id = ?', accountId)
   }
 
   // 3. Its imports.

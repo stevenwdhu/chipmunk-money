@@ -170,7 +170,7 @@ function suggestedPayments(ctx: AppContext, r: ItemRow): Array<{ id: number; dat
     .all<{ id: number; date: string; amount: number }>(
       `SELECT id, date, amount_minor AS amount FROM transactions
        WHERE ledger_id = @ledger AND payee_key IN (SELECT value FROM json_each(@keys))
-         AND deleted_at IS NULL AND recurring_item_id IS NULL AND transfer_pair_id IS NULL AND split_of IS NULL AND status <> 'pending'
+         AND deleted_at IS NULL AND recurring_item_id IS NULL AND transfer_pair_id IS NULL AND transfer_account_id IS NULL AND split_of IS NULL AND status <> 'pending'
        ORDER BY date DESC, id DESC`,
       { keys: JSON.stringify([r.payee_key, ...(JSON.parse(r.other_keys) as string[])]) },
     )
@@ -283,7 +283,7 @@ function possiblePayment(ctx: AppContext, r: ItemRow, todayDate: ISODate): Recur
   const unlinked = (from: ISODate, to: ISODate) =>
     ctx.q.all<{ id: number; date: string; payee: string; payeeKey: string; amount: number }>(
       `SELECT id, date, payee, payee_key AS payeeKey, amount_minor AS amount FROM transactions
-       WHERE ledger_id = @ledger AND deleted_at IS NULL AND recurring_item_id IS NULL AND transfer_pair_id IS NULL AND split_of IS NULL AND date BETWEEN @from AND @to
+       WHERE ledger_id = @ledger AND deleted_at IS NULL AND recurring_item_id IS NULL AND transfer_pair_id IS NULL AND transfer_account_id IS NULL AND split_of IS NULL AND date BETWEEN @from AND @to
          AND (@account IS NULL OR account_id = @account)
          AND id NOT IN (SELECT transaction_id FROM recurring_not_payments WHERE ${THIS_ITEM('item_id')})`,
       { from, to, account: r.account_id, item: r.id },
@@ -391,7 +391,7 @@ function paymentToLink(ctx: AppContext, txId: number) {
     splitOf: number | null
   }>(
     `SELECT payee, payee_key AS payeeKey, date, account_id AS accountId, amount_minor AS amount, recurring_item_id AS recurringItemId,
-       transfer_pair_id AS transferPairId, split_of AS splitOf
+       coalesce(transfer_pair_id, transfer_account_id) AS transferPairId, split_of AS splitOf
      FROM transactions WHERE ledger_id = @ledger AND id = @id AND deleted_at IS NULL`,
     'Transaction not found',
     { id: txId },
@@ -819,7 +819,7 @@ export function matchingItem(ctx: AppContext, tx: PaymentFacts): { id: number; n
 export function matchRecurring(ctx: AppContext, txId: number): number | null {
   const tx = ctx.q.get<PaymentFacts & { id: number; recurringItemId: number | null; transferPairId: number | null }>(
     `SELECT id, account_id AS accountId, date, amount_minor AS amount, payee_key AS payeeKey,
-       recurring_item_id AS recurringItemId, transfer_pair_id AS transferPairId
+       recurring_item_id AS recurringItemId, coalesce(transfer_pair_id, transfer_account_id) AS transferPairId
      FROM transactions WHERE ledger_id = @ledger AND id = @id AND deleted_at IS NULL AND split_of IS NULL AND status <> 'pending'`,
     { id: txId },
   )
@@ -882,7 +882,7 @@ function relink(ctx: AppContext, itemId: number, opts: { keepNextDue?: boolean; 
   // Its payees' payments: linked to it, or to nothing yet.
   const txs = ctx.q.all<{ id: number; date: string; amount: number; payeeKey: string; accountId: number; itemId: number | null; pending: number }>(
     `SELECT id, date, amount_minor AS amount, payee_key AS payeeKey, account_id AS accountId, recurring_item_id AS itemId, status = 'pending' AS pending FROM transactions
-     WHERE ledger_id = @ledger AND deleted_at IS NULL AND transfer_pair_id IS NULL AND split_of IS NULL AND (recurring_item_id IS NULL OR recurring_item_id = @item)
+     WHERE ledger_id = @ledger AND deleted_at IS NULL AND transfer_pair_id IS NULL AND transfer_account_id IS NULL AND split_of IS NULL AND (recurring_item_id IS NULL OR recurring_item_id = @item)
        AND payee_key IN (SELECT value FROM json_each(@keys))
        AND id NOT IN (SELECT transaction_id FROM recurring_not_payments WHERE ${THIS_ITEM('item_id')})
      ORDER BY date, id`,

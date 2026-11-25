@@ -305,6 +305,11 @@ No arguments.
 | `notes` | string or null | optional |  |
 | `tags` | string[] | optional |  |
 | `pending` | boolean | optional |  |
+| `transferAccount` | string or number or null | optional | Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: a transfer to or from outside the app. The old other side is deleted when it was entered in the app, and one from a bank or a file stays. A `category` that counts in totals makes a transfer an expense or income again, the same way. |
+| `transferFee` | number | optional | In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer between accounts with the same currency. Not counted in reports. |
+| `transferDiscount` | number | optional | In dollars: this side’s discount. See `transferFee`. |
+| `pairFee` | number | optional | In dollars: the other side’s fee, when `transferAccount` names its account. |
+| `pairDiscount` | number | optional | In dollars: the other side’s discount. |
 
 #### `link_transactions`
 
@@ -318,7 +323,7 @@ No arguments.
 
 #### `set_categories`
 
-**Set categories.** Sets the category of many transactions at once, each to its own category. This is how to work through the review queue: it also teaches the app, so the same payee is categorized automatically next time. Try `dryRun: true` first for big changes.
+**Set categories.** Sets the category of many transactions at once, each to its own category. This is how to work through the review queue: it also teaches the app, so the same payee is categorized automatically next time. A transfer with another account keeps its category when the new one counts in totals: use update_transaction to make it an expense or income again. Try `dryRun: true` first for big changes.
 
 | Argument | Type | | What it is |
 |---|---|---|---|

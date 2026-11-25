@@ -226,6 +226,8 @@ export const tagUpdateSchema = tagCreateSchema.partial()
 
 // Transactions -----------------------------------------------------------
 
+/** A transfer's fee or discount on one side: minor units, 0 or more. */
+const feeMinor = minor.min(0)
 const tagNames = z.array(z.string().trim().min(1).max(40)).max(20)
 /** Local time on the transaction's day, like 2026-09-22T14:30 (seconds optional). */
 const localDateTime = z
@@ -262,8 +264,15 @@ export const transactionCreateSchema = z.object({
   notes: optionalText,
   tags: tagNames.default([]),
   status: z.enum(['cleared', 'pending']).default('cleared'),
-  /** Creates a linked transfer into this account (amount mirrored). */
-  transferAccountId: id.nullish().describe('Makes this a transfer: a mirrored transaction is added to this account.'),
+  transferAccountId: id
+    .nullish()
+    .describe(
+      'Makes this a transfer with another account of the ledger. A record in that account that fits (the other direction, the same transfer amount, within 5 days) becomes its other side. With none, it waits for the record when that account is synced with a bank, and otherwise the record is added there. `amountMinor` is this side’s total: what leaves or reaches this account, fee and discount counted.',
+    ),
+  transferFeeMinor: feeMinor.optional().describe('This side’s fee, 0 or more. Money out is the transfer’s amount plus the fee less the discount, money in is the amount less the fee plus the discount. Only for a transfer, and only when both accounts have the same currency. Not counted in reports.'),
+  transferDiscountMinor: feeMinor.optional().describe('This side’s discount, 0 or more. See `transferFeeMinor`.'),
+  pairFeeMinor: feeMinor.optional().describe('The other side’s fee, when `transferAccountId` names its account.'),
+  pairDiscountMinor: feeMinor.optional().describe('The other side’s discount, when `transferAccountId` names its account.'),
   externalId: externalId.nullish(),
   parts: partsInput.optional().describe('Splits it into categories, as PUT /transactions/{id}/parts does: `categoryId` is then left aside.'),
 })
@@ -284,7 +293,12 @@ export const transactionUpdateSchema = z.object({
     .nullable()
     .optional()
     .describe('What it is (null or empty: none). For a recurring item’s payment, it renames the item, so all its payments share it. A refund of one purchase has that purchase’s name, so it can’t be changed.'),
-  categoryId: id.nullable().optional().describe('Setting one category on a transaction split into categories undoes the split.'),
+  categoryId: id
+    .nullable()
+    .optional()
+    .describe(
+      'Setting one category on a transaction split into categories undoes the split. On a transfer, a category that counts in totals (or null) makes it an expense or income again: it loses its fee, discount and other side, as `transferPairId: null` does.',
+    ),
   notes: optionalText.optional(),
   tags: tagNames.optional(),
   status: z.enum(['cleared', 'pending']).optional(),
@@ -295,7 +309,20 @@ export const transactionUpdateSchema = z.object({
       'A recurring item: adds it to the item as one of its payments, whatever its amount, as POST /recurring/{id}/add-payment does (from another item, it moves). It takes the item’s category, and `categoryId` is then left aside (one split into categories keeps its parts and its category). Refused (400, and nothing changes) when the item is a suggestion not confirmed yet, the transaction is on another account than the item’s, is money in for an item that’s money out (or the other way), is a transfer, or a plan has all its payments. null: takes it off its item, which doesn’t take it back.',
     ),
   parts: partsInput.optional().describe('Splits it into categories, as PUT /transactions/{id}/parts does, after the other changes (so the parts add up to a new `amountMinor`): `categoryId` is then left aside. Left out, a split stays, and its largest part takes a change of amount.'),
-  transferPairId: z.null().optional().describe('null: it isn’t a transfer. Unlinks both sides, which keep their categories as yours.'),
+  transferPairId: z
+    .null()
+    .optional()
+    .describe('null: it isn’t bonded to its other side any more, and the matching never bonds the two again (naming its account again with `transferAccountId` does). The other side is deleted when it was entered in the app. One from a bank or a file stays as it is.'),
+  transferAccountId: id
+    .nullable()
+    .optional()
+    .describe(
+      'An account of the ledger: makes it a transfer with that account, or changes the account, as when one is created. null: a transfer to or from outside the app, with no other side. When the other side changes, the old one is deleted when it was entered in the app, and one from a bank or a file stays. Refused (400 or 409, and nothing changes) for a refund or payback that’s linked, a payment of a recurring item, or part of a payment split between ledgers. A split into categories is undone. To make a transfer an expense or income again, set `categoryId` to a category that counts in totals (or null).',
+    ),
+  transferFeeMinor: feeMinor.optional().describe('This side’s fee, 0 or more. Only for a transfer. `amountMinor` stays this side’s total.'),
+  transferDiscountMinor: feeMinor.optional().describe('This side’s discount, 0 or more. Only for a transfer.'),
+  pairFeeMinor: feeMinor.optional().describe('The other side’s fee. A side entered in the app then follows: its total is worked out again from the transfer’s amount.'),
+  pairDiscountMinor: feeMinor.optional().describe('The other side’s discount. See `pairFeeMinor`.'),
   corrected: z
     .boolean()
     .optional()

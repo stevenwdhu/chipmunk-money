@@ -30,8 +30,9 @@ export interface RowsMove {
 /**
  * The one place a transaction changes ledger: one UPDATE, in a write scope that lets through only
  * a row of `from` becoming one of `to` (ledgerMove). It sets each row's category in `to` and
- * clears its import batch, recurring item and transfer pair in the same statement, since
- * guard_transactions_update checks those against the new ledger. Whatever else is attached to a
+ * clears its import batch, recurring item, transfer pair and the account its transfer names in the
+ * same statement, since guard_transactions_update checks those against the new ledger. Its fee and
+ * discount stay only in a category left out of totals, where it's a transfer still. Whatever else is attached to a
  * row (links, tags, dues, not-payments, rejections, payloads, another row's pair) must be gone
  * already: tx_move_keeps_refs refuses the row otherwise. Throws unless it moved exactly the rows
  * asked for, all of them still in `from`. Returns how many moved.
@@ -51,10 +52,12 @@ export function moveRows(sqlite: SQLite, move: RowsMove): number {
       const { changes } = sqlite
         .prepare(
           `UPDATE transactions SET ledger_id = @to, category_id = f.categoryId, category_source = f.source, category_confidence = f.confidence,
-             needs_review = f.review, import_batch_id = NULL, recurring_item_id = NULL, transfer_pair_id = NULL,
+             needs_review = f.review, import_batch_id = NULL, recurring_item_id = NULL, transfer_pair_id = NULL, transfer_account_id = NULL,
+             transfer_fee_minor = CASE WHEN f.excluded THEN transfer_fee_minor ELSE 0 END, transfer_discount_minor = CASE WHEN f.excluded THEN transfer_discount_minor ELSE 0 END,
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
            FROM (SELECT j.value ->> 'id' AS id, j.value ->> 'categoryId' AS categoryId, j.value ->> 'source' AS source,
-                   j.value ->> 'confidence' AS confidence, j.value ->> 'review' AS review
+                   j.value ->> 'confidence' AS confidence, j.value ->> 'review' AS review,
+                   coalesce((SELECT c.exclude_from_totals FROM categories c WHERE c.id = j.value ->> 'categoryId'), 0) AS excluded
                  FROM json_each(@rows) j) AS f
            WHERE transactions.id = f.id AND transactions.ledger_id = @from`,
         )
@@ -167,6 +170,8 @@ const CROSSINGS: Record<string, string> = {
     WHERE b.ledger_id <> t.ledger_id AND (${HELD('t.ledger_id')} OR ${HELD('b.ledger_id')})`,
   'transfer paired across ledgers': `SELECT count(*) FROM transactions t JOIN transactions p ON p.id = t.transfer_pair_id
     WHERE p.ledger_id <> t.ledger_id AND (${HELD('t.ledger_id')} OR ${HELD('p.ledger_id')})`,
+  'transfer naming an account its ledger doesn’t have': `SELECT count(*) FROM transactions t WHERE t.transfer_account_id IN (SELECT a.id FROM accounts a WHERE a.ledger_id <> t.ledger_id
+    AND NOT EXISTS (SELECT 1 FROM account_ledgers m WHERE m.account_id = a.id AND m.ledger_id = t.ledger_id)) AND ${HELD('t.ledger_id')}`,
   'link across ledgers': `SELECT count(*) FROM transaction_links l JOIN transactions i ON i.id = l.money_in_id JOIN transactions o ON o.id = l.money_out_id
     WHERE i.ledger_id <> o.ledger_id AND (${HELD('i.ledger_id')} OR ${HELD('o.ledger_id')})`,
   'rejected pair across ledgers': `SELECT count(*) FROM transfer_rejections x JOIN transactions i ON i.id = x.in_id JOIN transactions o ON o.id = x.out_id
@@ -183,7 +188,7 @@ const CROSSINGS: Record<string, string> = {
 
 /**
  * Every reference that crosses ledgers, by what it is, with how many there are: none is how it
- * should be. A transaction's account, category, parts' categories, recurring item, import batch and transfer pair,
+ * should be. A transaction's account, category, parts' categories, recurring item, import batch, transfer pair and the account its transfer names,
  * a recurring item's account, links, rejected pairs, tags, dues and not-payments, and bank
  * payloads (which point only at rows the account's home holds). With `ledgers`, only references
  * from or to rows those ledgers hold. Read with every ledger in scope (`db`).

@@ -528,10 +528,10 @@ describe('locked while split', () => {
       update(personal, paid, { amountMinor: 8_000, notes: 'all given', categoryId: categoryId(personal, 'Transfer') })()
       expect(getTransaction(personal, paid).split).toMatchObject({ keptMinor: 0 })
       expect(w.check()).toEqual({ personal: -1_000, family: 8_000 })
-      // Not a transfer: allowed, and the split stays.
+      // Not a transfer: allowed, and the split stays. The chequing side, entered here, is deleted.
       update(personal, paid, { transferPairId: null })()
       expect(getTransaction(personal, paid)).toMatchObject({ transferPairId: null, split: { part: 'payment' } })
-      expect(getTransaction(personal, out.id).transferPairId).toBeNull()
+      expect(() => getTransaction(personal, out.id)).toThrow('Transaction not found')
       w.check()
     }
   })

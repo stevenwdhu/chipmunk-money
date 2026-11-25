@@ -8,6 +8,7 @@ import LedgerMark from '@/components/ledger/LedgerMark.vue'
 import LinkBadge from '@/components/LinkBadge.vue'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
+import { feeNote, namesAccount } from '@/lib/transfer'
 import { categoryAcross, sharesAcross, sharesFor, SHARES_OVER, splitTitle, type ListRow } from '@/lib/sharing'
 import MoneyText from '@/components/MoneyText.vue'
 import { useAccounts, useLedgers } from '@/composables/queries'
@@ -46,7 +47,7 @@ const badge = computed(() => ({
   needsReview: props.tx.needsReview,
   source: props.tx.categorySource,
   confidence: props.tx.categoryConfidence,
-  transfer: !!props.tx.transferPairId,
+  transfer: namesAccount(props.tx),
   bills: billCount(props.tx),
   acceptable: true,
   txId: props.tx.id,
@@ -123,6 +124,7 @@ const meta = computed(() => {
       <div class="flex min-w-0 flex-col items-end gap-1">
         <MoneyText :amount="tx.amountMinor" class="text-sm font-medium whitespace-nowrap" />
         <span v-if="netAmount(tx) !== null" class="text-xs whitespace-nowrap text-muted-foreground">net {{ formatMoney(netAmount(tx)!, tx.currency, { signed: true }) }}</span>
+        <span v-if="feeNote(tx)" class="text-xs whitespace-nowrap text-muted-foreground">{{ feeNote(tx) }}</span>
         <MoneyText v-if="balance !== null" :amount="balance" :colored="false" class="text-xs whitespace-nowrap text-muted-foreground" />
       </div>
     </div>

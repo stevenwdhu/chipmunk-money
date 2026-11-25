@@ -6,7 +6,8 @@ import { recordActivity, type ActivityActor } from './activity'
 import type { UsableLedgers } from './bank/service'
 import type { AppContext, CtxOf } from './context'
 import { payeeKeyOf } from './payee-namer'
-import { getTransaction, transferCategoryId } from './transactions'
+import { transferCategoryId } from './matching'
+import { getTransaction } from './transactions'
 
 /**
  * Splitting a card payment between the ledgers that share its account. The payment arrives as one

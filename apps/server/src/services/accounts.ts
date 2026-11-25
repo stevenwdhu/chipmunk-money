@@ -315,6 +315,12 @@ export function deleteAccount(ctx: AppContext, ctxOf: CtxOf, id: number, usable:
   }
   return ctx.q.transaction(() => {
     const bankIds = leaveSplitOffBankIds(ctx, ctxOf, id)
+    // Transfers with it lose their other side: each is one to or from outside the app from now on. The ones that named it stop (the foreign key).
+    ctx.q.run(
+      `UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL WHERE ledger_id = @ledger AND account_id <> @id
+         AND transfer_pair_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = @id)`,
+      { id },
+    )
     ctx.q.run('DELETE FROM accounts WHERE id = ? AND ledger_id = @ledger', id)
     return { kept: parent && elsewhere && bankIds ? { account: { id: parent.id, name: parent.name }, homeLedgerId: elsewhere.id, bankIds } : null }
   })

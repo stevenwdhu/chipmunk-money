@@ -39,7 +39,7 @@ interface Row {
 
 export interface MatchResult {
   refunds: number
-  /** Card payments paired with the withdrawal that paid them. */
+  /** Transfers bonded: card payments with the withdrawal that paid them, and other transfers with their other side. */
   transfers: number
   /** Card payments without a withdrawal (yet), put in the payment category. */
   payments: number
@@ -47,8 +47,11 @@ export interface MatchResult {
   cleared: number[]
 }
 
-/** From a bank or a CSV file, not deleted, and not already a transfer, a refund or a payback, nor split into categories. */
-const LINKABLE = `t.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND t.origin IN ('sync', 'import')
+/**
+ * From a bank or a CSV file, not deleted, and not already a transfer, a refund or a payback, nor split
+ * into categories. One that names its other account is the transfer rule's (matchTransfers).
+ */
+const LINKABLE = `t.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND t.transfer_account_id IS NULL AND t.origin IN ('sync', 'import')
   AND NOT EXISTS (SELECT 1 FROM transaction_links l WHERE l.money_in_id = t.id) AND ${noParts('t')}`
 /**
  * Rows the rules may still change: uncategorized, an earlier rule's, or a suggestion still waiting
@@ -115,13 +118,24 @@ export function cardPaymentCategory(ctx: AppContext): number | null {
  * payment matched before its withdrawal arrived is paired by a later pass; a pair you said isn't
  * one, never.
  *
+ * 3. **Transfer.** After those, transfers bond with their other side (matchTransfers): one that
+ *    names its other account with the row that arrived there, and two rows from banks or files that
+ *    are both in a category left out of totals.
+ *
  * It looks at the last 60 days, from `since` on instead when given, and from `earliest` on too: the
  * earliest date of what just arrived, however old (a CSV file of last year, a bank's first sync).
  */
 export function matchTransactions(ctx: AppContext, opts: { since?: string; earliest?: string | null } = {}): MatchResult {
-  const result: MatchResult = { refunds: 0, transfers: 0, payments: 0, cleared: [] }
   const recent = addDays(today(ctx), -REFUND_DAYS)
   const since = opts.since ?? (opts.earliest && opts.earliest < recent ? opts.earliest : recent)
+  const result = matchCards(ctx, since)
+  result.transfers += matchTransfers(ctx, since)
+  return result
+}
+
+/** Rules 1 and 2 of matchTransactions: refunds and credit card payments, from `since` on. */
+function matchCards(ctx: AppContext, since: string): MatchResult {
+  const result: MatchResult = { refunds: 0, transfers: 0, payments: 0, cleared: [] }
   const credits = ctx.q.all<Row>(`${SELECT} AND (${OPEN} OR ${PAID}) AND t.amount_minor > 0 AND t.date >= ? ORDER BY t.date, t.id`, since)
   if (!credits.length) return result
 
@@ -151,7 +165,7 @@ export function matchTransactions(ctx: AppContext, opts: { since?: string; earli
     )
   const withdrawals = (...params: unknown[]) =>
     ctx.q.all<Row>(
-      `${SELECT} AND ${COULD_PAY} AND t.amount_minor = ? AND t.account_id != ? AND a.type IN (${PAYS_CARDS.map(() => '?').join(', ')})
+      `${SELECT} AND ${COULD_PAY} AND t.transfer_account_id IS NULL AND t.amount_minor = ? AND t.account_id != ? AND a.type IN (${PAYS_CARDS.map(() => '?').join(', ')})
          AND t.date BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM transfer_rejections r WHERE r.in_id = ? AND r.out_id = t.id)`,
       ...params,
     )
@@ -236,6 +250,172 @@ export function matchTransactions(ctx: AppContext, opts: { since?: string; earli
   return result
 }
 
+/** A side's transfer amount, worked out from its total (amount_minor) and its own fee and discount. */
+const TRANSFER_AMOUNT = (t: string) =>
+  `(CASE WHEN ${t}.amount_minor < 0 THEN -${t}.amount_minor - ${t}.transfer_fee_minor + ${t}.transfer_discount_minor
+     ELSE ${t}.amount_minor + ${t}.transfer_fee_minor - ${t}.transfer_discount_minor END)`
+/** Not a refund or payback, nor paid back by one, not a recurring item's payment, and not part of a payment split between ledgers. */
+const FREE = (t: string) =>
+  `NOT EXISTS (SELECT 1 FROM transaction_links l WHERE l.money_in_id = ${t}.id) AND NOT EXISTS (SELECT 1 FROM transaction_links l WHERE l.money_out_id = ${t}.id)
+   AND ${t}.recurring_item_id IS NULL
+   AND ${t}.split_of IS NULL AND NOT EXISTS (SELECT 1 FROM transactions g WHERE g.ledger_id = ${t}.ledger_id AND g.split_of = ${t}.id)`
+/** `t` and `o` are within 5 days of each other, and you never said the two aren't a transfer. */
+const NEAR = (t: string, o: string) =>
+  `${t}.date BETWEEN date(${o}.date, '-${PAYMENT_DAYS} days') AND date(${o}.date, '+${PAYMENT_DAYS} days')
+   AND NOT EXISTS (SELECT 1 FROM transfer_rejections x WHERE x.in_id = ${t}.id AND x.out_id = ${o}.id)
+   AND NOT EXISTS (SELECT 1 FROM transfer_rejections x WHERE x.in_id = ${o}.id AND x.out_id = ${t}.id)`
+/** Neither names another account than the other's. */
+const NAMED_FOR = (t: string, o: string) => `(${t}.transfer_account_id IS NULL OR ${t}.transfer_account_id = ${o}.account_id)`
+const NEAREST = (t: string, o: string) => `abs(julianday(${t}.date) - julianday(${o}.date)), ${t}.id`
+
+/**
+ * The ledger's category for money moving between accounts, left out of totals: "Credit card
+ * payment" for a payment onto a credit card (`targetType` credit), else its first such category.
+ */
+export function transferCategoryId(ctx: AppContext, targetType?: string): number | null {
+  const name = targetType === 'credit' ? 'Credit card payment' : 'Transfer'
+  return (
+    ctx.q.pluck<number>('SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1 AND archived_at IS NULL AND name = ?', name) ??
+    ctx.q.pluck<number>('SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1 AND archived_at IS NULL ORDER BY id LIMIT 1') ??
+    null
+  )
+}
+
+/**
+ * A transfer that names its other account (transfer_account_id) and has no other side yet looks
+ * for it there, and bonds with it. The row that fits: not deleted, not a transfer's side already,
+ * the other direction, the same currency and transfer amount (its own fee and discount counted, or
+ * `pair`'s when given, which it then takes), within 5 days, not split, linked or a recurring
+ * item's payment, not named for another account, never said not to be this one's other side, and
+ * not in a spending or income category you chose (COULD_PAY). The nearest date first, then the
+ * lowest id. Both sides name each other's account, and take the ledger's transfer category as
+ * yours ("Credit card payment" when a credit card receives) unless already in a category left out
+ * of totals. Returns the other side's id, or null when nothing fits (or it isn't such a transfer).
+ */
+export function bondNamed(ctx: AppContext, id: number, pair: { feeMinor?: number; discountMinor?: number } = {}): number | null {
+  const fee = pair.feeMinor ?? null
+  const discount = pair.discountMinor ?? null
+  const pairId = ctx.q.pluck<number>(
+    `SELECT t.id FROM transactions t JOIN transactions r ON r.id = @id AND r.ledger_id = t.ledger_id
+     WHERE t.ledger_id = @ledger AND r.deleted_at IS NULL AND r.transfer_pair_id IS NULL AND t.account_id = r.transfer_account_id
+       AND ${COULD_PAY} AND ${FREE('t')} AND ${NAMED_FOR('t', 'r')} AND ${NEAR('t', 'r')} AND t.currency = r.currency
+       AND ((t.amount_minor > 0 AND r.amount_minor < 0) OR (t.amount_minor < 0 AND r.amount_minor > 0))
+       AND ${TRANSFER_AMOUNT('r')} = CASE WHEN t.amount_minor < 0 THEN -t.amount_minor - coalesce(@fee, t.transfer_fee_minor) + coalesce(@discount, t.transfer_discount_minor)
+         ELSE t.amount_minor + coalesce(@fee, t.transfer_fee_minor) - coalesce(@discount, t.transfer_discount_minor) END
+     ORDER BY ${NEAREST('t', 'r')} LIMIT 1`,
+    { id, fee, discount },
+  )
+  if (pairId === undefined) return null
+  ctx.q.transaction(() => {
+    ctx.q.run(
+      'UPDATE transactions SET transfer_fee_minor = coalesce(@fee, transfer_fee_minor), transfer_discount_minor = coalesce(@discount, transfer_discount_minor) WHERE id = @pairId AND ledger_id = @ledger',
+      { pairId, fee, discount },
+    )
+    bond(ctx, id, pairId, { named: true })
+  })
+  return pairId
+}
+
+/**
+ * Bonds two rows of the ledger as a transfer's two sides. `named`: you named the other account, so
+ * each side names the other's, and takes the ledger's transfer category as yours unless it's
+ * already in a category left out of totals.
+ */
+export function bond(ctx: AppContext, id: number, pairId: number, opts: { named: boolean }) {
+  const receives = ctx.q.pluck<string>(
+    `SELECT a.type FROM transactions t JOIN ledger_accounts a ON a.id = t.account_id AND a.ledger_id = t.ledger_id
+     WHERE t.ledger_id = @ledger AND t.id IN (?, ?) ORDER BY t.amount_minor DESC LIMIT 1`,
+    id,
+    pairId,
+  )
+  const categoryId = opts.named ? transferCategoryId(ctx, receives) : null
+  for (const [a, b] of [
+    [id, pairId],
+    [pairId, id],
+  ]) {
+    ctx.q.run(
+      `UPDATE transactions SET transfer_pair_id = @b, needs_review = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         ${opts.named ? ', transfer_account_id = (SELECT p.account_id FROM transactions p WHERE p.id = @b AND p.ledger_id = @ledger)' : ''}
+       WHERE id = @a AND ledger_id = @ledger`,
+      { a, b },
+    )
+    if (categoryId !== null) setTransferCategory(ctx, a!, categoryId)
+  }
+}
+
+/** Puts a transfer in `categoryId` as yours, unless it's already in a category left out of totals. */
+export function setTransferCategory(ctx: AppContext, id: number, categoryId: number) {
+  ctx.q.run(
+    `UPDATE transactions SET category_id = @categoryId, category_source = 'user', category_confidence = NULL, needs_review = 0
+     WHERE id = @id AND ledger_id = @ledger AND (category_id IS NULL OR category_id NOT IN (SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1))`,
+    { id, categoryId },
+  )
+}
+
+/**
+ * A side entered here follows its other side `id` after a sync changed that one: its date, status
+ * and the transfer's amount, keeping its own fee, discount and time of day. Not a side the bank
+ * knows (a bank id), one in another currency, a split payment, or when its fee and discount would
+ * leave nothing to transfer.
+ */
+export function followBankSide(ctx: AppContext, id: number) {
+  const total = `(CASE WHEN b.amount_minor > 0 THEN -(b.amount + transactions.transfer_fee_minor - transactions.transfer_discount_minor)
+    ELSE b.amount - transactions.transfer_fee_minor + transactions.transfer_discount_minor END)`
+  ctx.q.run(
+    `UPDATE transactions SET date = b.date, datetime = CASE WHEN transactions.datetime IS NOT NULL THEN b.date || substr(transactions.datetime, 11) END,
+       status = b.status, amount_minor = ${total}, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     FROM (SELECT t.id, t.date, t.status, t.amount_minor, t.currency, ${TRANSFER_AMOUNT('t')} AS amount FROM transactions t WHERE t.id = @id AND t.ledger_id = @ledger) b
+     WHERE transactions.ledger_id = @ledger AND transactions.transfer_pair_id = b.id AND transactions.origin = 'manual' AND transactions.external_id IS NULL
+       AND transactions.deleted_at IS NULL AND transactions.currency = b.currency AND b.amount > 0 AND ${total} <> 0 AND (${total} > 0) = (b.amount_minor < 0)
+       AND transactions.split_of IS NULL AND NOT EXISTS (SELECT 1 FROM transactions g WHERE g.ledger_id = transactions.ledger_id AND g.split_of = transactions.id)`,
+    { id },
+  )
+}
+
+/** From a bank or a file, in a category left out of totals, and free to be a transfer's side. */
+const CALLED_TRANSFER = (t: string) =>
+  `${t}.deleted_at IS NULL AND ${t}.transfer_pair_id IS NULL AND ${t}.origin IN ('sync', 'import') AND ${FREE(t)} AND ${noParts(t)}
+   AND ${t}.category_id IN (SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1)`
+
+/**
+ * Bonds transfers with their other side, after the card payment rule:
+ * - **Named.** A transfer that names its other account and is still waiting bonds with the row
+ *   that fits there (bondNamed).
+ * - **Both called transfers.** Two rows from a bank or a file, both in a category left out of
+ *   totals, in two accounts of the ledger: one money in and one money out, the same currency and
+ *   transfer amount, within 5 days, never said not to be a transfer, and neither named for another
+ *   account. The nearest date first, then the lowest id, and each row bonds once. They keep their
+ *   categories. Money in dated from 5 days before `since` on is looked at.
+ * Returns how many transfers it bonded.
+ */
+export function matchTransfers(ctx: AppContext, since: string): number {
+  let bonded = 0
+  ctx.q.transaction(() => {
+    const waiting = ctx.q.column<number>(
+      'SELECT id FROM transactions WHERE ledger_id = @ledger AND transfer_account_id IS NOT NULL AND transfer_pair_id IS NULL AND deleted_at IS NULL ORDER BY date, id',
+    )
+    for (const id of waiting) if (bondNamed(ctx, id) !== null) bonded++
+    const credits = ctx.q.column<number>(
+      `SELECT t.id FROM transactions t WHERE t.ledger_id = @ledger AND ${CALLED_TRANSFER('t')} AND t.amount_minor > 0 AND t.date >= ? ORDER BY t.date, t.id`,
+      addDays(since, -PAYMENT_DAYS),
+    )
+    for (const id of credits) {
+      // Read as it is now: an earlier turn may have bonded it.
+      const out = ctx.q.pluck<number>(
+        `SELECT o.id FROM transactions o JOIN transactions t ON t.id = ? AND t.ledger_id = o.ledger_id AND ${CALLED_TRANSFER('t')}
+         WHERE o.ledger_id = @ledger AND ${CALLED_TRANSFER('o')} AND o.amount_minor < 0 AND o.account_id <> t.account_id AND o.currency = t.currency
+           AND ${TRANSFER_AMOUNT('o')} = ${TRANSFER_AMOUNT('t')} AND ${NEAR('o', 't')} AND ${NAMED_FOR('o', 't')} AND ${NAMED_FOR('t', 'o')}
+         ORDER BY ${NEAREST('o', 't')} LIMIT 1`,
+        id,
+      )
+      if (out === undefined) continue
+      bond(ctx, id, out, { named: false })
+      bonded++
+    }
+  })
+  return bonded
+}
+
 /**
  * Before transactions are deleted for good (`doomed` picks them, a condition on the ledger's
  * transactions with positional parameters), what points at them lets go: a transfer's other side
@@ -243,6 +423,6 @@ export function matchTransactions(ctx: AppContext, opts: { since?: string; earli
  */
 export function releaseLinks(ctx: AppContext, doomed: string, ...params: unknown[]) {
   const ids = `SELECT id FROM transactions WHERE ledger_id = @ledger AND (${doomed})`
-  ctx.q.run(`UPDATE transactions SET transfer_pair_id = NULL WHERE ledger_id = @ledger AND transfer_pair_id IN (${ids})`, ...params)
+  ctx.q.run(`UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL WHERE ledger_id = @ledger AND transfer_pair_id IN (${ids})`, ...params)
   releaseTransactionLinks(ctx, doomed, ...params)
 }

@@ -67,7 +67,7 @@ const largest = (parts: TransactionPart[]) => parts.reduce((a, b) => (Math.abs(b
  */
 export function checkParts(ctx: AppContext, id: number, input: Array<{ categoryId: number | null; amountMinor: number; note?: string | null }>, amountMinor?: number): TransactionPart[] {
   const t = ctx.q.get<{ amount: number; currency: string; pairId: number | null; source: string | null; betweenLedgers: number; cardPayment: number }>(
-    `SELECT t.amount_minor AS amount, t.currency, t.transfer_pair_id AS pairId, t.category_source AS source,
+    `SELECT t.amount_minor AS amount, t.currency, coalesce(t.transfer_pair_id, t.transfer_account_id) AS pairId, t.category_source AS source,
        (t.split_of IS NOT NULL OR EXISTS (SELECT 1 FROM transactions g WHERE g.ledger_id = t.ledger_id AND g.split_of = t.id)) AS betweenLedgers,
        (a.type = 'credit' AND t.amount_minor > 0 AND coalesce(c.exclude_from_totals, 0) = 1) AS cardPayment
      FROM transactions t JOIN ledger_accounts a ON a.id = t.account_id AND a.ledger_id = t.ledger_id
@@ -136,7 +136,7 @@ export function saveParts(ctx: AppContext, id: number, parts: TransactionPart[])
  */
 export function learnOwn(ctx: AppContext, id: number, delta: 1 | -1) {
   const t = ctx.q.get<{ payeeKey: string; amount: number; categoryId: number | null; source: string | null; pairId: number | null }>(
-    `SELECT payee_key AS payeeKey, amount_minor AS amount, category_id AS categoryId, category_source AS source, transfer_pair_id AS pairId
+    `SELECT payee_key AS payeeKey, amount_minor AS amount, category_id AS categoryId, category_source AS source, coalesce(transfer_pair_id, transfer_account_id) AS pairId
      FROM transactions WHERE ledger_id = @ledger AND id = ?`,
     id,
   )

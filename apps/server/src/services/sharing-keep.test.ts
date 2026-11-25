@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { accountBankSwitchSchema, importCommitSchema, importPreviewSchema, transactionCreateSchema, transactionQuerySchema, type ReportSpec } from '@chipmunk/shared'
+import { makeAccount } from '../test/helpers'
 import { expectNoCrossLedgerReferences, expectPartsSumToAccount, sharedWorld, TESTER } from '../test/shared-accounts'
 import { ledgerRows } from '../test/world'
 import { balancesAt, deleteAccount, getAccount, leaveSplitOffBankIds, listSnapshots, setBalance, updateAccount } from './accounts'
@@ -323,6 +324,37 @@ describe('stopping sharing with a ledger that keeps its transactions', () => {
     expect(personal.accountWide.splitOffs(own).map((s) => s.id)).toEqual([again])
     expect(family.q.column('SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ?', again)).toEqual([rows[1]])
     w.check(own, again)
+  })
+})
+
+describe('a ledger’s transfers that name the account it stops sharing', () => {
+  /** Family's transfer from its own chequing onto Visa, with the record added there, and one from savings that names Visa and still waits. */
+  async function transfers() {
+    const w = world()
+    const chequing = makeAccount(w.family, 'Chequing')
+    const out = await createTransaction(w.family, transactionCreateSchema.parse({ accountId: chequing, date: '2026-09-20', amountMinor: -5_000, payee: 'Visa payment', transferAccountId: w.visa }), { useAi: false })
+    const waiting = w.addTx(w.family, '2026-09-21', -700, { account: chequing })
+    w.family.q.run('UPDATE transactions SET transfer_account_id = ? WHERE id = ? AND ledger_id = @ledger', w.visa, waiting)
+    expect(getTransaction(w.family, out.id)).toMatchObject({ transferAccountId: w.visa, transferWaiting: false })
+    expect(getTransaction(w.family, waiting)).toMatchObject({ transferAccountId: w.visa, transferWaiting: true })
+    return { w, out, waiting }
+  }
+
+  it('name its own account when it keeps its rows', async () => {
+    const { w, out, waiting } = await transfers()
+    w.set(w.personal, { ledgers: ['personal'], rows: { family: 'keep' } })
+    const own = w.splitOff(w.family)
+    expect(getTransaction(w.family, out.id)).toMatchObject({ transferPairId: out.transferPairId, transferAccountId: own })
+    expect(getTransaction(w.family, waiting)).toMatchObject({ transferAccountId: own, transferWaiting: true })
+    w.check(own)
+  })
+
+  it('name none when its rows go home', async () => {
+    const { w, out, waiting } = await transfers()
+    w.set(w.personal, { ledgers: ['personal'], rows: { family: 'home' } })
+    for (const id of [out.id, waiting]) expect(getTransaction(w.family, id)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false })
+    expect(getTransaction(w.personal, out.transferPairId!)).toMatchObject({ transferPairId: null, transferAccountId: null })
+    w.check()
   })
 })
 

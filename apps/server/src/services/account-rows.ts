@@ -111,6 +111,8 @@ export interface BankRow {
   /** When a sync deleted it because the bank no longer has it. Null when a person deleted it, or it's live. */
   removedAt: string | null
   transferPairId: number | null
+  /** The account its transfer names, when it names one. */
+  transferAccountId: number | null
   /** A split-off account's row, kept by a ledger that stopped sharing the account: known by its bank id, never changed. */
   frozen: boolean
   /** It's a payment split between the ledgers (its split rows name it): its split follows what the bank changes. */
@@ -228,6 +230,8 @@ export interface AccountTransactionRow {
   date: ISODate
   datetime: string | null
   amountMinor: number
+  transferFeeMinor: number
+  transferDiscountMinor: number
   currency: string
   payee: string
   /** Its own name, or its recurring item's when it's a payment of one with a name. */
@@ -393,7 +397,7 @@ const READS = {
         `${SPLIT_OFFS}
          SELECT t.id, t.ledger_id AS ledgerId, t.date, t.amount_minor AS amount, t.payee, t.payee_key AS payeeKey, t.status, t.origin,
            t.external_id AS externalId, t.corrected_at AS correctedAt, t.deleted_at AS deletedAt, t.removed_at AS removedAt,
-           t.transfer_pair_id AS transferPairId, ${FROZEN} AS frozen, ${SPLIT_PAYMENT} AS splitPayment, t.bank_id_only AS bankIdOnly
+           t.transfer_pair_id AS transferPairId, t.transfer_account_id AS transferAccountId, ${FROZEN} AS frozen, ${SPLIT_PAYMENT} AS splitPayment, t.bank_id_only AS bankIdOnly
          FROM transactions t
          WHERE ${MATCHED} AND ${NOT_SPLIT} AND (t.external_id IS NOT NULL OR (t.account_id = @accountId AND t.date >= @since))
          ORDER BY t.id`,
@@ -623,6 +627,7 @@ const READS = {
   ): AccountTransactionRow[] {
     return db.all<AccountTransactionRow>(
       `SELECT t.id, t.ledger_id AS ledgerId, l.slug AS ledgerSlug, l.name AS ledgerName, t.date, t.datetime, t.amount_minor AS amountMinor,
+         t.transfer_fee_minor AS transferFeeMinor, t.transfer_discount_minor AS transferDiscountMinor,
          t.currency, t.payee, coalesce((SELECT r.title FROM recurring_items r WHERE r.id = t.recurring_item_id AND r.ledger_id = t.ledger_id), t.name) AS name,
          (SELECT c.name FROM categories c WHERE c.id = t.category_id) AS category,
          EXISTS (SELECT 1 FROM transaction_parts sp WHERE sp.transaction_id = t.id) AS splitByCategory, t.notes, t.status, t.origin, ${SORT_KEY} AS sortKey

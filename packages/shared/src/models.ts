@@ -426,8 +426,14 @@ export const transactionSchema = z
     transferMatched: z
       .boolean()
       .describe(
-        'The transfer was matched from two separate records (a card payment and the withdrawal that paid it), so editing one side doesn’t change the other. False for a transfer you entered as one, whose sides stay in step.',
+        'The transfer has a side from a bank or a file, which its other side never changes. False for a transfer whose two sides were entered in the app, which stay in step.',
       ),
+    transferAccountId: id
+      .nullable()
+      .describe('The other account of a transfer: its other side’s account when it has one, else the account you named. Null for a transfer to or from outside the app, and for anything that isn’t a transfer.'),
+    transferWaiting: z.boolean().describe('It names its other account, and its other side isn’t there yet: it bonds when that record arrives from the bank.'),
+    transferFeeMinor: minor.describe('This side’s fee, 0 or more. `amountMinor` counts it: money out is the transfer’s amount plus the fee less the discount, money in is the amount less the fee plus the discount. Not counted in reports.'),
+    transferDiscountMinor: minor.describe('This side’s discount, 0 or more. See `transferFeeMinor`.'),
     links: z
       .array(transactionLinkSchema)
       .describe(
@@ -551,6 +557,8 @@ export const accountTransactionSchema = z
     date,
     datetime: z.string().nullable().describe('When it happened, when known: local time like `date`, on the same day (YYYY-MM-DDTHH:MM:SS).'),
     amountMinor: minor,
+    transferFeeMinor: minor.describe('Its fee as a side of a transfer, 0 or more, counted in `amountMinor`.'),
+    transferDiscountMinor: minor.describe('Its discount as a side of a transfer, 0 or more, counted in `amountMinor`.'),
     currency: z.string(),
     payee: z.string().describe('As the bank or file sent it (or as it was entered), never tidied.'),
     payeeName: z.string().describe('What its payee is called: by your payee name rules, or AI tidying, or as sent.'),
