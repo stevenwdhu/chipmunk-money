@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watchEffect } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import { useEventListener } from '@vueuse/core'
 import 'vue-sonner/style.css'
@@ -27,6 +27,9 @@ const setup = useSetupStatus(inLedger)
 const showWelcome = computed(() => inLedger.value && setup.data.value?.needsSetup === true)
 // If the server can't be reached, show the app anyway; its pages report the error.
 const ready = computed(() => !inLedger.value || setup.isSuccess.value || setup.isError.value)
+
+// The loading screen (index.html) covers the page until there's something to show: the app, the welcome screen or why it won't open.
+watchEffect(() => (ready.value || accessRefused.value) && document.getElementById('boot')?.remove())
 
 const reload = () => window.location.reload()
 

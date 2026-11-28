@@ -8,7 +8,7 @@
     <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="Spending" />
+    <meta name="apple-mobile-web-app-title" content="Chipmunk" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon-180x180.png" />
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
@@ -21,9 +21,16 @@
         document.documentElement.classList.toggle('dark', dark)
       } catch {}
     </script>
+    <style>
+      /* The loading screen: drawn with the page itself, before the app's own styles and code arrive. */
+      #boot { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: #fff; color: #171717; font: 600 22px/1 ui-sans-serif, system-ui, -apple-system, sans-serif; letter-spacing: -0.01em; }
+      .dark #boot { background: #0a0a0a; color: #fafafa; }
+    </style>
   </head>
   <body>
     <div id="app"></div>
+    <!-- Shown from the first paint until the app has something to show. App.vue takes it away. -->
+    <div id="boot">Chipmunk Money</div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
