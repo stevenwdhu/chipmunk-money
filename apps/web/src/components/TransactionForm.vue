@@ -285,8 +285,8 @@ onBeforeUnmount(() => (ui.editorDirty = false))
 
 onMounted(() => {
   reset()
-  // On a phone a field with the focus brings the keyboard up over the transaction you opened to look at. A new one is for typing.
-  if (isDesktop.value || !editing.value) nextTick(() => (amountInput.value?.$el as HTMLInputElement | undefined)?.focus())
+  // On a phone a field with the focus brings the keyboard up over the sheet before you've seen it: you tap the field you want.
+  if (isDesktop.value) nextTick(() => (amountInput.value?.$el as HTMLInputElement | undefined)?.focus())
 })
 // Another transaction (not a newer copy of this one, like after linking a refund), or new defaults.
 watch([() => props.transaction?.id, () => props.defaults], () => reset())
