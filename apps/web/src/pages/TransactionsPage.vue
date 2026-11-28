@@ -535,8 +535,9 @@ function filterByLabel(id: number | 'none') {
         :whole="byCategory(f.reportFilter.value, 'spending') || byCategory(f.reportFilter.value, 'income')"
       />
 
-      <div v-show="!showRecent" :class="cn('grid grid-cols-1 items-start gap-3 md:gap-4 xl:grid-cols-[minmax(0,1fr)_17rem]', calendar && 'min-h-48 flex-1 overflow-y-auto pb-4')">
-        <div class="flex min-w-0 flex-col gap-3 md:gap-4">
+      <div v-show="!showRecent" :class="cn('grid grid-cols-1 items-start gap-3 md:gap-4 xl:grid-cols-[minmax(0,1fr)_17rem]', calendar && 'flex min-h-48 flex-1 flex-col items-stretch')">
+        <!-- Phone calendar: the day's box takes what height is left and no more, and its rows scroll inside it (TransactionTable, with `day`). -->
+        <div :class="cn('flex min-w-0 flex-col gap-3 md:gap-4', calendar && 'min-h-0 flex-1')">
           <!-- A narrower computer screen: the summary sits above the list, folded. -->
           <PeriodSummary
             v-if="isDesktop"

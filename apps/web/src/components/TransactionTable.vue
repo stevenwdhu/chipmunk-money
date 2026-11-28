@@ -473,7 +473,7 @@ async function accept(tx: Transaction) {
 </script>
 
 <template>
-  <div class="flex min-w-0 flex-col gap-3 md:gap-4">
+  <div :class="cn('flex min-w-0 flex-col gap-3 md:gap-4', props.day && 'min-h-0 flex-1')">
     <!-- Bulk bar -->
     <!-- Phone, select mode: one row to scroll sideways, under the header. The footer says how many are selected, and the header has Cancel. -->
     <div
@@ -698,22 +698,24 @@ async function accept(tx: Transaction) {
     </Card>
 
     <!-- Phone list grouped by day -->
-    <div class="md:hidden">
+    <div :class="cn('md:hidden', props.day && 'flex min-h-0 flex-col')">
       <label v-if="selecting && selectableItems.length" class="mb-3 flex items-center gap-2 px-4 text-sm font-medium">
         <Checkbox :model-value="allSelected" @update:model-value="(v) => toggleAll(!!v)" />Select all
       </label>
-      <!-- No overflow-hidden here: it would make the card the sticky container for the day headers. -->
-      <Card v-if="items.length" class="gap-0 py-0">
-        <section v-for="(day, i) in days" :key="day.date">
+      <!-- No overflow-hidden on a list of days: it would make the card the sticky container for the day headers. -->
+      <!-- One day (the phone calendar): the box stays where it is, at most as tall as the space it has, and its rows scroll inside it under the heading. -->
+      <Card v-if="items.length" :class="cn('gap-0 py-0', props.day && 'min-h-0 overflow-hidden')">
+        <section v-for="(day, i) in days" :key="day.date" :class="props.day && 'flex min-h-0 flex-col'">
           <h2
-            :class="[i === 0 && 'rounded-t-xl', props.day ? 'top-0' : 'top-[calc(3.5rem+env(safe-area-inset-top))]']"
-            :style="selecting && selected.size ? { top: `calc(3.5rem + env(safe-area-inset-top) + ${barHeight}px)` } : undefined"
-            class="sticky z-[5] flex justify-between border-b bg-muted/90 px-4 py-1.5 text-xs font-medium text-muted-foreground backdrop-blur"
+            :class="[i === 0 && 'rounded-t-xl', props.day ? 'shrink-0' : 'sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-[5]']"
+            :style="!props.day && selecting && selected.size ? { top: `calc(3.5rem + env(safe-area-inset-top) + ${barHeight}px)` } : undefined"
+            class="flex justify-between border-b bg-muted/90 px-4 py-1.5 text-xs font-medium text-muted-foreground backdrop-blur"
           >
             <span>{{ day.date === 'pending' ? 'Pending' : formatDateLong(day.date) }}</span>
             <MoneyText :amount="day.total" :colored="false" />
           </h2>
           <TransactionList
+            :class="props.day && 'min-h-0 overflow-y-auto overscroll-contain'"
             :items="day.items"
             :today="today"
             :faded="kept"
