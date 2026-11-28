@@ -418,3 +418,41 @@ describe('the matching pass for transfers', () => {
     expect(w.get(payment)).toMatchObject({ transferPairId: withdrawal, categoryId: categoryId(w.ctx, 'Credit card payment'), categorySource: 'rule' })
   })
 })
+
+describe('swapping a transfer’s From and To', () => {
+  it('turns both sides around when the other one was entered here, each keeping its fee and discount', async () => {
+    const w = world()
+    // $100.00 moves. Out: a $1.50 fee. In: a $2.00 fee and a $5.00 bonus.
+    const out = await w.create({ accountId: w.chequing, amountMinor: -10_150, transferAccountId: w.cash, transferFeeMinor: 150, pairFeeMinor: 200, pairDiscountMinor: 500 })
+    const pairId = out.transferPairId!
+    // Swapped: this side receives $100.00 − $1.50, and $100.00 + $2.00 − $5.00 leaves the other.
+    expect(updateTransaction(w.ctx, out.id, { amountMinor: 9_850, transferFeeMinor: 150, transferDiscountMinor: 0, pairFeeMinor: 200, pairDiscountMinor: 500 })).toMatchObject({
+      amountMinor: 9_850,
+      transferFeeMinor: 150,
+      transferPairId: pairId,
+      transferAccountId: w.cash,
+      categoryId: w.transfer,
+    })
+    expect(w.get(pairId)).toMatchObject({ amountMinor: -9_700, transferFeeMinor: 200, transferDiscountMinor: 500, transferPairId: out.id, transferAccountId: w.chequing })
+    // And back, by the amount alone.
+    updateTransaction(w.ctx, out.id, { amountMinor: -10_150 })
+    expect(w.get(pairId).amountMinor).toBe(10_300)
+  })
+
+  it('looks the other way for a waiting transfer, and adds the other side the other way for an expense made a transfer', async () => {
+    const w = world()
+    const waiting = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings })
+    expect(updateTransaction(w.ctx, waiting.id, { amountMinor: 20_000, transferAccountId: w.savings })).toMatchObject({ transferWaiting: true, transferAccountId: w.savings })
+    const left = w.bank(w.savings, '2026-09-21', -20_000)
+    expect(matchTransactions(w.ctx).transfers).toBe(1)
+    expect(w.get(waiting.id).transferPairId).toBe(left)
+    // Bonded to the bank's side now, which went the way the bank says: no turning round.
+    expect(() => updateTransaction(w.ctx, waiting.id, { amountMinor: -20_000 })).toThrow(/can’t go the other way/)
+    expect(w.get(waiting.id).amountMinor).toBe(20_000)
+
+    const spent = await w.create({ accountId: w.chequing, amountMinor: -5_000, payee: 'Shop', categoryId: categoryId(w.ctx, 'Groceries') })
+    const now = updateTransaction(w.ctx, spent.id, { amountMinor: 5_000, transferAccountId: w.cash })
+    expect(now).toMatchObject({ amountMinor: 5_000, categoryId: w.transfer })
+    expect(w.get(now.transferPairId!)).toMatchObject({ accountId: w.cash, amountMinor: -5_000 })
+  })
+})

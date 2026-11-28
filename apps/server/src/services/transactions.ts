@@ -1051,6 +1051,10 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
       if (pair.currency !== now.currency && (pairFee || pairDiscount || now.transfer_fee_minor || now.transfer_discount_minor)) {
         badRequest('A fee or discount needs both accounts in the same currency.')
       }
+      // Its other side went the way a bank or a file says: this one can't turn round to go the same way.
+      if (!follows && now.amount_minor > 0 === pair.amount_minor > 0 && now.amount_minor > 0 !== row.amount_minor > 0) {
+        badRequest('Its other side is from a bank or a file, so this transfer can’t go the other way.')
+      }
       // It names this one's account, when it names one.
       if (now.account_id !== row.account_id) ctx.q.run('UPDATE transactions SET transfer_account_id = ? WHERE id = ? AND ledger_id = @ledger AND transfer_account_id IS NOT NULL', now.account_id, pair.id)
       if (follows) {

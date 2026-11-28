@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useTemplateRef, watch } from 'vue'
 import { watchDebounced } from '@vueuse/core'
 import { toast } from 'vue-sonner'
-import { Loader2, Sparkles, Trash2 } from '@lucide/vue'
+import { ArrowDown, ArrowUpDown, Loader2, Sparkles, Trash2 } from '@lucide/vue'
 import { formatMoney, parseMoney, recurringLabel, type CategorySuggestion, type Transaction } from '@chipmunk/shared'
 import FilterOutOfReport from '@/components/FilterOutOfReport.vue'
 import AccountSelect from '@/components/AccountSelect.vue'
@@ -184,12 +184,8 @@ const otherEnds = [
   { value: 'payee', label: 'With a payee' },
 ] as const
 watch(otherEnd, (v) => v === 'payee' && (transferAccountId.value = null))
-/** A new transfer: the side its account is on. One that exists goes by its amount. */
+/** The side this transaction's account is on: From (out) or To (in). One that exists starts as its amount says. */
 const direction = ref<'out' | 'in'>('out')
-const directions = [
-  { value: 'out', label: 'Out of this account' },
-  { value: 'in', label: 'Into this account' },
-] as const
 /** Each side's fee and discount as typed (`pair`: the other side's), and whether its fields are open. */
 const feeText = reactive({ own: { fee: '', discount: '' }, pair: { fee: '', discount: '' } })
 const feesOpen = reactive({ own: false, pair: false })
@@ -228,6 +224,7 @@ function reset(keep = false) {
     const transfer = namesAccount(tx) || (!tx.split && !tx.parts && leftOut(tx.categoryId))
     kind.value = transfer ? 'transfer' : tx.amountMinor > 0 ? 'income' : 'expense'
     transferAccountId.value = tx.transferAccountId
+    direction.value = tx.amountMinor > 0 ? 'in' : 'out'
     otherEnd.value = transfer && !tx.transferAccountId ? 'payee' : 'account'
     feeText.own = { fee: feeAsText(tx.transferFeeMinor), discount: feeAsText(tx.transferDiscountMinor) }
     feeText.pair = { fee: '', discount: '' }
@@ -282,7 +279,7 @@ function reset(keep = false) {
 
 /** The fields, to tell whether you changed anything since it opened. */
 const fields = () =>
-  JSON.stringify([kind.value, amountText.value, payee.value, name.value, categoryId.value, accountId.value, transferAccountId.value, otherEnd.value, date.value, time.value, tags.value, notes.value, parts.value, direction.value, feeText])
+  JSON.stringify([kind.value, amountText.value, payee.value, name.value, categoryId.value, accountId.value, transferAccountId.value, otherEnd.value, date.value, time.value, tags.value, notes.value, parts.value, kind.value === 'transfer' && direction.value, feeText])
 const initial = ref('')
 const dirty = computed(() => !!initial.value && fields() !== initial.value)
 watch(dirty, (d) => (ui.editorDirty = d), { immediate: true })
@@ -337,8 +334,18 @@ const typedMinor = computed(() => {
 })
 
 // A transfer: one amount, and two sides with a fee, a discount and a total each (lib/transfer.ts).
-/** This side receives. An edited one keeps its direction: money in on the receiving side (a card payment, say). */
-const ownIn = computed(() => (editing.value ? editing.value.amountMinor > 0 : direction.value === 'in'))
+/**
+ * Which way it went when that can't change here, as its amount says: a row of a split between ledgers,
+ * one a bank or a file gave, and one that stays bonded to a side a bank or a file gave. Null: yours to swap.
+ */
+const fixedIn = computed(() => {
+  const tx = editing.value
+  if (!tx) return null
+  const bankPair = !!tx.transferPairId && tx.transferMatched && transferAccountId.value === tx.transferAccountId
+  return split.value || tx.origin !== 'manual' || tx.externalId || bankPair ? tx.amountMinor > 0 : null
+})
+/** This side receives: it's the To side. */
+const ownIn = computed(() => fixedIn.value ?? direction.value === 'in')
 const otherAccount = computed(() => (kind.value === 'transfer' && transferAccountId.value ? accountsById.value.get(transferAccountId.value) : undefined))
 /** A fee and a discount need both accounts in one currency. */
 const feesAllowed = computed(() => !otherAccount.value || otherAccount.value.currency === accountsById.value.get(accountId.value ?? -1)?.currency)
@@ -381,10 +388,10 @@ const transfer = computed(() => {
     other: pairTotal ?? sideTotal(amount, !ownIn.value, f.pairFee, f.pairDiscount),
   }
 })
-/** The two sides in the order they show: out, then in. */
+/** The two sides in the order they show: From, then To. */
 const sides = computed(() => {
-  const own = { key: 'own' as const, label: ownIn.value ? 'Transfer in' : 'Transfer out', fees: feesAllowed.value, total: transfer.value?.own ?? null }
-  const other = { key: 'pair' as const, label: ownIn.value ? 'Transfer out' : 'Transfer in', fees: feesAllowed.value && !!otherAccount.value, total: transfer.value?.other ?? null }
+  const own = { key: 'own' as const, label: ownIn.value ? 'To' : 'From', fees: feesAllowed.value, total: transfer.value?.own ?? null }
+  const other = { key: 'pair' as const, label: ownIn.value ? 'From' : 'To', fees: feesAllowed.value && !!otherAccount.value, total: transfer.value?.other ?? null }
   return ownIn.value ? [other, own] : [own, other]
 })
 /** Saving deletes its other side, a record entered in the app, when the two stop being one transfer: the account it's in. */
@@ -812,56 +819,76 @@ const kinds: Array<{ value: Kind; label: string }> = [
       <AccountSelect id="tx-account" v-model="accountId" :disabled="!!split" />
       <p v-if="errors.account" class="text-xs text-destructive">{{ errors.account }}</p>
     </div>
-    <!-- A transfer: its two sides, out then in. One is this transaction's account, the other an account or outside the app. -->
-    <template v-else>
-      <SegmentedToggle v-if="!editing" v-model="direction" :options="directions" label="Which way the money goes" />
-      <div v-for="s in sides" :key="s.key" class="grid min-w-0 gap-2 rounded-md border p-3" role="group" :aria-label="s.label">
-        <Label :for="s.key === 'own' ? 'tx-account' : 'tx-transfer'">{{ s.label }}</Label>
-        <template v-if="s.key === 'own'">
-          <AccountSelect id="tx-account" v-model="accountId" :exclude="transferAccountId" :disabled="!!split" />
-          <p v-if="errors.account" class="text-xs text-destructive">{{ errors.account }}</p>
-        </template>
-        <template v-else>
-          <SegmentedToggle v-if="!split" v-model="otherEnd" :options="otherEnds" label="What is on the other side" />
-          <AccountSelect v-if="otherEnd === 'account'" id="tx-transfer" v-model="transferAccountId" :exclude="accountId" :disabled="!!split" />
-          <p v-else class="text-xs text-muted-foreground">The payee above is the other side. No record is added for it.</p>
-          <p v-if="errors.transfer" class="text-xs text-destructive">{{ errors.transfer }}</p>
-          <p v-if="editing?.transferWaiting && otherAccount && otherAccount.id === editing.transferAccountId" class="text-xs text-muted-foreground">
-            Waiting for the other side from {{ otherAccount.name }}
-          </p>
-        </template>
-        <template v-if="s.fees">
-          <button
+    <!-- A transfer: From, then To, and a button between them that swaps the two. One is this transaction's account, the other an account or a payee. -->
+    <div v-else class="flex min-w-0 flex-col gap-1">
+      <!-- Keyed by place, so the button stays where it is (and keeps the focus) when the two swap. -->
+      <template v-for="(s, i) in sides" :key="i">
+        <div v-if="i" class="relative z-10 -my-3 flex justify-center">
+          <!-- Which way it went is fixed (the bank's, a file's or a split's): an arrow, and nothing to press. -->
+          <span v-if="fixedIn !== null" class="flex size-8 items-center justify-center rounded-full border bg-background text-muted-foreground" aria-hidden="true">
+            <ArrowDown class="size-4" />
+          </span>
+          <Button
+            v-else
             type="button"
-            class="self-start text-xs text-primary underline-offset-4 hover:underline"
-            :aria-expanded="feesOpen[s.key]"
-            @click="feesOpen[s.key] = !feesOpen[s.key]"
+            variant="outline"
+            size="icon"
+            class="size-8 rounded-full dark:bg-background dark:hover:bg-accent"
+            title="Swap From and To"
+            aria-label="Swap From and To"
+            @click="direction = ownIn ? 'out' : 'in'"
           >
-            Fee or discount
-          </button>
-          <div v-if="feesOpen[s.key]" class="grid grid-cols-2 gap-3">
-            <div class="grid min-w-0 gap-1.5">
-              <Label :for="`tx-${s.key}-fee`">Fee</Label>
-              <Input :id="`tx-${s.key}-fee`" v-model="feeText[s.key].fee" inputmode="decimal" autocomplete="off" placeholder="0.00" class="tabular" />
-            </div>
-            <div class="grid min-w-0 gap-1.5">
-              <Label :for="`tx-${s.key}-discount`">Discount</Label>
-              <Input :id="`tx-${s.key}-discount`" v-model="feeText[s.key].discount" inputmode="decimal" autocomplete="off" placeholder="0.00" class="tabular" />
-            </div>
-          </div>
-        </template>
-        <div v-if="s.key === 'own' || otherAccount" class="flex items-center justify-between gap-3 text-sm">
-          <template v-if="s.key === 'own' && ownFixed">
-            <Label for="tx-total">Total</Label>
-            <Input id="tx-total" v-model="amountText" inputmode="decimal" autocomplete="off" placeholder="0.00" :readonly="!!split" class="h-8 w-32 text-right tabular" />
+            <ArrowUpDown class="size-4" />
+          </Button>
+        </div>
+        <div class="grid min-w-0 gap-2 rounded-md border p-3" role="group" :aria-label="s.label">
+          <Label :for="s.key === 'own' ? 'tx-account' : 'tx-transfer'">{{ s.label }}</Label>
+          <template v-if="s.key === 'own'">
+            <AccountSelect id="tx-account" v-model="accountId" :exclude="transferAccountId" :disabled="!!split" />
+            <p v-if="errors.account" class="text-xs text-destructive">{{ errors.account }}</p>
           </template>
           <template v-else>
-            <span class="text-muted-foreground">Total</span>
-            <span class="font-medium tabular">{{ s.total === null ? '—' : money(s.total) }}</span>
+            <SegmentedToggle v-if="!split" v-model="otherEnd" :options="otherEnds" label="What is on the other side" />
+            <AccountSelect v-if="otherEnd === 'account'" id="tx-transfer" v-model="transferAccountId" :exclude="accountId" :disabled="!!split" />
+            <p v-else class="text-xs text-muted-foreground">The payee above is the other side. No record is added for it.</p>
+            <p v-if="errors.transfer" class="text-xs text-destructive">{{ errors.transfer }}</p>
+            <p v-if="editing?.transferWaiting && otherAccount && otherAccount.id === editing.transferAccountId" class="text-xs text-muted-foreground">
+              Waiting for the other side from {{ otherAccount.name }}
+            </p>
           </template>
+          <template v-if="s.fees">
+            <button
+              type="button"
+              class="justify-self-start text-xs text-primary underline-offset-4 hover:underline"
+              :aria-expanded="feesOpen[s.key]"
+              @click="feesOpen[s.key] = !feesOpen[s.key]"
+            >
+              Fee or discount
+            </button>
+            <div v-if="feesOpen[s.key]" class="grid grid-cols-2 gap-3">
+              <div class="grid min-w-0 gap-1.5">
+                <Label :for="`tx-${s.key}-fee`">Fee</Label>
+                <Input :id="`tx-${s.key}-fee`" v-model="feeText[s.key].fee" inputmode="decimal" autocomplete="off" placeholder="0.00" class="tabular" />
+              </div>
+              <div class="grid min-w-0 gap-1.5">
+                <Label :for="`tx-${s.key}-discount`">Discount</Label>
+                <Input :id="`tx-${s.key}-discount`" v-model="feeText[s.key].discount" inputmode="decimal" autocomplete="off" placeholder="0.00" class="tabular" />
+              </div>
+            </div>
+          </template>
+          <div v-if="s.key === 'own' || otherAccount" class="flex items-center justify-between gap-3 text-sm">
+            <template v-if="s.key === 'own' && ownFixed">
+              <Label for="tx-total">Total</Label>
+              <Input id="tx-total" v-model="amountText" inputmode="decimal" autocomplete="off" placeholder="0.00" :readonly="!!split" class="h-8 w-32 text-right tabular" />
+            </template>
+            <template v-else>
+              <span class="text-muted-foreground">Total</span>
+              <span class="font-medium tabular">{{ s.total === null ? '—' : money(s.total) }}</span>
+            </template>
+          </div>
         </div>
-      </div>
-    </template>
+      </template>
+    </div>
 
     <div class="grid grid-cols-2 gap-3">
       <div class="grid min-w-0 gap-1.5">
