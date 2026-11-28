@@ -1058,7 +1058,7 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
       // It names this one's account, when it names one.
       if (now.account_id !== row.account_id) ctx.q.run('UPDATE transactions SET transfer_account_id = ? WHERE id = ? AND ledger_id = @ledger AND transfer_account_id IS NOT NULL', now.account_id, pair.id)
       if (follows) {
-        // Keep the other side of a transfer in step: the same transfer amount (its own fee and discount on top), date, status and payee.
+        // Keep the other side of a transfer in step: the same transfer amount (its own fee and discount on top), date, status, payee and name.
         const amountTouched = input.amountMinor !== undefined || input.transferFeeMinor !== undefined || input.transferDiscountMinor !== undefined || givesPairFees
         const total = amountTouched
           ? sideTotal(transferAmount(now.amount_minor, now.transfer_fee_minor, now.transfer_discount_minor), now.amount_minor > 0, pairFee, pairDiscount)
@@ -1067,9 +1067,10 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
         const pairPart = splitPartOf(ctx, pair.id)
         if (pairPart) checkSplitEdit(ctx, pairPart, { amountMinor: total !== pair.amount_minor ? total : undefined, date: dateChanges, payee: payeeChanges, status: statusChanges })
         ctx.q.run(
-          'UPDATE transactions SET date = @date, datetime = @datetime, amount_minor = @amount, status = @status, payee = @payee, payee_key = @payeeKey WHERE id = @id AND ledger_id = @ledger',
+          'UPDATE transactions SET date = @date, datetime = @datetime, amount_minor = @amount, status = @status, payee = @payee, payee_key = @payeeKey, name = @name WHERE id = @id AND ledger_id = @ledger',
           {
             id: pair.id,
+            name: newName !== undefined ? newName : pair.name,
             date: input.date ?? pair.date,
             datetime: datetime !== undefined ? datetime : pair.datetime,
             amount: total,

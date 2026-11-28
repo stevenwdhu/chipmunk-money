@@ -81,6 +81,13 @@ const splitHeading = computed(() => {
 })
 /** The payee as it is, not typed over: the bank's or file's, or a split's. */
 const payeeFixed = computed(() => payeeLocked.value || !!split.value)
+const payeeHint = computed(() =>
+  split.value
+    ? (splitLocked.value ?? undefined)
+    : payeeLocked.value
+      ? 'As the bank or file sent it. Matching and learning go by it, so it stays as it is. Rename the payee to show another name on all its transactions.'
+      : undefined,
+)
 const splitOpen = ref(false)
 
 // Renaming its payee, on all of the payee's transactions: a payee name rule is made or changed, right
@@ -184,6 +191,9 @@ const otherEnds = [
   { value: 'payee', label: 'With a payee' },
 ] as const
 watch(otherEnd, (v) => v === 'payee' && (transferAccountId.value = null))
+/** A transfer with an account has no payee to ask for: a new one's is this, one that exists keeps its own. Its name is what it's called. */
+const payeeHidden = computed(() => kind.value === 'transfer' && otherEnd.value === 'account')
+const NEW_TRANSFER = 'Transfer'
 /** The side this transaction's account is on: From (out) or To (in). One that exists starts as its amount says. */
 const direction = ref<'out' | 'in'>('out')
 /** Each side's fee and discount as typed (`pair`: the other side's), and whether its fields are open. */
@@ -512,7 +522,7 @@ function validate() {
   if (kind.value === 'transfer' && !fees.value) e.amount = 'A fee or a discount is a number, 0 or more'
   else if (amountMinor.value === null || amountMinor.value === 0) e.amount = 'Enter an amount'
   else if (kind.value === 'transfer' && t && (t.amount <= 0 || t.own <= 0 || (otherAccount.value && t.other <= 0))) e.amount = 'The fee and discount leave nothing to transfer'
-  if (!payee.value.trim()) e.payee = kind.value === 'transfer' ? 'Describe the transfer' : 'Enter who you paid'
+  if (!payeeHidden.value && !payeeFixed.value && !payee.value.trim()) e.payee = kind.value === 'transfer' ? 'Enter who is on the other end' : 'Enter who you paid'
   if (!accountId.value) e.account = 'Pick an account'
   if (kind.value === 'transfer' && otherEnd.value === 'account' && !transferAccountId.value) e.transfer = 'Pick the account on the other side'
   else if (kind.value === 'transfer' && !editing.value && !transferAccountId.value && outsideCategoryId.value === null) e.transfer = 'Add a category left out of totals first, like Transfer.'
@@ -570,7 +580,7 @@ async function save(addAnother = false): Promise<boolean> {
         date: date.value,
         datetime: datetime(),
         amountMinor: amountMinor.value!,
-        ...(payeeFixed.value ? {} : { payee: payee.value.trim() }),
+        ...(payeeFixed.value || payeeHidden.value ? {} : { payee: payee.value.trim() }),
         ...(nameChanged.value ? { name: name.value.trim() || null } : {}),
         notes: notes.value.trim() || null,
         tags: tags.value,
@@ -610,8 +620,8 @@ async function save(addAnother = false): Promise<boolean> {
       date: date.value,
       datetime: datetime(),
       amountMinor: amountMinor.value!,
-      payee: payee.value.trim(),
-      name: kind.value === 'transfer' ? null : name.value.trim() || null,
+      payee: payeeHidden.value ? NEW_TRANSFER : payee.value.trim(),
+      name: name.value.trim() || null,
       categoryId: kind.value !== 'transfer' ? categoryId.value : transferAccountId.value ? null : outsideCategoryId.value,
       notes: notes.value.trim() || null,
       tags: tags.value,
@@ -714,18 +724,11 @@ const kinds: Array<{ value: Kind; label: string }> = [
       <p v-if="errors.amount" class="text-xs text-destructive">{{ errors.amount }}</p>
     </div>
 
-    <div class="grid gap-1.5">
-      <FieldLabel
-        html-for="tx-payee"
-        :hint="
-          split
-            ? (splitLocked ?? undefined)
-            : payeeLocked
-              ? 'As the bank or file sent it. Matching and learning go by it, so it stays as it is. Rename the payee to show another name on all its transactions.'
-              : undefined
-        "
-        >{{ kind === 'transfer' && otherEnd === 'account' ? 'Description' : 'Payee' }}</FieldLabel
-      >
+    <datalist id="tx-payee-options">
+      <option v-for="p in payeeOptions" :key="p" :value="p" />
+    </datalist>
+    <div v-if="kind !== 'transfer'" class="grid gap-1.5">
+      <FieldLabel html-for="tx-payee" :hint="payeeHint">Payee</FieldLabel>
       <div class="flex items-center gap-2">
         <Input v-if="payeeFixed" id="tx-payee" :model-value="editing!.payee" readonly class="bg-muted/40 text-muted-foreground" />
         <Input
@@ -734,16 +737,13 @@ const kinds: Array<{ value: Kind; label: string }> = [
           v-model="payee"
           list="tx-payee-options"
           autocomplete="off"
-          :placeholder="kind !== 'transfer' ? 'Where did the money go?' : otherEnd === 'account' ? 'Credit card payment' : 'Who is on the other end?'"
+          placeholder="Where did the money go?"
           :aria-invalid="!!errors.payee"
         />
-        <Button v-if="editing && kind !== 'transfer' && !renaming && !splitRow" type="button" variant="outline" size="sm" class="h-9 shrink-0" @click="startRename">
+        <Button v-if="editing && !renaming && !splitRow" type="button" variant="outline" size="sm" class="h-9 shrink-0" @click="startRename">
           Rename
         </Button>
       </div>
-      <datalist v-if="!payeeFixed" id="tx-payee-options">
-        <option v-for="p in payeeOptions" :key="p" :value="p" />
-      </datalist>
       <p v-if="errors.payee" class="text-xs text-destructive">{{ errors.payee }}</p>
       <p v-if="editing && editing.payeeName !== editing.payee && !renaming" class="text-xs text-muted-foreground">
         Called <span class="font-medium text-foreground">{{ editing.payeeName }}</span>
@@ -765,7 +765,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
       </div>
     </div>
 
-    <div v-if="kind !== 'transfer'" class="grid gap-1.5">
+    <div class="grid gap-1.5">
       <FieldLabel
         html-for="tx-name"
         optional
@@ -774,11 +774,13 @@ const kinds: Array<{ value: Kind; label: string }> = [
             ? 'The name of the purchase it refunds. Renaming that one renames this too.'
             : editing?.recurringItemId
               ? 'What it is. It’s shared with its recurring item: renaming it renames the item and all its payments.'
-              : 'What this one is, like “Suitcase”, when the payee doesn’t say. It shows in place of the payee, and search finds it.'
+              : kind === 'transfer'
+                ? 'What this transfer is, like “Rent share”. It shows in lists, on both sides when the other one was entered here, and search finds it.'
+                : 'What this one is, like “Suitcase”, when the payee doesn’t say. It shows in place of the payee, and search finds it.'
         "
         >Name</FieldLabel
       >
-      <Input id="tx-name" v-model="name" autocomplete="off" :disabled="nameLocked" :placeholder="nameLocked ? 'None, like its purchase' : 'e.g. Suitcase'" />
+      <Input id="tx-name" v-model="name" autocomplete="off" :disabled="nameLocked" :placeholder="nameLocked ? 'None, like its purchase' : payeeHidden ? (editing?.payeeName ?? NEW_TRANSFER) : 'e.g. Suitcase'" />
     </div>
 
     <div v-if="kind !== 'transfer'" class="grid gap-1.5">
@@ -850,7 +852,13 @@ const kinds: Array<{ value: Kind; label: string }> = [
           <template v-else>
             <SegmentedToggle v-if="!split" v-model="otherEnd" :options="otherEnds" label="What is on the other side" />
             <AccountSelect v-if="otherEnd === 'account'" id="tx-transfer" v-model="transferAccountId" :exclude="accountId" :disabled="!!split" />
-            <p v-else class="text-xs text-muted-foreground">The payee above is the other side. No record is added for it.</p>
+            <template v-else>
+              <FieldLabel html-for="tx-payee" :hint="payeeHint">Payee</FieldLabel>
+              <Input v-if="payeeFixed" id="tx-payee" :model-value="editing!.payee" readonly class="bg-muted/40 text-muted-foreground" />
+              <Input v-else id="tx-payee" v-model="payee" list="tx-payee-options" autocomplete="off" placeholder="Who is on the other end?" :aria-invalid="!!errors.payee" />
+              <p v-if="errors.payee" class="text-xs text-destructive">{{ errors.payee }}</p>
+              <p class="text-xs text-muted-foreground">Someone outside the app, so no record is added on this side.</p>
+            </template>
             <p v-if="errors.transfer" class="text-xs text-destructive">{{ errors.transfer }}</p>
             <p v-if="editing?.transferWaiting && otherAccount && otherAccount.id === editing.transferAccountId" class="text-xs text-muted-foreground">
               Waiting for the other side from {{ otherAccount.name }}

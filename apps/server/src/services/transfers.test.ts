@@ -419,6 +419,35 @@ describe('the matching pass for transfers', () => {
   })
 })
 
+describe('a transfer’s name', () => {
+  it('is on both sides, and stays so, when the other one was entered here', async () => {
+    const w = world()
+    const out = await w.create({ accountId: w.chequing, amountMinor: -5_000, transferAccountId: w.cash, name: 'Rent share' })
+    expect(w.get(out.transferPairId!).name).toBe('Rent share')
+    updateTransaction(w.ctx, out.id, { name: 'Rent' })
+    expect(w.get(out.transferPairId!).name).toBe('Rent')
+    // Something else changed: the name stays.
+    updateTransaction(w.ctx, out.id, { notes: 'half' })
+    expect(w.get(out.transferPairId!).name).toBe('Rent')
+  })
+
+  it('is its own while it waits or goes outside the app, and never renames a bank’s row', async () => {
+    const w = world()
+    const arrived = w.bank(w.savings, '2026-09-20', 20_000)
+    const out = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings, name: 'Saving' })
+    expect(out).toMatchObject({ transferPairId: arrived, name: 'Saving' })
+    expect(updateTransaction(w.ctx, out.id, { name: 'September saving' }).name).toBe('September saving')
+    expect(w.get(arrived).name).toBeNull()
+    // The bank's row has a name of its own, and gives it to the side entered here.
+    updateTransaction(w.ctx, arrived, { name: 'From chequing' })
+    expect(w.get(out.id).name).toBe('From chequing')
+    const waits = await w.create({ accountId: w.chequing, amountMinor: -3_000, transferAccountId: w.savings, name: 'Waiting' })
+    expect(waits).toMatchObject({ transferWaiting: true, name: 'Waiting' })
+    const outside = await w.create({ accountId: w.chequing, amountMinor: -4_000, payee: 'Bob', categoryId: w.transfer, name: 'Loan' })
+    expect(updateTransaction(w.ctx, outside.id, { name: 'Loan to Bob' })).toMatchObject({ payee: 'Bob', name: 'Loan to Bob' })
+  })
+})
+
 describe('swapping a transfer’s From and To', () => {
   it('turns both sides around when the other one was entered here, each keeping its fee and discount', async () => {
     const w = world()
