@@ -58,6 +58,7 @@ import { useToday } from '@/composables/useToday'
 import { errorMessage } from '@/lib/api'
 import { shortDate } from '@/lib/format'
 import { currentLedger, lapi } from '@/lib/ledger'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { feeNote, namesAccount, transferWith } from '@/lib/transfer'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
@@ -642,9 +643,17 @@ async function accept(tx: Transaction) {
               </TableCell>
               <TableCell v-else-if="col === 'account'" :style="columns.cellStyle(col)" class="max-w-0 truncate text-muted-foreground">{{ accounts.get(tx.accountId)?.name }}</TableCell>
               <TableCell v-else-if="col === 'amount'" :style="columns.cellStyle(col)" class="max-w-0 truncate text-right">
-                <MoneyText :amount="tx.amountMinor" />
+                <!-- A transfer's fee and discount: said when you point at its amount, which a dotted line marks. -->
+                <Tooltip v-if="feeNote(tx)" :delay-duration="150">
+                  <TooltipTrigger as-child>
+                    <span class="underline decoration-muted-foreground/60 decoration-dotted underline-offset-4">
+                      <MoneyText :amount="tx.amountMinor" /><span class="sr-only">, {{ feeNote(tx) }}</span>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" class="first-letter:uppercase">{{ feeNote(tx) }}</TooltipContent>
+                </Tooltip>
+                <MoneyText v-else :amount="tx.amountMinor" />
                 <div v-if="netAmount(tx) !== null" class="text-xs text-muted-foreground">net {{ formatMoney(netAmount(tx)!, tx.currency, { signed: true }) }}</div>
-                <div v-if="feeNote(tx)" class="truncate text-xs text-muted-foreground" :title="feeNote(tx)!">{{ feeNote(tx) }}</div>
               </TableCell>
               <TableCell v-else :style="columns.cellStyle(col)" class="max-w-0 truncate text-right text-muted-foreground">
                 <MoneyText v-if="balanceOf(tx) !== null" :amount="balanceOf(tx)!" :colored="false" :class="overdrawn(tx) && 'text-negative'" />
