@@ -780,7 +780,8 @@ const kinds: Array<{ value: Kind; label: string }> = [
         "
         >Name</FieldLabel
       >
-      <Input id="tx-name" v-model="name" autocomplete="off" :disabled="nameLocked" :placeholder="nameLocked ? 'None, like its purchase' : payeeHidden ? (editing?.payeeName ?? NEW_TRANSFER) : 'e.g. Suitcase'" />
+      <Input id="tx-name" v-model="name" autocomplete="off" :disabled="nameLocked" :placeholder="nameLocked ? 'None, like its purchase' : kind === 'transfer' ? 'e.g. Rent share' : 'e.g. Suitcase'" />
+      <p v-if="payeeHidden && !name.trim()" class="text-xs text-muted-foreground">Called {{ editing?.payeeName ?? NEW_TRANSFER }} in lists until you name it.</p>
     </div>
 
     <div v-if="kind !== 'transfer'" class="grid gap-1.5">
