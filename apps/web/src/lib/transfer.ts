@@ -44,6 +44,10 @@ export function feeLines(tx: Pick<Transaction, 'amountMinor' | 'transferFeeMinor
 /** A transfer with another account of the ledger: bonded to its other side, or waiting for it. */
 export const namesAccount = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId'>) => !!tx.transferPairId || tx.transferAccountId !== null
 
+/** Can be selected for bulk changes: anything but a transfer with another account, which has two sides to keep in step. */
+export const selectable = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId'>) => !namesAccount(tx)
+export const NOT_SELECTABLE = 'A transfer is changed one at a time'
+
 /**
  * A list with each transfer whose two sides are both in it, posted and on the same day, as one row:
  * the side that pays stays, and `into` has the side it hides, by the paying side's id. A row of

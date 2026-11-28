@@ -219,7 +219,7 @@ function showCategory(c: CategoryAmount) {
               <CardDescription v-if="s">{{ money(s.spentMinor) }} in {{ formatMonth(month) }}</CardDescription>
             </CardHeader>
             <CardContent>
-              <CategoryBars v-if="s?.byCategory.length" :items="s.byCategory" :total="s.spentMinor" @select="showCategory" />
+              <CategoryBars v-if="s?.byCategory.length" :items="s.byCategory" :total="s.spentMinor" :plain="!isDesktop" @select="showCategory" />
               <p v-else class="text-sm text-muted-foreground">No spending recorded for this month.</p>
             </CardContent>
           </Card>

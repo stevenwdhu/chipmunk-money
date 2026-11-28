@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Check, Pencil, Trash2 } from '@lucide/vue'
+import { Pencil, Trash2 } from '@lucide/vue'
 import { formatDateLong, formatMoney, TRANSFER_PAYEE, type Transaction } from '@chipmunk/shared'
 import CategoryBadge from '@/components/CategoryBadge.vue'
 import CategoryParts from '@/components/CategoryParts.vue'
@@ -55,6 +55,8 @@ const badge = computed(() => ({
   confidence: tx.value.categoryConfidence,
   transfer: namesAccount(tx.value),
   bills: billCount(tx.value),
+  acceptable: true,
+  txId: tx.value.id,
 }))
 const split = computed(() => tx.value.split)
 const ledgerName = computed(() => ledger.value?.name ?? 'this ledger')
@@ -84,8 +86,7 @@ const paybackOpen = ref(false)
 async function accept() {
   try {
     const saved = await m.accept.mutateAsync(tx.value.id)
-    // Asked by the panel at the bottom, once the Drawer is closed: the ✓ it would point at is under it.
-    ui.askAboutPayee(saved)
+    ui.askAboutPayee(saved, saved.categoryId, true)
   } catch (err) {
     toast.error(errorMessage(err))
   }
@@ -136,12 +137,15 @@ async function remove() {
           </dd>
         </template>
       </template>
-      <template v-else>
+      <!-- A transfer says its category only while it's a suggestion to accept. -->
+      <template v-if="!sides || tx.needsReview">
         <dt>Category</dt>
         <dd>
           <CategoryParts v-if="tx.parts" :parts="tx.parts" />
-          <CategoryBadge v-else v-bind="badge" class="max-w-full" />
+          <CategoryBadge v-else v-bind="badge" class="max-w-full" @accept="accept" />
         </dd>
+      </template>
+      <template v-if="!sides">
         <dt>Account</dt>
         <dd class="break-words">{{ accounts.get(tx.accountId)?.name }}</dd>
       </template>
@@ -159,8 +163,7 @@ async function remove() {
       </template>
     </dl>
 
-    <div v-if="tx.needsReview || canBeRefund || canBePaidBack" class="flex flex-wrap gap-2">
-      <Button v-if="tx.needsReview" type="button" variant="outline" size="sm" :disabled="m.accept.isPending.value" @click="accept"><Check />Accept</Button>
+    <div v-if="canBeRefund || canBePaidBack" class="flex flex-wrap gap-2">
       <RefundPicker v-if="canBeRefund" :tx="tx">
         <Button type="button" variant="outline" size="sm">Mark as refund</Button>
       </RefundPicker>

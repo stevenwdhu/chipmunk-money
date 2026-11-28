@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, type Component } from 'vue'
 import { Info } from '@lucide/vue'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
-/** An info icon whose text shows on hover or keyboard focus, and on tap for touch screens. */
-defineProps<{ text: string }>()
+/** An info icon (or `icon`) whose text shows on hover or keyboard focus, and on tap for touch screens. */
+defineProps<{ text: string; icon?: Component }>()
 const open = ref(false)
 </script>
 
@@ -17,7 +17,7 @@ const open = ref(false)
         :aria-label="text"
         @click.prevent="open = !open"
       >
-        <Info class="size-3.5" />
+        <component :is="icon ?? Info" class="size-3.5" />
       </button>
     </TooltipTrigger>
     <TooltipContent side="top" class="max-w-64">{{ text }}</TooltipContent>

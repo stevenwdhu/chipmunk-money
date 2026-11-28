@@ -43,8 +43,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <AppSidebar />
     <div class="flex min-w-0 flex-1 flex-col">
       <slot />
-      <!-- Room for the bottom nav on phones -->
-      <div class="h-24 md:hidden" aria-hidden="true" />
+      <!-- Room for the bottom nav on phones. Not after a page that fills the screen and scrolls inside itself. -->
+      <div class="h-24 md:hidden [[data-fills-screen]~&]:hidden" aria-hidden="true" />
     </div>
     <!-- On a computer the editor is a panel over the page's right side; on a phone it's a drawer (TransactionEditor). -->
     <TransactionPanel v-if="isDesktop" />

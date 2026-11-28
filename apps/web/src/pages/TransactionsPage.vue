@@ -2,7 +2,7 @@
 import { computed, ref, useTemplateRef, watch, type ComponentPublicInstance } from 'vue'
 import { RouterLink, useRouter, type RouteLocationRaw } from 'vue-router'
 import { useSwipe } from '@vueuse/core'
-import { ChartColumn, ChevronDown, ChevronLeft, EyeOff, ListFilter, Plus, Save, Search, X } from '@lucide/vue'
+import { ChartColumn, ChevronDown, ChevronLeft, CircleQuestionMark, EyeOff, ListFilter, Plus, Save, Search, X } from '@lucide/vue'
 import {
   addMonths,
   barToFilter,
@@ -56,6 +56,7 @@ import { useSelectedMonth, useToday } from '@/composables/useToday'
 import { monthWeeks, shiftDay } from '@/lib/calendar'
 import { byCategory } from '@/lib/parts'
 import { addRecent, parseRecent, quickRanges } from '@/lib/search'
+import { cn } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
 
 const ui = useUiStore()
@@ -322,6 +323,7 @@ const bannerText = computed(() => {
   return periodSpan.value ? `Filtered out by ${by}, ${periodSpan.value}` : `Filtered out by ${by}`
 })
 
+const entriesTip = 'This counts transactions. A transfer between two accounts on the same day is listed as one row, so there can be more entries than rows'
 const rowsTip = 'Rows show their own date and amount, so they can differ a little from the report. A payback counts on its bill’s date there'
 
 type ChipAt = { side: FilterSide; kind: 'only' | 'rule' | 'picked' | 'keep'; index: number }
@@ -381,167 +383,204 @@ function filterByLabel(id: number | 'none') {
 </script>
 
 <template>
-  <!-- Phone, the search screen: a screen of its own, so its header has the way back and no menu. -->
-  <header
-    v-if="searching"
-    class="sticky top-0 z-20 flex min-h-14 items-center gap-2 border-b bg-background/95 px-4 pt-safe backdrop-blur supports-[backdrop-filter]:bg-background/80"
-  >
-    <Button variant="ghost" size="icon-sm" class="-ml-2" aria-label="Close search" @click="closeSearch"><X /></Button>
-    <div class="min-w-0">
-      <h1 class="truncate text-base font-semibold">Search</h1>
-      <p v-if="dates" class="truncate text-xs text-muted-foreground">{{ periodLabel }}</p>
-    </div>
-    <div class="ml-auto flex items-center gap-1">
-      <Button variant="ghost" size="sm" @click="selecting = !selecting">{{ selecting ? 'Cancel' : 'Select' }}</Button>
-      <Button variant="ghost" size="icon-sm" class="relative" :aria-label="filterCount ? `Filter, ${filterCount} on` : 'Filter'" @click="filterOpen = true">
-        <ListFilter />
-        <span v-if="filterCount" class="absolute top-0.5 right-0.5 size-2 rounded-full bg-primary" aria-hidden="true" />
-      </Button>
-    </div>
-  </header>
-  <PageHeader v-else title="Transactions" :subtitle="calendar ? undefined : periodLabel">
-    <!-- Phone calendar: the picked date is the title, and opens the date picker. -->
-    <template v-if="calendar" #title>
-      <h1 class="min-w-0">
-        <button
-          type="button"
-          class="flex max-w-full items-center gap-1 rounded-md py-1 text-base font-semibold tabular focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
-          :aria-label="`${withYear(day)}. Choose a date`"
-          @click="dateOpen = true"
-        >
-          <span class="truncate">{{ withYear(day) }}</span><ChevronDown class="size-4 shrink-0 text-muted-foreground" />
-        </button>
-      </h1>
-    </template>
-    <template #actions>
-      <MonthSwitcher v-if="isDesktop && !dates && !allTime" />
-      <template v-if="!isDesktop">
-        <Button variant="ghost" size="icon-sm" aria-label="Search" @click="openSearch"><Search /></Button>
-        <Button variant="ghost" size="icon-sm" class="relative" :aria-label="filterCount ? `Filter, ${filterCount} on` : 'Filter'" :aria-expanded="filterOpen" @click="filterOpen = !filterOpen">
+  <!-- Phone calendar: the page fills the screen above the bottom bar (3.125rem tall) and doesn't scroll. The day's list scrolls in what the header and the calendar leave. -->
+  <div :data-fills-screen="calendar || undefined" :class="calendar && 'flex h-[calc(100dvh-3.125rem-env(safe-area-inset-bottom))] flex-col'">
+    <!-- Phone, the search screen: a screen of its own, so its header has the way back and no menu. -->
+    <header
+      v-if="searching"
+      class="sticky top-0 z-20 flex min-h-14 items-center gap-2 border-b bg-background/95 px-4 pt-safe backdrop-blur supports-[backdrop-filter]:bg-background/80"
+    >
+      <Button variant="ghost" size="icon-sm" class="-ml-2" aria-label="Close search" @click="closeSearch"><X /></Button>
+      <div class="min-w-0">
+        <h1 class="truncate text-base font-semibold">Search</h1>
+        <p v-if="dates" class="truncate text-xs text-muted-foreground">{{ periodLabel }}</p>
+      </div>
+      <div class="ml-auto flex items-center gap-1">
+        <Button variant="ghost" size="sm" @click="selecting = !selecting">{{ selecting ? 'Cancel' : 'Select' }}</Button>
+        <Button variant="ghost" size="icon-sm" class="relative" :aria-label="filterCount ? `Filter, ${filterCount} on` : 'Filter'" @click="filterOpen = true">
           <ListFilter />
           <span v-if="filterCount" class="absolute top-0.5 right-0.5 size-2 rounded-full bg-primary" aria-hidden="true" />
         </Button>
-      </template>
-      <Button variant="ghost" size="sm" class="hidden md:inline-flex" @click="togglePeriod">{{ dates || allTime ? 'By month' : 'All time' }}</Button>
-      <Button class="ml-1 hidden md:inline-flex" @click="ui.openAdd({ accountId: f.accountId.value ?? undefined })"><Plus />Add</Button>
-    </template>
-  </PageHeader>
-
-  <main class="flex flex-col gap-3 p-4 md:gap-4 md:p-6">
-    <RouterLink v-if="back" v-slot="{ href, navigate }" :to="back.to" custom>
-      <a
-        :href="href"
-        class="-my-1 -ml-1 inline-flex max-w-full min-h-9 items-center gap-1 self-start rounded-md px-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
-        @click="goBack($event, navigate)"
-      >
-        <ChevronLeft v-if="fromReport !== null" class="size-4 shrink-0" /><ChartColumn v-else class="size-4 shrink-0" />
-        <span class="truncate">{{ back.label }}</span>
-      </a>
-    </RouterLink>
-
-    <Alert v-if="f.filteredOut.value">
-      <EyeOff />
-      <AlertTitle class="line-clamp-none">{{ bannerText }}</AlertTitle>
-      <AlertDescription>
-        <Button variant="link" size="sm" class="h-8 px-0" @click="f.setQuery({ filteredOut: undefined })">Show what’s counted</Button>
-      </AlertDescription>
-    </Alert>
-
-    <!-- The search screen's field. It can stay empty: the list is then everything the filters let through. -->
-    <div v-if="searching" class="relative">
-      <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-      <Input
-        ref="searchField"
-        v-model="f.search.value"
-        type="search"
-        enterkeyhint="search"
-        placeholder="Search payee, notes or amount"
-        class="pl-8"
-        aria-label="Search"
-        @focus="searchFocused = true"
-        @blur="searchFocused = false"
-        @change="setRecent(addRecent(recent, f.search.value))"
-        @keydown.enter="searchField?.$el.blur()"
-      />
-    </div>
-    <!-- While the empty field has the focus: the recent searches, in place of the results. -->
-    <!-- mousedown.prevent: a tap here leaves the focus in the field, so the list is still there for the click. -->
-    <Card v-if="showRecent" class="gap-0 py-1" @mousedown.prevent>
-      <div class="flex items-center justify-between py-1 pr-2 pl-4">
-        <h2 class="text-xs font-medium text-muted-foreground">Recent searches</h2>
-        <Button variant="ghost" size="sm" @click="setRecent([])">Clear all</Button>
       </div>
-      <ul>
-        <li v-for="r in recent" :key="r" class="flex items-center border-t">
-          <button type="button" class="min-h-11 min-w-0 flex-1 truncate px-4 text-left text-sm focus-visible:bg-muted/50 focus-visible:outline-none" @click="runRecent(r)">{{ r }}</button>
-          <Button variant="ghost" size="icon-sm" class="mr-2 text-muted-foreground" :aria-label="`Remove ${r}`" @click="setRecent(recent.filter((x) => x !== r))"><X /></Button>
-        </li>
-      </ul>
-    </Card>
-    <TransactionFilterBar v-if="isDesktop || (calendar && filterOpen)" :filters="f" show-account :keep="keep" :no-search="!isDesktop" />
+    </header>
+    <PageHeader v-else title="Transactions" :subtitle="calendar ? undefined : periodLabel">
+      <!-- Phone calendar: the picked date is the title, and opens the date picker. -->
+      <template v-if="calendar" #title>
+        <h1 class="min-w-0">
+          <button
+            type="button"
+            class="flex max-w-full items-center gap-1 rounded-md py-1 text-base font-semibold tabular focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            :aria-label="`${withYear(day)}. Choose a date`"
+            @click="dateOpen = true"
+          >
+            <span class="truncate">{{ withYear(day) }}</span><ChevronDown class="size-4 shrink-0 text-muted-foreground" />
+          </button>
+        </h1>
+      </template>
+      <template #actions>
+        <MonthSwitcher v-if="isDesktop && !dates && !allTime" />
+        <template v-if="!isDesktop">
+          <Button variant="ghost" size="icon-sm" aria-label="Search" @click="openSearch"><Search /></Button>
+          <Button variant="ghost" size="icon-sm" class="relative" :aria-label="filterCount ? `Filter, ${filterCount} on` : 'Filter'" :aria-expanded="filterOpen" @click="filterOpen = !filterOpen">
+            <ListFilter />
+            <span v-if="filterCount" class="absolute top-0.5 right-0.5 size-2 rounded-full bg-primary" aria-hidden="true" />
+          </Button>
+        </template>
+        <Button variant="ghost" size="sm" class="hidden md:inline-flex" @click="togglePeriod">{{ dates || allTime ? 'By month' : 'All time' }}</Button>
+        <Button class="ml-1 hidden md:inline-flex" @click="ui.openAdd({ accountId: f.accountId.value ?? undefined })"><Plus />Add</Button>
+      </template>
+    </PageHeader>
 
-    <!-- The report's filter as chips, to edit in the filter panel, and saving it all as a report. On a phone, with the filters or when there are some. -->
-    <div v-if="isDesktop || (calendar && filterOpen) || sideLabel || f.reportFilter.value || !isEmptyFilter(toSave.filter)" class="flex flex-wrap items-center gap-2">
-      <!-- Styled like FilterChips' chips. -->
-      <span v-if="sideLabel" class="inline-flex h-8 items-center gap-1 rounded-full border border-foreground/25 bg-background pl-3 text-sm">
-        {{ sideLabel }}
+    <!-- Its own scrolling is for a screen too short for the filters, the calendar and a few rows together. -->
+    <main :class="cn('flex flex-col gap-3 p-4 md:gap-4 md:p-6', calendar && 'min-h-0 flex-1 overflow-y-auto pb-0')">
+      <RouterLink v-if="back" v-slot="{ href, navigate }" :to="back.to" custom>
+        <a
+          :href="href"
+          class="-my-1 -ml-1 inline-flex max-w-full min-h-9 items-center gap-1 self-start rounded-md px-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          @click="goBack($event, navigate)"
+        >
+          <ChevronLeft v-if="fromReport !== null" class="size-4 shrink-0" /><ChartColumn v-else class="size-4 shrink-0" />
+          <span class="truncate">{{ back.label }}</span>
+        </a>
+      </RouterLink>
+
+      <Alert v-if="f.filteredOut.value">
+        <EyeOff />
+        <AlertTitle class="line-clamp-none">{{ bannerText }}</AlertTitle>
+        <AlertDescription>
+          <Button variant="link" size="sm" class="h-8 px-0" @click="f.setQuery({ filteredOut: undefined })">Show what’s counted</Button>
+        </AlertDescription>
+      </Alert>
+
+      <!-- The search screen's field. It can stay empty: the list is then everything the filters let through. -->
+      <div v-if="searching" class="relative">
+        <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          ref="searchField"
+          v-model="f.search.value"
+          type="search"
+          enterkeyhint="search"
+          placeholder="Search payee, notes or amount"
+          class="pl-8"
+          aria-label="Search"
+          @focus="searchFocused = true"
+          @blur="searchFocused = false"
+          @change="setRecent(addRecent(recent, f.search.value))"
+          @keydown.enter="searchField?.$el.blur()"
+        />
+      </div>
+      <!-- While the empty field has the focus: the recent searches, in place of the results. -->
+      <!-- mousedown.prevent: a tap here leaves the focus in the field, so the list is still there for the click. -->
+      <Card v-if="showRecent" class="gap-0 py-1" @mousedown.prevent>
+        <div class="flex items-center justify-between py-1 pr-2 pl-4">
+          <h2 class="text-xs font-medium text-muted-foreground">Recent searches</h2>
+          <Button variant="ghost" size="sm" @click="setRecent([])">Clear all</Button>
+        </div>
+        <ul>
+          <li v-for="r in recent" :key="r" class="flex items-center border-t">
+            <button type="button" class="min-h-11 min-w-0 flex-1 truncate px-4 text-left text-sm focus-visible:bg-muted/50 focus-visible:outline-none" @click="runRecent(r)">{{ r }}</button>
+            <Button variant="ghost" size="icon-sm" class="mr-2 text-muted-foreground" :aria-label="`Remove ${r}`" @click="setRecent(recent.filter((x) => x !== r))"><X /></Button>
+          </li>
+        </ul>
+      </Card>
+      <TransactionFilterBar v-if="isDesktop || (calendar && filterOpen)" :filters="f" show-account :keep="keep" :no-search="!isDesktop" />
+
+      <!-- The report's filter as chips, to edit in the filter panel, and saving it all as a report. On a phone, with the filters or when there are some. -->
+      <div v-if="isDesktop || (calendar && filterOpen) || sideLabel || f.reportFilter.value || !isEmptyFilter(toSave.filter)" class="flex flex-wrap items-center gap-2">
+        <!-- Styled like FilterChips' chips. -->
+        <span v-if="sideLabel" class="inline-flex h-8 items-center gap-1 rounded-full border border-foreground/25 bg-background pl-3 text-sm">
+          {{ sideLabel }}
+          <button
+            type="button"
+            class="relative mr-0.5 grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground after:absolute after:-inset-2 hover:bg-foreground/10 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:after:inset-0"
+            :aria-label="`Remove ${sideLabel}`"
+            @click="f.setQuery({ side: undefined })"
+          >
+            <X class="size-3.5" />
+          </button>
+        </span>
+        <!-- The tip and Save as report follow the last chip, instead of wrapping onto a line of their own. -->
+        <FilterChips :filter="filter" :names="names" @open="openPanel" @remove="removeChip">
+          <InfoTip v-if="f.reportFilter.value || sideLabel" :text="rowsTip" />
+          <Button
+            v-if="!isEmptyFilter(toSave.filter)"
+            variant="ghost"
+            size="sm"
+            class="relative after:absolute after:inset-x-0 after:-inset-y-1.5 md:after:inset-y-0"
+            @click="saveOpen = true"
+          >
+            <Save />Save as report
+          </Button>
+        </FilterChips>
+      </div>
+
+      <!-- Phone: the month, or the picked day's week when folded by the handle under it. -->
+      <Card v-if="calendar" class="shrink-0 gap-0 px-2 pt-3 pb-0">
+        <CalendarGrid :month="month" :picked="day" :today="today" :first="weekStart" :week="folded" :dots="dots" :max="current" @pick="pickDay" @swipe="swipe" />
+        <!-- touch-none: a swipe on the handle folds the calendar instead of scrolling. Its tap target reaches past it, into the gap under the card. -->
         <button
+          ref="handle"
           type="button"
-          class="relative mr-0.5 grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground after:absolute after:-inset-2 hover:bg-foreground/10 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:after:inset-0"
-          :aria-label="`Remove ${sideLabel}`"
-          @click="f.setQuery({ side: undefined })"
+          class="relative flex h-4 w-full touch-none items-center justify-center rounded-b-xl after:absolute after:inset-x-0 after:-top-1 after:-bottom-3 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          :aria-label="folded ? 'Show the month' : 'Show one week'"
+          :aria-expanded="!folded"
+          @click="folded = !folded"
         >
-          <X class="size-3.5" />
+          <span class="h-0.5 w-8 rounded-full bg-muted-foreground/40" />
         </button>
-      </span>
-      <!-- The tip and Save as report follow the last chip, instead of wrapping onto a line of their own. -->
-      <FilterChips :filter="filter" :names="names" @open="openPanel" @remove="removeChip">
-        <InfoTip v-if="f.reportFilter.value || sideLabel" :text="rowsTip" />
-        <Button
-          v-if="!isEmptyFilter(toSave.filter)"
-          variant="ghost"
-          size="sm"
-          class="relative after:absolute after:inset-x-0 after:-inset-y-1.5 md:after:inset-y-0"
-          @click="saveOpen = true"
-        >
-          <Save />Save as report
-        </Button>
-      </FilterChips>
-    </div>
+      </Card>
 
-    <!-- Phone: the month, or the picked day's week when folded by the handle under it. -->
-    <Card v-if="calendar" class="gap-0 px-2 pt-3 pb-0">
-      <CalendarGrid :month="month" :picked="day" :today="today" :first="weekStart" :week="folded" :dots="dots" :max="current" @pick="pickDay" @swipe="swipe" />
-      <!-- touch-none: a swipe on the handle folds the calendar instead of scrolling the page. -->
-      <button
-        ref="handle"
-        type="button"
-        class="flex h-7 w-full touch-none items-center justify-center rounded-b-xl focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-        :aria-label="folded ? 'Show the month' : 'Show one week'"
-        :aria-expanded="!folded"
-        @click="folded = !folded"
-      >
-        <span class="h-1 w-9 rounded-full bg-muted-foreground/30" />
-      </button>
-    </Card>
+      <TransactionTotals
+        v-if="isDesktop"
+        :items="items"
+        :more="list.hasNextPage.value"
+        :single-account="f.accountId.value !== null"
+        :category-ids="f.categoryIds.value"
+        :label-id="f.labelId.value"
+        :whole="byCategory(f.reportFilter.value, 'spending') || byCategory(f.reportFilter.value, 'income')"
+      />
 
-    <TransactionTotals
-      v-if="isDesktop"
-      :items="items"
-      :more="list.hasNextPage.value"
-      :single-account="f.accountId.value !== null"
-      :category-ids="f.categoryIds.value"
-      :label-id="f.labelId.value"
-      :whole="byCategory(f.reportFilter.value, 'spending') || byCategory(f.reportFilter.value, 'income')"
-    />
+      <!-- pb-20: the last row clears the floating Add button. -->
+      <div v-show="!showRecent" :class="cn('grid grid-cols-1 items-start gap-3 md:gap-4 xl:grid-cols-[minmax(0,1fr)_17rem]', calendar && 'min-h-48 flex-1 overflow-y-auto pb-20')">
+        <div class="flex min-w-0 flex-col gap-3 md:gap-4">
+          <!-- A narrower computer screen: the summary sits above the list, folded. -->
+          <PeriodSummary
+            v-if="isDesktop"
+            class="xl:hidden"
+            collapsible
+            :title="summaryTitle"
+            v-bind="period"
+            :active-categories="f.categoryIds.value"
+            :active-label="f.labelId.value"
+            @filter="filterByCategory"
+            @label="filterByLabel"
+          />
+          <TransactionTable :list="list" :day="calendar ? day : undefined" :selecting="searching && selecting" :empty-title="calendar ? 'Nothing on this day' : emptyTitle">
+            <template #empty>
+              <Button v-if="filtered" variant="outline" size="sm" @click="f.clear(keep)">Clear filters</Button>
+              <Button v-else size="sm" @click="ui.openAdd()"><Plus />Add transaction</Button>
+            </template>
+            <!-- The search screen's bar, where the bottom bar is on other screens: every match, or the selected ones. -->
+            <template v-if="searching" #footer="{ selected }">
+              <div class="fixed inset-x-0 bottom-0 z-40 flex min-h-13 items-center justify-between gap-3 border-t bg-background px-4 pb-safe text-sm">
+                <template v-if="selecting">
+                  <span class="font-medium">{{ selected.length }} selected</span>
+                  <MoneyText :amount="sumOf(selected)" class="font-medium" />
+                </template>
+                <template v-else-if="days.data.value">
+                  <span class="flex items-center gap-1.5 text-muted-foreground">
+                    {{ matches.count }} {{ matches.count === 1 ? 'entry' : 'entries' }}
+                    <InfoTip :text="entriesTip" :icon="CircleQuestionMark" />
+                  </span>
+                  <MoneyText :amount="matches.total" class="font-medium" />
+                </template>
+              </div>
+            </template>
+          </TransactionTable>
+        </div>
 
-    <div v-show="!showRecent" class="grid grid-cols-1 items-start gap-3 md:gap-4 xl:grid-cols-[minmax(0,1fr)_17rem]">
-      <div class="flex min-w-0 flex-col gap-3 md:gap-4">
-        <!-- Smaller screens: the summary sits above the list, folded. Not on the search screen. -->
         <PeriodSummary
-          v-if="!searching"
-          class="xl:hidden"
-          collapsible
+          class="sticky top-20 hidden max-h-[calc(100svh-6rem)] overflow-y-auto xl:flex"
           :title="summaryTitle"
           v-bind="period"
           :active-categories="f.categoryIds.value"
@@ -549,38 +588,9 @@ function filterByLabel(id: number | 'none') {
           @filter="filterByCategory"
           @label="filterByLabel"
         />
-        <TransactionTable :list="list" :day="calendar ? day : undefined" :selecting="searching && selecting" :empty-title="calendar ? 'Nothing on this day' : emptyTitle">
-          <template #empty>
-            <Button v-if="filtered" variant="outline" size="sm" @click="f.clear(keep)">Clear filters</Button>
-            <Button v-else size="sm" @click="ui.openAdd()"><Plus />Add transaction</Button>
-          </template>
-          <!-- The search screen's bar, where the bottom bar is on other screens: every match, or the selected ones. -->
-          <template v-if="searching" #footer="{ selected }">
-            <div class="fixed inset-x-0 bottom-0 z-40 flex min-h-13 items-center justify-between gap-3 border-t bg-background px-4 pb-safe text-sm">
-              <template v-if="selecting">
-                <span class="font-medium">{{ selected.length }} selected</span>
-                <MoneyText :amount="sumOf(selected)" class="font-medium" />
-              </template>
-              <template v-else-if="days.data.value">
-                <span class="text-muted-foreground">{{ matches.count }} {{ matches.count === 1 ? 'entry' : 'entries' }}</span>
-                <MoneyText :amount="matches.total" class="font-medium" />
-              </template>
-            </div>
-          </template>
-        </TransactionTable>
       </div>
-
-      <PeriodSummary
-        class="sticky top-20 hidden max-h-[calc(100svh-6rem)] overflow-y-auto xl:flex"
-        :title="summaryTitle"
-        v-bind="period"
-        :active-categories="f.categoryIds.value"
-        :active-label="f.labelId.value"
-        @filter="filterByCategory"
-        @label="filterByLabel"
-      />
-    </div>
-  </main>
+    </main>
+  </div>
 
   <FilterPanel
     v-model:open="panelOpen"

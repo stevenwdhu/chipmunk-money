@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Repeat } from '@lucide/vue'
+import { toast } from 'vue-sonner'
 import { formatMoney, TRANSFER_PAYEE, type Transaction } from '@chipmunk/shared'
 import CategoryBadge from '@/components/CategoryBadge.vue'
 import CategoryParts from '@/components/CategoryParts.vue'
@@ -8,7 +9,7 @@ import LedgerMark from '@/components/ledger/LedgerMark.vue'
 import LinkBadge from '@/components/LinkBadge.vue'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
-import { feeLines, feeNote, namesAccount, transferAmount } from '@/lib/transfer'
+import { feeLines, feeNote, namesAccount, NOT_SELECTABLE, selectable, transferAmount } from '@/lib/transfer'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import TransferSum from '@/components/TransferSum.vue'
 import { categoryAcross, sharesAcross, sharesFor, SHARES_OVER, splitTitle, type ListRow } from '@/lib/sharing'
@@ -41,7 +42,10 @@ const props = withDefaults(
 /** The amount's small sum is showing (a tap opens it, where there's no pointer to hover with). */
 const sumOpen = ref(false)
 const emit = defineEmits<{ open: [Transaction]; accept: [Transaction]; toggle: [Transaction] }>()
-const tap = () => (props.selecting ? emit('toggle', props.tx) : emit('open', props.tx))
+const canSelect = computed(() => selectable(props.tx))
+// A touch screen has no hover for the disabled checkbox's title, so a tap says why.
+const tap = () =>
+  !props.selecting ? emit('open', props.tx) : canSelect.value ? emit('toggle', props.tx) : toast(NOT_SELECTABLE, { id: 'not-selectable' })
 
 const { byId: accounts } = useAccounts()
 const ledgers = useLedgers()
@@ -69,7 +73,8 @@ const badge = computed(() => ({
   transfer: namesAccount(props.tx),
   bills: billCount(props.tx),
   acceptable: true,
-  txId: props.tx.id,
+  // Looked at in the phone's overview: the ✓ there asks about its payee, not the one under the Drawer.
+  txId: ui.viewing && open.value ? undefined : props.tx.id,
 }))
 /** All ledgers: "Family · Groceries". */
 const held = computed(() => (across.value ? [across.value.ledger.name, categoryAcross(across.value)].filter(Boolean).join(' · ') : ''))
@@ -94,6 +99,7 @@ const meta = computed(() => {
         open && !(across && !across.here) && 'bg-muted shadow-[inset_3px_0_0_var(--primary)]',
       ]"
       :aria-pressed="selecting ? selected : undefined"
+      :aria-disabled="selecting && !canSelect ? true : undefined"
       @click="tap"
       @keydown.enter.prevent="tap"
     >
@@ -102,7 +108,8 @@ const meta = computed(() => {
         <!-- Its name, or what you call its payee, or its payee as sent (then that, small, under it). -->
         <div class="flex items-center gap-1.5">
           <!-- The row is the button: the checkbox only shows its state. -->
-          <Checkbox v-if="selecting" :model-value="selected" tabindex="-1" aria-hidden="true" class="pointer-events-none" />
+          <Checkbox v-if="selecting && canSelect" :model-value="selected" tabindex="-1" aria-hidden="true" class="pointer-events-none" />
+          <Checkbox v-else-if="selecting" disabled :model-value="false" :title="NOT_SELECTABLE" :aria-label="NOT_SELECTABLE" />
           <!-- A split row says what it is: whose payment it's a share of, or who its shares are for. -->
           <span :class="['truncate text-sm font-medium', tx.split?.part === 'given' && 'text-muted-foreground']">{{ title }}</span>
           <span v-if="tx.split?.part === 'payment'" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">Split between ledgers</span>

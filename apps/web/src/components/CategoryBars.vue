@@ -3,7 +3,8 @@ import { computed } from 'vue'
 import { chartColor, UNGROUPED_COLOR, type CategoryAmount } from '@chipmunk/shared'
 import { money, percent } from '@/lib/format'
 
-const props = withDefaults(defineProps<{ items: CategoryAmount[]; limit?: number; total?: number }>(), { limit: 8 })
+/** `plain`: rows that only show, with nothing to tap. */
+const props = withDefaults(defineProps<{ items: CategoryAmount[]; limit?: number; total?: number; plain?: boolean }>(), { limit: 8 })
 const emit = defineEmits<{ select: [CategoryAmount] }>()
 
 const total = computed(() => props.total ?? props.items.reduce((n, i) => n + Math.max(i.amountMinor, 0), 0))
@@ -37,11 +38,12 @@ const rows = computed(() => {
 <template>
   <ul class="flex flex-col gap-3">
     <li v-for="r in rows" :key="r.categoryId ?? 'none'">
-      <button
-        type="button"
+      <component
+        :is="plain ? 'div' : 'button'"
+        :type="plain ? undefined : 'button'"
         class="group grid w-full gap-1.5 text-left"
-        :disabled="r.categoryId === -1"
-        @click="emit('select', r)"
+        :disabled="!plain && r.categoryId === -1"
+        @click="!plain && emit('select', r)"
       >
         <span class="flex items-center justify-between gap-2 text-sm">
           <span class="flex min-w-0 items-center gap-2">
@@ -56,7 +58,7 @@ const rows = computed(() => {
         <span class="h-1.5 overflow-hidden rounded-full bg-muted">
           <span class="block h-full rounded-full transition-[width] duration-500" :style="{ width: `${r.width}%`, background: r.color }" />
         </span>
-      </button>
+      </component>
     </li>
   </ul>
 </template>

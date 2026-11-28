@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { feeLines, feeNote, foldTransfers, sideTotal, transferAmount } from './transfer'
+import { feeLines, feeNote, foldTransfers, selectable, sideTotal, transferAmount } from './transfer'
+
+describe('selectable', () => {
+  it('a transfer with another account is not, bonded or waiting', () => {
+    expect(selectable({ transferPairId: 7, transferAccountId: 2 })).toBe(false)
+    expect(selectable({ transferPairId: null, transferAccountId: 2 })).toBe(false)
+  })
+
+  it('anything else is, a transfer to a payee too', () => {
+    expect(selectable({ transferPairId: null, transferAccountId: null })).toBe(true)
+  })
+})
 
 describe('a transfer’s sides', () => {
   it('money out is the amount plus the fee less the discount', () => {

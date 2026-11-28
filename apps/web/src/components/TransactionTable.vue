@@ -59,7 +59,7 @@ import { errorMessage } from '@/lib/api'
 import { shortDate } from '@/lib/format'
 import { currentLedger, lapi } from '@/lib/ledger'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { feeNote, namesAccount, transferWith } from '@/lib/transfer'
+import { feeNote, namesAccount, NOT_SELECTABLE, selectable, transferWith } from '@/lib/transfer'
 import TransferSum from '@/components/TransferSum.vue'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
@@ -100,7 +100,7 @@ const props = defineProps<{
   hideAccount?: boolean
   /** The shared account whose rows in every ledger these are. */
   allLedgersOf?: Account
-  /** Phone: the rows are all this day's, so they go under one heading, pending ones too. */
+  /** Phone: the rows are all this day's, so they go under one heading, pending ones too. The list then scrolls in an area of its own, not with the page. */
   day?: string
   /** Phone, select mode (the search screen): rows have checkboxes, a tap selects, and the bulk actions show. */
   selecting?: boolean
@@ -278,7 +278,8 @@ const days = computed(() => {
 
 // Selection & bulk actions (desktop). What's no longer listed (say, after a filter) drops out.
 const selected = ref(new Set<number>())
-watch(items, (list) => {
+const selectableItems = computed(() => items.value.filter(selectable))
+watch(selectableItems, (list) => {
   if (!selected.value.size) return
   const shown = new Set(list.map((t) => t.id))
   const kept = [...selected.value].filter((id) => shown.has(id))
@@ -293,7 +294,7 @@ watch(
     if (!on) selected.value = new Set()
   },
 )
-const allSelected = computed(() => items.value.length > 0 && items.value.every((t) => selected.value.has(t.id)))
+const allSelected = computed(() => selectableItems.value.length > 0 && selectableItems.value.every((t) => selected.value.has(t.id)))
 /** The row last checked or unchecked: shift-clicking another checks (or unchecks) the ones between too. */
 let anchor: number | null = null
 /** Shift was held on the checkbox click being handled (noted before the checkbox handles it). */
@@ -306,7 +307,8 @@ function keepTextUnselected(e: MouseEvent) {
   if (e.shiftKey) e.preventDefault()
 }
 function toggle(id: number, on: boolean) {
-  const ids = items.value.map((t) => t.id)
+  const ids = selectableItems.value.map((t) => t.id)
+  if (!ids.includes(id)) return
   const [from, to] = [shift && anchor !== null ? ids.indexOf(anchor) : -1, ids.indexOf(id)]
   const range = from >= 0 && to >= 0 ? ids.slice(Math.min(from, to), Math.max(from, to) + 1) : [id]
   const next = new Set(selected.value)
@@ -319,7 +321,7 @@ function toggle(id: number, on: boolean) {
   shift = false
 }
 function toggleAll(on: boolean) {
-  selected.value = on ? new Set(items.value.map((t) => t.id)) : new Set()
+  selected.value = on ? new Set(selectableItems.value.map((t) => t.id)) : new Set()
   anchor = null
 }
 watch(
@@ -546,7 +548,7 @@ async function accept(tx: Transaction) {
         <TableHeader>
           <TableRow>
             <TableHead class="w-10 pl-4">
-              <Checkbox :model-value="allSelected" aria-label="Select all" @update:model-value="(v) => toggleAll(!!v)" />
+              <Checkbox :model-value="allSelected" :disabled="!selectableItems.length" :title="selectableItems.length ? undefined : NOT_SELECTABLE" aria-label="Select all" @update:model-value="(v) => toggleAll(!!v)" />
             </TableHead>
             <TableHead
               v-for="col in visibleColumns"
@@ -594,7 +596,8 @@ async function accept(tx: Transaction) {
             @click="open(tx)"
           >
             <TableCell class="pl-4" @click.stop @click.capture="noteShift" @mousedown="keepTextUnselected">
-              <Checkbox :model-value="selected.has(tx.id)" :aria-label="`Select ${titleOf(tx)}`" @update:model-value="(v) => toggle(tx.id, !!v)" />
+              <Checkbox v-if="!selectable(tx)" disabled :model-value="false" :title="NOT_SELECTABLE" :aria-label="NOT_SELECTABLE" />
+              <Checkbox v-else :model-value="selected.has(tx.id)" :aria-label="`Select ${titleOf(tx)}`" @update:model-value="(v) => toggle(tx.id, !!v)" />
             </TableCell>
             <template v-for="col in visibleColumns" :key="col">
               <TableCell v-if="col === 'date'" :style="columns.cellStyle(col)" class="max-w-0 truncate text-muted-foreground tabular">{{ shortDate(tx.date, today) }}</TableCell>
@@ -696,16 +699,16 @@ async function accept(tx: Transaction) {
 
     <!-- Phone list grouped by day -->
     <div class="md:hidden">
-      <label v-if="selecting && items.length" class="mb-3 flex items-center gap-2 px-4 text-sm font-medium">
+      <label v-if="selecting && selectableItems.length" class="mb-3 flex items-center gap-2 px-4 text-sm font-medium">
         <Checkbox :model-value="allSelected" @update:model-value="(v) => toggleAll(!!v)" />Select all
       </label>
       <!-- No overflow-hidden here: it would make the card the sticky container for the day headers. -->
       <Card v-if="items.length" class="gap-0 py-0">
         <section v-for="(day, i) in days" :key="day.date">
           <h2
-            :class="i === 0 && 'rounded-t-xl'"
+            :class="[i === 0 && 'rounded-t-xl', props.day ? 'top-0' : 'top-[calc(3.5rem+env(safe-area-inset-top))]']"
             :style="selecting && selected.size ? { top: `calc(3.5rem + env(safe-area-inset-top) + ${barHeight}px)` } : undefined"
-            class="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-[5] flex justify-between border-b bg-muted/90 px-4 py-1.5 text-xs font-medium text-muted-foreground backdrop-blur"
+            class="sticky z-[5] flex justify-between border-b bg-muted/90 px-4 py-1.5 text-xs font-medium text-muted-foreground backdrop-blur"
           >
             <span>{{ day.date === 'pending' ? 'Pending' : formatDateLong(day.date) }}</span>
             <MoneyText :amount="day.total" :colored="false" />
