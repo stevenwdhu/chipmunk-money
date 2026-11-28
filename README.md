@@ -165,3 +165,5 @@ Bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) ex
 ## License
 
 [MIT](LICENSE)
+
+The chipmunk in the icon is from Microsoft's [Fluent Emoji](https://github.com/microsoft/fluentui-emoji), under the MIT License, with its acorn changed to a coin. Its notice is in [the icon file](apps/web/public/favicon.svg).

@@ -12,6 +12,7 @@ What changed in each release of Chipmunk, called Spending Tracker before the ren
 
 ### Changed
 
+- **A new icon:** a chipmunk holding a gold coin on a softly lit pale grey surface, from Microsoft's Fluent Emoji (MIT License) with its acorn changed to a coin. An icon already on a phone's home screen keeps the old picture until the app is added again.
 - A new transfer to another account is bonded to a fitting row already there, where the app always added a record before. The record the app adds is cleared and has no notes, and a transfer to another account takes the ledger's transfer category unless the one chosen is already left out of totals.
 - Making a transfer an Expense or Income again, in the form or the API, takes its other side off: one entered in the app is deleted (it can be restored), and one from a bank or a file stays. The list's bulk bar, `POST /transactions/bulk` and `set_categories` leave a transfer with another account as it is when the new category counts in totals. "Not a transfer" on a split card payment now deletes the chequing side entered in the app, where it used to stay.
 - A side of a transfer entered in the app follows its other side's status too, besides its amount, date and payee, and follows it when a bank sync changes that side.
