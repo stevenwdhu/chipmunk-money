@@ -59,7 +59,8 @@ import { errorMessage } from '@/lib/api'
 import { shortDate } from '@/lib/format'
 import { currentLedger, lapi } from '@/lib/ledger'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { feeLines, feeNote, namesAccount, transferWith } from '@/lib/transfer'
+import { feeNote, namesAccount, transferWith } from '@/lib/transfer'
+import TransferSum from '@/components/TransferSum.vue'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
 import {
@@ -651,12 +652,7 @@ async function accept(tx: Transaction) {
                     </span>
                   </TooltipTrigger>
                   <TooltipContent side="top">
-                    <dl class="grid grid-cols-[auto_auto] gap-x-4 gap-y-0.5 tabular">
-                      <template v-for="l in feeLines(tx)" :key="l.label">
-                        <dt :class="l.label === 'Total' && 'mt-0.5 border-t border-current/30 pt-1 font-medium'">{{ l.label }}</dt>
-                        <dd :class="cn('text-right', l.label === 'Total' && 'mt-0.5 border-t border-current/30 pt-1 font-medium')">{{ l.text }}</dd>
-                      </template>
-                    </dl>
+                    <TransferSum :tx="tx" />
                   </TooltipContent>
                 </Tooltip>
                 <MoneyText v-else :amount="tx.amountMinor" />

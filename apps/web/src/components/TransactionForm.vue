@@ -7,6 +7,7 @@ import { formatMoney, parseMoney, recurringLabel, TRANSFER_PAYEE, type CategoryS
 import FilterOutOfReport from '@/components/FilterOutOfReport.vue'
 import AccountSelect from '@/components/AccountSelect.vue'
 import BankDataDialog from '@/components/BankDataDialog.vue'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import CategoryPartsEditor from '@/components/CategoryPartsEditor.vue'
 import CategoryPicker from '@/components/CategoryPicker.vue'
 import FieldLabel from '@/components/FieldLabel.vue'
@@ -280,6 +281,7 @@ function reset(keep = false) {
     suggestion.value = null
   }
   errors.value = {}
+  overwrite.value = false
   initial.value = fields()
   fillPair()
   // An existing one already has its suggestion (from when it came in): it's shown, not asked again.
@@ -296,7 +298,8 @@ onBeforeUnmount(() => (ui.editorDirty = false))
 
 onMounted(() => {
   reset()
-  nextTick(() => (amountInput.value?.$el as HTMLInputElement | undefined)?.focus())
+  // On a phone a field with the focus brings the keyboard up over the transaction you opened to look at. A new one is for typing.
+  if (isDesktop.value || !editing.value) nextTick(() => (amountInput.value?.$el as HTMLInputElement | undefined)?.focus())
 })
 // Another transaction (not a newer copy of this one, like after linking a refund), or new defaults.
 watch([() => props.transaction?.id, () => props.defaults], () => reset())
@@ -304,6 +307,48 @@ watch([() => props.transaction?.id, () => props.defaults], () => reset())
 // A shared account's transactions can move to another ledger that has it, and a payment onto it can
 // be split between them.
 const editedAccount = computed(() => (editing.value ? accountsById.value.get(editing.value.accountId) : undefined))
+/** In an account that syncs with a bank (or from one, in a ledger the account is shared with): its amount is the bank's side of the balance. */
+const inSynced = computed(() => !!editing.value && (!!editedAccount.value?.bank || editing.value.origin === 'sync'))
+/** Its other side, entered here and so following it, is in an account that syncs with a bank: a new amount here is a new amount there. */
+const pairInSynced = computed(() => {
+  const p = keptPair.value
+  // Entered here and not the bank's since: the server's rule for a side that follows, whatever this side is.
+  return !!p && p.origin === 'manual' && !p.externalId && !!accountsById.value.get(p.accountId)?.bank
+})
+/** You said to overwrite the amount. Until then it can't be typed over. */
+const overwrite = ref(false)
+const amountLocked = computed(() => (inSynced.value || pairInSynced.value) && !overwrite.value)
+async function unlockAmount(id: string) {
+  overwrite.value = true
+  await nextTick()
+  const el = document.getElementById(id) as HTMLInputElement | null
+  el?.focus()
+  el?.select()
+}
+/** Saving a new amount there asks first: what's asked and the answer, while it's asked. */
+const overwriteAsked = ref<{ text: string; answer: (ok: boolean) => void } | null>(null)
+const askOverwrite = (text: string) =>
+  new Promise<boolean>((resolve) => {
+    overwriteAsked.value = {
+      text,
+      answer: (ok) => {
+        overwriteAsked.value = null
+        resolve(ok)
+      },
+    }
+  })
+/** What saving would overwrite in a synced account, in words: this transaction's amount, or its other side's. Null: nothing. */
+function overwrites(): string | null {
+  const tx = editing.value
+  if (!tx || amountMinor.value === null) return null
+  const said = (what: string, from: number, to: number) =>
+    `${what} in a synced account. Changing its amount from ${formatMoney(from, tx.currency)} to ${formatMoney(to, tx.currency)} may make the account’s balance differ from what the bank reports.`
+  // However it changed (typed over, the other type, a fee, From and To swapped): what the bank says no longer adds up to it.
+  if (inSynced.value && amountMinor.value !== tx.amountMinor) return said('This transaction is', tx.amountMinor, amountMinor.value)
+  const [pair, t] = [keptPair.value, transfer.value]
+  const pairTotal = pair && t ? (ownIn.value ? -t.other : t.other) : null
+  return pair && pairTotal !== null && pairInSynced.value && pairTotal !== pair.amountMinor ? said('The other side of this transfer is', pair.amountMinor, pairTotal) : null
+}
 const moveLedgers = computed(() => editedAccount.value?.sharing?.ledgers ?? [])
 /** A split payment and the rows of its split stay until the split is undone. What's typed here and not saved wouldn't go along. */
 const moveBlocked = computed(() => (split.value ? MOVE_SPLIT : dirty.value ? 'Save your changes first to move it.' : null))
@@ -562,6 +607,10 @@ function feeFields() {
 /** Saves it: true when it did (and the form is done, unless adding another). */
 async function save(addAnother = false): Promise<boolean> {
   if (!validate()) return false
+  // Its other side says whether it's in a synced account: read first, when it hasn't been yet.
+  if (editing.value?.transferPairId && !pair.data.value) await pair.refetch()
+  const overwritten = overwrites()
+  if (overwritten && !(await askOverwrite(overwritten))) return false
   try {
     try {
       localStorage.setItem(LAST_ACCOUNT, String(accountId.value))
@@ -698,7 +747,8 @@ const kinds: Array<{ value: Kind; label: string }> = [
 
     <div class="grid gap-1.5">
       <Label for="tx-amount">Amount</Label>
-      <div class="relative">
+      <div class="flex items-center gap-2">
+      <div class="relative min-w-0 flex-1">
         <span
           class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-lg font-medium"
           :class="kind === 'income' ? 'text-positive' : 'text-muted-foreground'"
@@ -711,11 +761,14 @@ const kinds: Array<{ value: Kind; label: string }> = [
           inputmode="decimal"
           autocomplete="off"
           placeholder="0.00"
-          :readonly="splitRow || amountWorked"
-          :class="cn('h-12 pl-9 text-xl font-semibold tabular', (splitRow || amountWorked) && 'bg-muted/40 text-muted-foreground')"
+          :readonly="splitRow || amountWorked || amountLocked"
+          :class="cn('h-12 pl-9 text-xl font-semibold tabular', (splitRow || amountWorked || amountLocked) && 'bg-muted/40 text-muted-foreground')"
           :aria-invalid="!!errors.amount"
           @update:model-value="(v) => (amountText = String(v))"
         />
+      </div>
+        <!-- In a synced account the amount is the bank's: typing over it is asked for. -->
+        <Button v-if="amountLocked && !splitRow && !amountWorked" type="button" variant="outline" class="h-12 shrink-0" @click="unlockAmount('tx-amount')">Overwrite</Button>
       </div>
       <p v-if="amountWorked" class="text-xs text-muted-foreground">
         Worked out from the total {{ ownFixed ? 'below, which is the bank’s or the file’s' : 'of the other side, which is the bank’s or the file’s' }}.
@@ -886,7 +939,18 @@ const kinds: Array<{ value: Kind; label: string }> = [
           <div v-if="s.key === 'own' || otherAccount" class="flex items-center justify-between gap-3 text-sm">
             <template v-if="s.key === 'own' && ownFixed">
               <Label for="tx-total">Total</Label>
-              <Input id="tx-total" v-model="amountText" inputmode="decimal" autocomplete="off" placeholder="0.00" :readonly="!!split" class="h-8 w-32 text-right tabular" />
+              <span class="flex items-center gap-2">
+                <Button v-if="amountLocked && !split" type="button" variant="outline" size="sm" class="h-8" @click="unlockAmount('tx-total')">Overwrite</Button>
+                <Input
+                  id="tx-total"
+                  v-model="amountText"
+                  inputmode="decimal"
+                  autocomplete="off"
+                  placeholder="0.00"
+                  :readonly="!!split || amountLocked"
+                  :class="cn('h-8 w-32 text-right tabular', amountLocked && 'bg-muted/40 text-muted-foreground')"
+                />
+              </span>
             </template>
             <template v-else>
               <span class="text-muted-foreground">Total</span>
@@ -932,6 +996,18 @@ const kinds: Array<{ value: Kind; label: string }> = [
       {{ kind === 'income' ? 'Payback for bills you paid' : 'Paid back by others' }}
     </button>
     <PaybackDialog v-if="editing" v-model:open="paybackOpen" :tx="editing" @linked="linkedRefund" />
+    <Dialog :open="!!overwriteAsked" @update:open="(v) => !v && overwriteAsked?.answer(false)">
+      <DialogContent class="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Overwrite the amount?</DialogTitle>
+          <DialogDescription>{{ overwriteAsked?.text }}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" variant="ghost" @click="overwriteAsked?.answer(false)">Cancel</Button>
+          <Button type="button" @click="overwriteAsked?.answer(true)">Overwrite</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <button
       v-if="editing?.recurringItemId"
       type="button"

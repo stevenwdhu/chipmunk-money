@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { Repeat } from '@lucide/vue'
 import { formatMoney, type Transaction } from '@chipmunk/shared'
 import CategoryBadge from '@/components/CategoryBadge.vue'
@@ -8,7 +8,9 @@ import LedgerMark from '@/components/ledger/LedgerMark.vue'
 import LinkBadge from '@/components/LinkBadge.vue'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
-import { feeNote, namesAccount } from '@/lib/transfer'
+import { feeLines, feeNote, namesAccount } from '@/lib/transfer'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import TransferSum from '@/components/TransferSum.vue'
 import { categoryAcross, sharesAcross, sharesFor, SHARES_OVER, splitTitle, type ListRow } from '@/lib/sharing'
 import MoneyText from '@/components/MoneyText.vue'
 import { useAccounts, useLedgers } from '@/composables/queries'
@@ -30,6 +32,8 @@ const props = withDefaults(
   }>(),
   { showDate: true, balance: null },
 )
+/** The amount's small sum is showing (a tap opens it, where there's no pointer to hover with). */
+const sumOpen = ref(false)
 const emit = defineEmits<{ open: [Transaction]; accept: [Transaction] }>()
 
 const { byId: accounts } = useAccounts()
@@ -122,9 +126,23 @@ const meta = computed(() => {
       <CategoryBadge v-else v-bind="badge" class="hidden @xl:inline-flex" @accept="emit('accept', tx)" />
       <span v-if="showAccount" class="hidden pt-px text-sm whitespace-nowrap text-muted-foreground @xl:block">{{ account?.name }}</span>
       <div class="flex min-w-0 flex-col items-end gap-1">
-        <MoneyText :amount="tx.amountMinor" class="text-sm font-medium whitespace-nowrap" />
+        <!-- A transfer's fee and discount: a small sum when you point at its amount or tap it, which a dotted line marks. -->
+        <Tooltip v-if="feeLines(tx)" v-model:open="sumOpen" :delay-duration="150" disable-closing-trigger>
+          <TooltipTrigger as-child>
+            <button
+              type="button"
+              class="flex rounded-sm underline decoration-muted-foreground/60 decoration-dotted underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+              :aria-label="`${formatMoney(tx.amountMinor, tx.currency)}, ${feeNote(tx)}`"
+              @click.stop.prevent="sumOpen = !sumOpen"
+              @keydown.enter.stop
+            >
+              <MoneyText :amount="tx.amountMinor" class="text-sm font-medium whitespace-nowrap" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="top"><TransferSum :tx="tx" /></TooltipContent>
+        </Tooltip>
+        <MoneyText v-else :amount="tx.amountMinor" class="text-sm font-medium whitespace-nowrap" />
         <span v-if="netAmount(tx) !== null" class="text-xs whitespace-nowrap text-muted-foreground">net {{ formatMoney(netAmount(tx)!, tx.currency, { signed: true }) }}</span>
-        <span v-if="feeNote(tx)" class="text-xs whitespace-nowrap text-muted-foreground">{{ feeNote(tx) }}</span>
         <MoneyText v-if="balance !== null" :amount="balance" :colored="false" class="text-xs whitespace-nowrap text-muted-foreground" />
       </div>
     </div>
