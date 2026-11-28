@@ -466,7 +466,7 @@ const exportHref = computed(() => {
     </template>
   </PageHeader>
 
-  <main :class="['flex flex-col gap-4 p-4 md:gap-6 md:p-6', bar && 'pb-20']">
+  <main :class="['flex flex-col gap-3 p-3 md:gap-6 md:p-6', bar && 'pb-20']">
     <div class="flex flex-col gap-3">
       <div v-if="!wide" class="grid grid-cols-2 gap-2 md:flex md:items-center">
         <RangePicker v-model="rangeModel" :resolved="range" />

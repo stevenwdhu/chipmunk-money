@@ -738,7 +738,8 @@ async function accept(tx: Transaction) {
       <slot name="footer" :selected="selectedItems" />
     </div>
 
-    <div ref="sentinel" class="flex justify-center py-2">
+    <!-- Under one day's box it takes no room while it has nothing to show, so the box ends one gap above the bottom bar. -->
+    <div ref="sentinel" :class="cn('flex justify-center py-2', props.day && 'empty:py-0')">
       <Loader2 v-if="list.isFetchingNextPage.value || ((list.isPending.value || stale) && !items.length)" class="size-5 animate-spin text-muted-foreground" />
       <Button v-else-if="list.hasNextPage.value" variant="ghost" size="sm" @click="list.fetchNextPage()">Load more</Button>
     </div>

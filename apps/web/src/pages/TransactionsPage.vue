@@ -383,7 +383,7 @@ function filterByLabel(id: number | 'none') {
     <!-- Phone, the search screen: a screen of its own, so its header has the way back and no menu. -->
     <header
       v-if="searching"
-      class="sticky top-0 z-20 flex min-h-14 items-center gap-2 border-b bg-background/95 px-4 pt-safe backdrop-blur supports-[backdrop-filter]:bg-background/80"
+      class="sticky top-0 z-20 flex min-h-14 items-center gap-2 border-b bg-background/95 px-3 pt-safe backdrop-blur supports-[backdrop-filter]:bg-background/80"
     >
       <Button variant="ghost" size="icon-sm" class="-ml-2" aria-label="Close search" @click="closeSearch"><X /></Button>
       <div class="min-w-0">
@@ -427,7 +427,7 @@ function filterByLabel(id: number | 'none') {
     </PageHeader>
 
     <!-- Its own scrolling is for a screen too short for the filters, the calendar and a few rows together. -->
-    <main :class="cn('flex flex-col gap-3 p-4 md:gap-4 md:p-6', calendar && 'min-h-0 flex-1 overflow-y-auto pb-0')">
+    <main :class="cn('flex flex-col gap-3 p-3 md:gap-4 md:p-6', calendar && 'min-h-0 flex-1 overflow-y-auto pb-0')">
       <RouterLink v-if="back" v-slot="{ href, navigate }" :to="back.to" custom>
         <a
           :href="href"
@@ -513,10 +513,11 @@ function filterByLabel(id: number | 'none') {
       <Card v-if="calendar" class="shrink-0 gap-0 px-2 pt-3 pb-0">
         <CalendarGrid :month="month" :picked="day" :today="today" :first="weekStart" :week="folded" :dots="dots" :max="current" @pick="pickDay" @swipe="swipe" />
         <!-- touch-none: a swipe on the handle folds the calendar instead of scrolling. Its tap target reaches past it, into the gap under the card. -->
+        <!-- -mt-2: it sits in the empty foot of the last row, so the bar is as far from that row's dots as from the box's edge. -->
         <button
           ref="handle"
           type="button"
-          class="relative flex h-4 w-full touch-none items-center justify-center rounded-b-xl after:absolute after:inset-x-0 after:-top-1 after:-bottom-3 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          class="relative -mt-2 flex h-4 w-full touch-none items-center justify-center rounded-b-xl after:absolute after:inset-x-0 after:top-0 after:-bottom-3 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
           :aria-label="folded ? 'Show the month' : 'Show one week'"
           :aria-expanded="!folded"
           @click="folded = !folded"

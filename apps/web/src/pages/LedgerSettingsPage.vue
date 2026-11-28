@@ -33,7 +33,7 @@ const tab = computed({
 
 <template>
   <PageHeader title="Ledger settings" :subtitle="current?.name" />
-  <main class="p-4 md:p-6">
+  <main class="p-3 md:p-6">
     <Tabs v-model="tab" class="mx-auto max-w-3xl">
       <TabsList class="w-full justify-start overflow-x-auto sm:w-auto">
         <TabsTrigger v-for="t in shown" :key="t.value" :value="t.value">{{ t.label }}</TabsTrigger>

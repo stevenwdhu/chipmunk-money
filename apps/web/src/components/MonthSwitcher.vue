@@ -72,10 +72,12 @@ function goToCurrent() {
       <PopoverTrigger as-child>
         <button
           type="button"
-          class="flex min-w-28 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-sm font-medium tabular transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          class="flex items-center md:min-w-28 justify-center gap-1 rounded-md px-1.5 py-1 text-sm font-medium tabular transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
           :aria-label="`${formatMonth(month)}. Choose a month`"
         >
-          {{ formatMonth(month) }}
+          <!-- A phone's top bar has the title and the Add button beside it: the short month leaves them room. -->
+          <span class="md:hidden">{{ formatMonthShort(month) }} {{ month.slice(0, 4) }}</span>
+          <span class="max-md:hidden">{{ formatMonth(month) }}</span>
           <ChevronDown class="size-3.5 text-muted-foreground" />
         </button>
       </PopoverTrigger>

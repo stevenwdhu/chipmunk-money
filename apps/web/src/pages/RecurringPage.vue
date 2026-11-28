@@ -133,7 +133,7 @@ async function detect() {
     </template>
   </PageHeader>
 
-  <main class="flex flex-col gap-4 p-4 md:gap-6 md:p-6">
+  <main class="flex flex-col gap-3 p-3 md:gap-6 md:p-6">
     <div class="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
       <Card class="gap-1 py-4">
         <CardHeader class="px-4"><CardDescription>Bills & subscriptions</CardDescription>

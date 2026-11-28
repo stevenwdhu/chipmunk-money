@@ -246,7 +246,7 @@ function onPick(e: Event) {
 <template>
   <PageHeader title="Import CSV" :subtitle="fileName || 'Bring in transactions from your bank'" :back="{ name: 'ledger-settings', query: { tab: 'data' } }" />
 
-  <main class="flex flex-col gap-4 p-4 md:gap-6 md:p-6">
+  <main class="flex flex-col gap-3 p-3 md:gap-6 md:p-6">
     <DesktopOnly what="Import CSV files">
     <!-- Step indicator -->
     <ol class="flex flex-wrap gap-x-6 gap-y-1 text-sm">

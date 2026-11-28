@@ -194,7 +194,7 @@ async function removeSnapshot(snapshotId: number) {
       </template>
     </PageHeader>
 
-    <main class="flex flex-col gap-4 p-4 md:gap-6 md:p-6">
+    <main class="flex flex-col gap-3 p-3 md:gap-6 md:p-6">
       <Card class="gap-4">
         <CardHeader>
           <CardDescription>{{ account.isLiability ? 'Owed' : 'Balance' }}<template v-if="sharing && ledgers.current.value"> in {{ ledgers.current.value.name }}</template></CardDescription>
@@ -330,7 +330,7 @@ async function removeSnapshot(snapshotId: number) {
   </template>
   <template v-else>
     <PageHeader title="Account" :back="{ name: 'accounts' }" />
-    <main class="p-4 md:p-6">
+    <main class="p-3 md:p-6">
       <Card v-if="accounts.isSuccess.value"><EmptyState title="This account doesn't exist" description="It may have been deleted." /></Card>
     </main>
   </template>

@@ -30,7 +30,7 @@ const route = useRoute()
 
 <template>
   <header
-    class="sticky top-0 z-20 flex min-h-14 items-center gap-2 border-b bg-background/95 px-4 pt-safe backdrop-blur supports-[backdrop-filter]:bg-background/80 md:px-6"
+    class="sticky top-0 z-20 flex min-h-14 items-center gap-2 border-b bg-background/95 px-3 pt-safe backdrop-blur supports-[backdrop-filter]:bg-background/80 md:px-6"
   >
     <!-- The ledger's colour, so it's always clear which books you're in. -->
     <span

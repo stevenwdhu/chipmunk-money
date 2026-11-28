@@ -216,7 +216,7 @@ const hasDetails = (a: Activity) => details(a).some((d) => d.rows.length)
 
 <template>
   <PageHeader title="Activity" subtitle="Every change, and who made it" />
-  <main class="mx-auto grid w-full max-w-3xl grid-cols-1 gap-4 p-4 md:p-6">
+  <main class="mx-auto grid w-full max-w-3xl grid-cols-1 gap-3 p-3 md:gap-4 md:p-6">
     <div class="grid grid-cols-2 gap-2 sm:flex">
       <Select v-model="actor">
         <SelectTrigger class="w-full sm:w-52" aria-label="Who"><SelectValue /></SelectTrigger>
