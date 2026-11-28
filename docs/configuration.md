@@ -20,5 +20,5 @@ For development only:
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | `5173` | Port for the Vite dev server |
-| `VITE_ALLOWED_HOSTS` | — | More host names the Vite dev server answers to, comma-separated (it always allows localhost, `.localhost`, `.local`, `.ts.net` and IP addresses). Read from your shell, not from `.env` |
+| `VITE_ALLOWED_HOSTS` | — | More host names the Vite dev server answers to, comma-separated (it always allows localhost, `.localhost`, `.local`, `.ts.net` and IP addresses). `*` allows any name, which is for a server on test data: any other name could be a site whose DNS points at your machine. Read from your shell, not from `.env` |
 | `CHIPMUNK_API_URL` / `CHIPMUNK_API_KEY` | `http://localhost:8787` / — | Where the stdio MCP server finds the API, and the key it uses. See [MCP](mcp.md) |

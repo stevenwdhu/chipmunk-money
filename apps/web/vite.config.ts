@@ -78,8 +78,9 @@ export default defineConfig({
     host: true,
     // The names it answers to, besides localhost and IP addresses: local ones and Tailscale's, plus
     // any in VITE_ALLOWED_HOSTS (comma-separated, a leading dot allows subdomains), e.g. a tunnel.
-    // Any other name could be a site whose DNS points at your machine (DNS rebinding).
-    allowedHosts: [
+    // Any other name could be a site whose DNS points at your machine (DNS rebinding), so
+    // VITE_ALLOWED_HOSTS=* (any name at all) is for a server on test data.
+    allowedHosts: process.env.VITE_ALLOWED_HOSTS?.trim() === '*' || [
       'localhost',
       '.localhost',
       '.local',
