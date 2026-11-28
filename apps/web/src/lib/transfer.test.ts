@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { feeNote, sideTotal, transferAmount } from './transfer'
+import { feeLines, feeNote, sideTotal, transferAmount } from './transfer'
 
 describe('a transfer’s sides', () => {
   it('money out is the amount plus the fee less the discount', () => {
@@ -24,6 +24,21 @@ describe('a transfer’s sides', () => {
   it('a fee larger than the amount leaves nothing', () => {
     expect(sideTotal(100, true, 100, 0)).toBe(0)
     expect(transferAmount(100, false, 150, 0)).toBeLessThan(0)
+  })
+})
+
+describe('feeLines', () => {
+  const tx = (amountMinor: number, transferFeeMinor: number, transferDiscountMinor: number) => ({ amountMinor, transferFeeMinor, transferDiscountMinor, currency: 'CAD' })
+  const sum = (t: ReturnType<typeof tx>) => feeLines(t)?.map((l) => `${l.label} ${l.text}`)
+
+  it('money out: the amount, plus the fee, less the discount', () => {
+    expect(sum(tx(-9700, 200, 500))).toEqual(['Amount $100.00', 'Fee +$2.00', 'Discount -$5.00', 'Total $97.00'])
+  })
+
+  it('money in: the amount, less the fee, plus the discount, and only the lines it has', () => {
+    expect(sum(tx(10300, 200, 500))).toEqual(['Amount $100.00', 'Fee -$2.00', 'Discount +$5.00', 'Total $103.00'])
+    expect(sum(tx(9800, 200, 0))).toEqual(['Amount $100.00', 'Fee -$2.00', 'Total $98.00'])
+    expect(feeLines(tx(10000, 0, 0))).toBeNull()
   })
 })
 

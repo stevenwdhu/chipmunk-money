@@ -22,6 +22,25 @@ export function feeNote(tx: Pick<Transaction, 'transferFeeMinor' | 'transferDisc
   return parts.length ? `including ${parts.join(' and ')}` : null
 }
 
+/**
+ * A side's sum, line by line: the transfer's amount, what its fee and discount add or take off on this
+ * side (a fee adds to what leaves and takes from what arrives, a discount the other way), and the total
+ * that hits the account. Null with neither.
+ */
+export function feeLines(tx: Pick<Transaction, 'amountMinor' | 'transferFeeMinor' | 'transferDiscountMinor' | 'currency'>) {
+  const { transferFeeMinor: fee, transferDiscountMinor: discount } = tx
+  if (!fee && !discount) return null
+  const isIn = tx.amountMinor > 0
+  const total = Math.abs(tx.amountMinor)
+  const money = (minor: number, signed = false) => formatMoney(minor, tx.currency, { signed })
+  return [
+    { label: 'Amount', text: money(transferAmount(total, isIn, fee, discount)) },
+    ...(fee ? [{ label: 'Fee', text: money(isIn ? -fee : fee, true) }] : []),
+    ...(discount ? [{ label: 'Discount', text: money(isIn ? discount : -discount, true) }] : []),
+    { label: 'Total', text: money(total) },
+  ]
+}
+
 /** A transfer with another account of the ledger: bonded to its other side, or waiting for it. */
 export const namesAccount = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId'>) => !!tx.transferPairId || tx.transferAccountId !== null
 
