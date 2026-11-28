@@ -35,8 +35,12 @@ export function gridPage(month: MonthKey, picked: ISODate, by: number, week: boo
   return { month: m, picked: by ? undefined : picked, weeks: monthWeeks(m, first) }
 }
 
-/** The years to pick from, newest first: from the first transaction's year (or the year shown, when that's earlier) to `current`. */
-export function yearsToPick(first: ISODate | null | undefined, current: number, shown: number): number[] {
-  const from = Math.min(first ? Number(first.slice(0, 4)) : current, shown, current)
-  return Array.from({ length: current - from + 1 }, (_, i) => current - i)
-}
+/** How many years the year picker shows at once: three across, four down, like the months. */
+export const YEARS_PER_PAGE = 12
+
+/** A page of years to pick from, oldest first. Page 0 ends on `current`, at the bottom right. Page 1 is the twelve after it, page -1 the twelve before. */
+export const yearsPage = (current: number, page: number): number[] =>
+  Array.from({ length: YEARS_PER_PAGE }, (_, i) => current + page * YEARS_PER_PAGE - (YEARS_PER_PAGE - 1) + i)
+
+/** The page `year` is on. */
+export const pageOfYear = (current: number, year: number) => Math.ceil((year - current) / YEARS_PER_PAGE) || 0

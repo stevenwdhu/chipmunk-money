@@ -144,10 +144,9 @@ useSwipe(useTemplateRef<HTMLElement>('handle'), {
     else if (direction === 'down') folded.value = false
   },
 })
-/** The next or previous month, with no day picked in it yet (folded, the grid picks a day of the week beside). Nothing after this month. */
+/** The next or previous month, with no day picked in it yet (folded, the grid picks a day of the week beside). Later months too: a transaction can be dated ahead. */
 function swipe(by: 1 | -1) {
-  const next = addMonths(month.value, by)
-  if (next <= current.value) f.setQuery({ month: monthParam(next), day: undefined })
+  f.setQuery({ month: monthParam(addMonths(month.value, by)), day: undefined })
 }
 const dateOpen = ref(false)
 
@@ -511,7 +510,7 @@ function filterByLabel(id: number | 'none') {
 
       <!-- Phone: the month, or the picked day's week when folded by the handle under it. -->
       <Card v-if="calendar" class="shrink-0 gap-0 px-2 pt-3 pb-0">
-        <CalendarGrid :month="month" :picked="day" :today="today" :first="weekStart" :week="folded" :dots="dots" :max="current" @pick="pickDay" @swipe="swipe" />
+        <CalendarGrid :month="month" :picked="day" :today="today" :first="weekStart" :week="folded" :dots="dots" @pick="pickDay" @swipe="swipe" />
         <!-- touch-none: a swipe on the handle folds the calendar instead of scrolling. Its tap target reaches past it, into the gap under the card. -->
         <!-- -mt-2: it sits in the empty foot of the last row, so the bar is as far from that row's dots as from the box's edge. -->
         <button
@@ -638,6 +637,6 @@ function filterByLabel(id: number | 'none') {
       </div>
     </DrawerContent>
   </Drawer>
-  <DatePickerDialog v-if="calendar" v-model:open="dateOpen" :day="day" :today="today" :first="weekStart" :max="current" @pick="pickDay" />
+  <DatePickerDialog v-if="calendar" v-model:open="dateOpen" :day="day" :today="today" :first="weekStart" @pick="pickDay" />
   <SaveFilterAsReportDialog v-model:open="saveOpen" :filter="toSave.filter" :names="names" :range="saveRange" :left-out="toSave.leftOut" />
 </template>

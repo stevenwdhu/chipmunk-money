@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { gridPage, monthWeeks, shiftDay, weekOf, yearsToPick } from './calendar'
+import { gridPage, monthWeeks, pageOfYear, shiftDay, weekOf, yearsPage } from './calendar'
 
 describe('the weeks of a month', () => {
   // 2026's months that start on Sunday, Monday, … Saturday.
@@ -92,18 +92,16 @@ describe('what the grid shows beside the month or week', () => {
   })
 })
 
-describe('the years to pick from', () => {
-  it('newest first, from the first transaction’s year', () => {
-    expect(yearsToPick('2023-06-30', 2026, 2026)).toEqual([2026, 2025, 2024, 2023])
+describe('the pages of years to pick from', () => {
+  it('twelve a page, oldest first, the first page ending on this year', () => {
+    expect(yearsPage(2026, 0)).toEqual([2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026])
+    expect(yearsPage(2026, 1)[0]).toBe(2027)
+    expect(yearsPage(2026, 1).at(-1)).toBe(2038)
+    expect(yearsPage(2026, -1).at(-1)).toBe(2014)
   })
 
-  it('only this year with no transactions, or a first one dated after it', () => {
-    expect(yearsToPick(null, 2026, 2026)).toEqual([2026])
-    expect(yearsToPick(undefined, 2026, 2026)).toEqual([2026])
-    expect(yearsToPick('2027-01-01', 2026, 2026)).toEqual([2026])
-  })
-
-  it('reaches back to the year shown when the arrows went before the first', () => {
-    expect(yearsToPick('2025-01-01', 2026, 2023)).toEqual([2026, 2025, 2024, 2023])
+  it('finds the page a year is on', () => {
+    expect([2026, 2015, 2014, 2003, 2002, 2027, 2038, 2039].map((y) => pageOfYear(2026, y))).toEqual([0, 0, -1, -1, -2, 1, 1, 2])
+    for (const y of [1999, 2014, 2015, 2026, 2027, 2050]) expect(yearsPage(2026, pageOfYear(2026, y))).toContain(y)
   })
 })
