@@ -193,7 +193,7 @@ async function unlinkKind(kind: 'refund' | 'payback') {
           type="button"
           class="-mx-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 rounded-md px-2 py-1 text-left transition-colors hover:bg-muted"
           :title="`Open ${l.name}`"
-          @click="ui.openEdit(l.tx)"
+          @click="ui.openView(l.tx)"
         >
           <span class="truncate">{{ l.name }}</span>
           <span class="tabular text-right">{{ l.amount }}</span>

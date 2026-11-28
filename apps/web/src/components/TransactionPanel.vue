@@ -3,11 +3,10 @@ import { computed, onBeforeUnmount, useTemplateRef, watch } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useUiStore } from '@/stores/ui'
-import { titleOf } from '@/lib/payee'
 import { editorDescription } from '@/lib/transfer'
 import TransactionForm from './TransactionForm.vue'
+import UnsavedChangesDialog from './UnsavedChangesDialog.vue'
 
 /**
  * The transaction editor on a computer: a panel over the right side of the page, not a dialog. The
@@ -41,16 +40,6 @@ useEventListener(
   },
   { capture: true },
 )
-
-const asking = computed({ get: () => !!ui.pending, set: (v) => !v && (ui.pending = null) })
-/** Saves, then goes on to what was waiting (another transaction, a new one, or closing). */
-async function saveAndGo() {
-  const p = ui.pending
-  ui.pending = null
-  if (!(await form.value?.save())) return
-  if (p?.kind === 'edit') ui.openEdit(p.tx)
-  else if (p?.kind === 'add') ui.openAdd(p.defaults)
-}
 </script>
 
 <template>
@@ -84,19 +73,5 @@ async function saveAndGo() {
     </div>
   </aside>
 
-  <Dialog v-model:open="asking">
-    <DialogContent class="sm:max-w-sm">
-      <DialogHeader>
-        <DialogTitle>Save your changes?</DialogTitle>
-        <DialogDescription>
-          {{ ui.editing ? `You changed ${titleOf(ui.editing)} and haven’t saved it.` : 'You started a transaction and haven’t saved it.' }}
-        </DialogDescription>
-      </DialogHeader>
-      <DialogFooter>
-        <Button type="button" variant="ghost" @click="ui.pending = null">Keep editing</Button>
-        <Button type="button" variant="outline" @click="ui.discard()">Discard</Button>
-        <Button type="button" @click="saveAndGo">Save</Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>
+  <UnsavedChangesDialog :save="() => form?.save()" />
 </template>

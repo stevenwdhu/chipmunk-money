@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { feeLines, feeNote, sideTotal, transferAmount } from './transfer'
+import { feeLines, feeNote, foldTransfers, sideTotal, transferAmount } from './transfer'
 
 describe('a transfer’s sides', () => {
   it('money out is the amount plus the fee less the discount', () => {
@@ -39,6 +39,47 @@ describe('feeLines', () => {
     expect(sum(tx(10300, 200, 500))).toEqual(['Amount $100.00', 'Fee -$2.00', 'Discount +$5.00', 'Total $103.00'])
     expect(sum(tx(9800, 200, 0))).toEqual(['Amount $100.00', 'Fee -$2.00', 'Total $98.00'])
     expect(feeLines(tx(10000, 0, 0))).toBeNull()
+  })
+})
+
+describe('foldTransfers', () => {
+  const side = (id: number, pair: number | null, amountMinor: number, more: { date?: string; status?: 'pending' | 'cleared'; across?: object } = {}) => ({
+    id,
+    transferPairId: pair,
+    amountMinor,
+    date: '2026-11-25',
+    status: 'cleared' as const,
+    ...more,
+  })
+  const fold = (all: ReturnType<typeof side>[]) => {
+    const { items, into } = foldTransfers(all)
+    return { ids: items.map((t) => t.id), into: [...into].map(([out, t]) => [out, t.id]) }
+  }
+
+  it('both sides on the same day are one row, the side that pays, wherever the other is listed', () => {
+    expect(fold([side(1, 2, 10000), side(3, null, -500), side(2, 1, -10000)])).toEqual({ ids: [3, 2], into: [[2, 1]] })
+    expect(fold([side(2, 1, -10100), side(1, 2, 9900)])).toEqual({ ids: [2], into: [[2, 1]] })
+  })
+
+  it('sides on different days stay two rows', () => {
+    expect(fold([side(1, 2, 10000, { date: '2026-11-26' }), side(2, 1, -10000)])).toEqual({ ids: [1, 2], into: [] })
+  })
+
+  it('a side whose other side isn’t in the list stays as it is', () => {
+    const all = [side(2, 1, -10000), side(3, null, -500)]
+    expect(foldTransfers(all).items).toBe(all)
+    expect(fold([side(1, 2, 10000)])).toEqual({ ids: [1], into: [] })
+  })
+
+  it('a pending side keeps both rows', () => {
+    expect(fold([side(1, 2, 10000, { status: 'pending' }), side(2, 1, -10000)])).toEqual({ ids: [1, 2], into: [] })
+    expect(fold([side(1, 2, 10000), side(2, 1, -10000, { status: 'pending' })])).toEqual({ ids: [1, 2], into: [] })
+  })
+
+  it('a row of another ledger’s list is never folded', () => {
+    const across = { ledger: { slug: 'family' } }
+    expect(fold([side(1, 2, 10000, { across }), side(2, 1, -10000)])).toEqual({ ids: [1, 2], into: [] })
+    expect(fold([side(1, 2, 10000), side(2, 1, -10000, { across })])).toEqual({ ids: [1, 2], into: [] })
   })
 })
 

@@ -99,6 +99,7 @@ import type {
   Tag,
   Transaction,
   TransactionCreate,
+  TransactionDays,
   TransactionListItem,
   TransactionMove,
   TransactionPage,
@@ -873,6 +874,16 @@ export function useLinkedTransactionsOf(ids: MaybeRefOrGetter<number[]>) {
     queryKey: computed(() => [...keys.transactions(), 'links', ...toValue(ids)]),
     queryFn: () => Promise.all(toValue(ids).map((id) => lapi.get<LinkedTransaction[]>(`/transactions/${id}/links`))).then((lists) => lists.flat()),
     enabled: computed(() => toValue(ids).length > 0),
+  })
+}
+
+/** The days in `from`..`to` that have transactions under the list's filters, for the calendar's dots. */
+export function useTransactionDays(filters: MaybeRefOrGetter<TransactionFilters>, opts: { enabled?: MaybeRefOrGetter<boolean> } = {}) {
+  return useQuery({
+    queryKey: computed(() => [...keys.transactions(), 'days', toValue(filters)]),
+    queryFn: () => lapi.get<TransactionDays>('/transactions/days', toValue(filters) as Record<string, string | number | boolean | undefined>),
+    enabled: computed(() => toValue(opts.enabled) ?? true),
+    placeholderData: keepPreviousData,
   })
 }
 

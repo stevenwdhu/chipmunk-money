@@ -146,6 +146,8 @@ const READS: Case[] = [
   { route: 'GET /ledgers/:ledger/transactions', query: (c) => ({ filter: filter(c), side: 'spending', limit: 500 }) },
   { route: 'GET /ledgers/:ledger/transactions', query: (c) => ({ filter: filter(c), filteredOut: true, limit: 500 }) },
   { route: 'GET /ledgers/:ledger/transactions', query: () => ({ side: 'income', limit: 500 }) },
+  { route: 'GET /ledgers/:ledger/transactions/days', query: () => RANGE },
+  { route: 'GET /ledgers/:ledger/transactions/days', query: (c) => ({ filter: filter(c), side: 'spending' }) },
   { route: 'GET /ledgers/:ledger/transactions/span' },
   { route: 'GET /ledgers/:ledger/transactions/:id', params: (c) => ({ id: ids(c).purchase }) },
   { route: 'GET /ledgers/:ledger/transactions/:id', params: (c) => ({ id: ids(c).refund }), kinds: { id: 'refund' } },

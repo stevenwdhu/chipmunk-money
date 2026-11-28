@@ -92,7 +92,7 @@ import { useUiStore } from '@/stores/ui'
  */
 const props = defineProps<{
   /** The rows, a page at a time: what useTransactions gives, or useAccountTransactions for All ledgers. */
-  list: Pick<ReturnType<typeof useTransactions>, 'kept' | 'hasNextPage' | 'isFetchingNextPage' | 'isFetching' | 'isSuccess' | 'isPending'> & {
+  list: Pick<ReturnType<typeof useTransactions>, 'kept' | 'hasNextPage' | 'isFetchingNextPage' | 'isFetching' | 'isSuccess' | 'isPending' | 'isPlaceholderData'> & {
     rows: Readonly<Ref<Item[]>>
     fetchNextPage: () => unknown
   }
@@ -100,6 +100,10 @@ const props = defineProps<{
   hideAccount?: boolean
   /** The shared account whose rows in every ledger these are. */
   allLedgersOf?: Account
+  /** Phone: the rows are all this day's, so they go under one heading, pending ones too. */
+  day?: string
+  /** Phone, select mode (the search screen): rows have checkboxes, a tap selects, and the bulk actions show. */
+  selecting?: boolean
   emptyTitle: string
   emptyDescription?: string
 }>()
@@ -114,7 +118,9 @@ const m = useTransactionMutations()
 /** One account's rows: its own page, or its All ledgers list. */
 const oneAccount = computed(() => props.hideAccount || !!props.allLedgersOf)
 
-const all = computed<Item[]>(() => props.list.rows.value)
+/** Phone, another day was picked: the rows still here are the last day's, so none show until this day's come. */
+const stale = computed(() => !!props.day && props.list.isPlaceholderData.value)
+const all = computed<Item[]>(() => (stale.value ? [] : props.list.rows.value))
 /**
  * A split payment's given row (what this ledger gave the others of it) sits under its payment as a
  * muted line, not as a row of its own, wherever the payment is listed too. With a filter that leaves
@@ -257,7 +263,7 @@ const days = computed(() => {
   const groups: Array<{ date: string; items: Item[]; total: number }> = []
   const listed = new Set(items.value.map((t) => t.id))
   for (const t of all.value) {
-    const date = t.status === 'pending' ? 'pending' : t.date
+    const date = props.day ?? (t.status === 'pending' ? 'pending' : t.date)
     let g = groups[groups.length - 1]
     if (!g || g.date !== date) {
       g = { date, items: [], total: 0 }
@@ -278,6 +284,15 @@ watch(items, (list) => {
   const kept = [...selected.value].filter((id) => shown.has(id))
   if (kept.length !== selected.value.size) selected.value = new Set(kept)
 })
+// Phone, select mode: the bulk bar sticks under the header, so the day headings stick under the bar.
+const { height: barHeight } = useElementSize(useTemplateRef<HTMLElement>('bulkBar'), undefined, { box: 'border-box' })
+// Leaving the phone's select mode drops the selection.
+watch(
+  () => props.selecting,
+  (on) => {
+    if (!on) selected.value = new Set()
+  },
+)
 const allSelected = computed(() => items.value.length > 0 && items.value.every((t) => selected.value.has(t.id)))
 /** The row last checked or unchecked: shift-clicking another checks (or unchecks) the ones between too. */
 let anchor: number | null = null
@@ -426,10 +441,10 @@ const elsewhere = (tx: Item) => !!tx.across && !tx.across.here
 const viewing = ref<AccountTransaction | null>(null)
 const viewOpen = computed({ get: () => !!viewing.value, set: (v) => !v && (viewing.value = null) })
 async function open(tx: Transaction & Pick<Item, 'across'>) {
-  if (!tx.across) return ui.openEdit(tx)
+  if (!tx.across) return ui.openView(tx)
   if (!tx.across.here) return void (viewing.value = tx.across)
   try {
-    ui.openEdit(await lapi.get<Transaction>(`/transactions/${tx.id}`))
+    ui.openView(await lapi.get<Transaction>(`/transactions/${tx.id}`))
   } catch (err) {
     toast.error(errorMessage(err))
   }
@@ -458,8 +473,18 @@ async function accept(tx: Transaction) {
 <template>
   <div class="flex min-w-0 flex-col gap-3 md:gap-4">
     <!-- Bulk bar -->
-    <div v-if="selected.size" class="sticky top-16 z-10 hidden flex-wrap items-center gap-2 rounded-lg border bg-background p-2 shadow-sm md:flex">
-      <span class="px-2 text-sm font-medium">{{ selected.size }} selected</span>
+    <!-- Phone, select mode: one row to scroll sideways, under the header. The footer says how many are selected, and the header has Cancel. -->
+    <div
+      v-if="selected.size"
+      ref="bulkBar"
+      :class="
+        cn(
+          'sticky top-16 z-10 flex-wrap items-center gap-2 rounded-lg border bg-background p-2 shadow-sm md:flex',
+          selecting ? 'flex max-md:top-[calc(3.5rem+env(safe-area-inset-top))] max-md:flex-nowrap max-md:overflow-x-auto max-md:whitespace-nowrap max-md:[&>*]:shrink-0' : 'hidden',
+        )
+      "
+    >
+      <span class="px-2 text-sm font-medium max-md:hidden">{{ selected.size }} selected</span>
       <!-- All ledgers: rows move out of the one ledger that holds them. -->
       <template v-if="allLedgersOf">
         <MoveToMenu
@@ -508,7 +533,7 @@ async function accept(tx: Transaction) {
         </MoveToMenu>
         <Button size="sm" variant="ghost" class="text-destructive hover:text-destructive" @click="bulk('delete')"><Trash2 />Delete</Button>
       </template>
-      <Button size="sm" variant="ghost" class="ml-auto" @click="selected = new Set()">Cancel</Button>
+      <Button size="sm" variant="ghost" class="ml-auto max-md:hidden" @click="selected = new Set()">Cancel</Button>
     </div>
 
     <p v-if="askedAi && aiRunning" class="hidden items-center gap-2 px-1 text-sm text-muted-foreground md:flex">
@@ -671,11 +696,15 @@ async function accept(tx: Transaction) {
 
     <!-- Phone list grouped by day -->
     <div class="md:hidden">
+      <label v-if="selecting && items.length" class="mb-3 flex items-center gap-2 px-4 text-sm font-medium">
+        <Checkbox :model-value="allSelected" @update:model-value="(v) => toggleAll(!!v)" />Select all
+      </label>
       <!-- No overflow-hidden here: it would make the card the sticky container for the day headers. -->
       <Card v-if="items.length" class="gap-0 py-0">
         <section v-for="(day, i) in days" :key="day.date">
           <h2
             :class="i === 0 && 'rounded-t-xl'"
+            :style="selecting && selected.size ? { top: `calc(3.5rem + env(safe-area-inset-top) + ${barHeight}px)` } : undefined"
             class="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-[5] flex justify-between border-b bg-muted/90 px-4 py-1.5 text-xs font-medium text-muted-foreground backdrop-blur"
           >
             <span>{{ day.date === 'pending' ? 'Pending' : formatDateLong(day.date) }}</span>
@@ -689,18 +718,23 @@ async function accept(tx: Transaction) {
             :show-account="!oneAccount"
             :balance-of="balanceOf"
             :under="foldedUnder"
+            :selected="selecting ? selected : undefined"
+            @toggle="(tx) => toggle(tx.id, !selected.has(tx.id))"
             @open="open"
             @accept="accept"
           />
         </section>
       </Card>
-      <Card v-else-if="list.isSuccess.value">
+      <p v-else-if="day && list.isSuccess.value && !stale" class="py-6 text-center text-sm text-muted-foreground">{{ emptyTitle }}</p>
+      <Card v-else-if="!day && list.isSuccess.value">
         <EmptyState :icon="Receipt" :title="emptyTitle" :description="emptyDescription"><slot name="empty" /></EmptyState>
       </Card>
+      <!-- Phone: a page's bar under the list, with the selected rows for what it says of them. -->
+      <slot name="footer" :selected="selectedItems" />
     </div>
 
     <div ref="sentinel" class="flex justify-center py-2">
-      <Loader2 v-if="list.isFetchingNextPage.value || (list.isPending.value && !items.length)" class="size-5 animate-spin text-muted-foreground" />
+      <Loader2 v-if="list.isFetchingNextPage.value || ((list.isPending.value || stale) && !items.length)" class="size-5 animate-spin text-muted-foreground" />
       <Button v-else-if="list.hasNextPage.value" variant="ghost" size="sm" @click="list.fetchNextPage()">Load more</Button>
     </div>
     <PaybackDialog v-if="payback" v-model:open="paybackOpen" :tx="payback.tx" :together="payback.together" :preselect="payback.preselect" @linked="selected = new Set()" />

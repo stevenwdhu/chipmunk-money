@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useTemplateRef, watch, type ComponentPublicInstance } from 'vue'
 import { RouterLink, useRouter, type RouteLocationRaw } from 'vue-router'
-import { ChartColumn, ChevronLeft, EyeOff, Plus, Save, X } from '@lucide/vue'
+import { useSwipe } from '@vueuse/core'
+import { ChartColumn, ChevronDown, ChevronLeft, EyeOff, ListFilter, Plus, Save, Search, X } from '@lucide/vue'
 import {
+  addMonths,
   barToFilter,
   filterToParam,
   formatDateShort,
@@ -10,6 +12,7 @@ import {
   formatMonthShort,
   isEmptyFilter,
   isISODate,
+  monthOf,
   monthRange,
   parseFixedRange,
   removeAt,
@@ -18,9 +21,12 @@ import {
   type ReportFilter,
   type ReportRange,
 } from '@chipmunk/shared'
+import CalendarGrid from '@/components/CalendarGrid.vue'
+import DatePickerDialog from '@/components/DatePickerDialog.vue'
 import FilterChips from '@/components/filters/FilterChips.vue'
 import FilterPanel from '@/components/filters/FilterPanel.vue'
 import InfoTip from '@/components/InfoTip.vue'
+import MoneyText from '@/components/MoneyText.vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import MonthSwitcher from '@/components/MonthSwitcher.vue'
 import PeriodSummary from '@/components/PeriodSummary.vue'
@@ -30,19 +36,36 @@ import TransactionTable from '@/components/TransactionTable.vue'
 import TransactionTotals from '@/components/TransactionTotals.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { useCustomReport, usePeriodSummary, useTransactions, useTransactionSpan, type TransactionFilters } from '@/composables/queries'
+import { Card } from '@/components/ui/card'
+import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from '@/components/ui/drawer'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  useCustomReport,
+  usePeriodSummary,
+  useSettings,
+  useTransactionDays,
+  useTransactions,
+  useTransactionSpan,
+  type TransactionFilters,
+} from '@/composables/queries'
+import { useIsDesktop } from '@/composables/useBreakpoint'
 import { useFilterNames } from '@/composables/useFilterNames'
 import { useTransactionFilters } from '@/composables/useTransactionFilters'
 import { useSelectedMonth, useToday } from '@/composables/useToday'
+import { monthWeeks, shiftDay } from '@/lib/calendar'
 import { byCategory } from '@/lib/parts'
+import { addRecent, parseRecent, quickRanges } from '@/lib/search'
 import { useUiStore } from '@/stores/ui'
 
 const ui = useUiStore()
 const router = useRouter()
-const { month } = useSelectedMonth()
+const { month, current } = useSelectedMonth()
+const today = useToday()
+const isDesktop = useIsDesktop()
 const f = useTransactionFilters()
-/** What "Clear" keeps: the period. */
-const keep = ['month', 'period', 'from', 'to']
+/** What "Clear" keeps: the period, and the phone calendar's day. */
+const keep = ['month', 'period', 'from', 'to', 'day']
 
 /** Dates from Reports (`from`/`to`), in place of the month. */
 const dates = computed(() => {
@@ -54,7 +77,8 @@ const dates = computed(() => {
   const to = valid('to')
   return from || to ? { from, to } : null
 })
-const allTime = computed(() => !dates.value && f.q('period') === 'all')
+// A phone searches all dates, so search text alone is all time there.
+const allTime = computed(() => !dates.value && (f.q('period') === 'all' || (!isDesktop.value && !!f.q('q'))))
 // Dates or all time go back to a month at a time, and a month goes to all time.
 function togglePeriod() {
   if (dates.value || allTime.value) f.setQuery({ from: undefined, to: undefined, period: undefined })
@@ -62,10 +86,155 @@ function togglePeriod() {
 }
 const period = computed<{ from?: string; to?: string }>(() => dates.value ?? (allTime.value ? {} : monthRange(month.value)))
 
+/**
+ * Phone: a month calendar with one picked day's list, while the page goes by month and nothing is
+ * searched for. Search text, dates or all time give the search screen: every match, across all dates
+ * or its dates.
+ */
+const calendar = computed(() => !isDesktop.value && !dates.value && !allTime.value)
+const searching = computed(() => !isDesktop.value && !calendar.value)
+const settings = useSettings()
+const weekStart = computed(() => settings.data.value?.firstDayOfWeek ?? 0)
+const barFilters = computed<TransactionFilters>(() => ({ accountId: f.accountId.value ?? undefined, ...f.filters.value }))
+// The days with a dot: the grid's days, the ones of the months around it too. On the search screen,
+// every day with a match, for its footer.
+const days = useTransactionDays(
+  () => {
+    if (!calendar.value) return { ...period.value, ...barFilters.value }
+    const weeks = monthWeeks(month.value, weekStart.value)
+    return { ...barFilters.value, from: weeks[0]![0], to: weeks.at(-1)![6] }
+  },
+  { enabled: () => !isDesktop.value },
+)
+const dots = computed(() => new Set(days.data.value?.days.map((d) => d.date)))
+/** The picked day (`?day=`). With none in this month: today, else the month's latest day with transactions, else its 1st. */
+const day = computed(() => {
+  const d = f.q('day')
+  if (d && isISODate(d) && monthOf(d) === month.value) return d
+  if (monthOf(today.value) === month.value) return today.value
+  const { from, to } = monthRange(month.value)
+  return days.data.value?.days.filter((x) => x.date >= from && x.date <= to).at(-1)?.date ?? from
+})
+const monthParam = (m: string) => (m === current.value ? undefined : m)
+function pickDay(d: string) {
+  f.setQuery({ day: d, month: monthParam(monthOf(d)) })
+}
+// Folded to the picked day's week, so more rows fit. This device remembers.
+const FOLDED = 'st-calendar-folded'
+function readFolded() {
+  try {
+    return localStorage.getItem(FOLDED) === '1'
+  } catch {
+    return false
+  }
+}
+const folded = ref(readFolded())
+watch(folded, (v) => {
+  try {
+    localStorage.setItem(FOLDED, v ? '1' : '0')
+  } catch {
+    // Private mode etc.: it's folded until the page reloads.
+  }
+})
+useSwipe(useTemplateRef<HTMLElement>('handle'), {
+  threshold: 10,
+  onSwipeEnd: (_, direction) => {
+    if (direction === 'up') folded.value = true
+    else if (direction === 'down') folded.value = false
+  },
+})
+/** The next or previous week when folded, else month (with no day picked in it yet). Nothing after this month. */
+function swipe(by: 1 | -1) {
+  if (folded.value) {
+    const next = shiftDay(day.value, by, 'week')
+    if (monthOf(next) <= current.value) pickDay(next)
+    return
+  }
+  const next = addMonths(month.value, by)
+  if (next <= current.value) f.setQuery({ month: monthParam(next), day: undefined })
+}
+const dateOpen = ref(false)
+
+// Phone: Filter in the header opens the filters, and Search the search screen, over all dates.
+const filterOpen = ref(false)
+const selecting = ref(false)
+const searchField = useTemplateRef<ComponentPublicInstance>('searchField')
+/** The Search button was tapped: the field takes the focus once the screen is there. */
+let focusSearch = false
+function openSearch() {
+  filterOpen.value = false
+  focusSearch = true
+  f.setQuery({ period: 'all' })
+}
+watch(
+  searchField,
+  (field) => {
+    if (field && focusSearch) field.$el.focus()
+    focusSearch = false
+  },
+  { flush: 'post' },
+)
+/** Back to the calendar, the filters as they are. */
+function closeSearch() {
+  f.search.value = ''
+  selecting.value = false
+  filterOpen.value = false
+  f.setQuery({ q: undefined, from: undefined, to: undefined, period: undefined })
+}
+// Search text from a link: all time is in the URL too, so emptying the field doesn't leave the search screen.
+watch(
+  () => searching.value && !dates.value && f.q('period') !== 'all',
+  (loose) => loose && f.setQuery({ period: 'all' }),
+  { immediate: true },
+)
+watch(searching, (on) => {
+  if (!on) selecting.value = false
+})
+
+// Recent searches, on this device. One is added when the field is left or Enter is pressed, not at each letter.
+const RECENT = 'st-recent-searches'
+function readRecent() {
+  try {
+    return parseRecent(localStorage.getItem(RECENT))
+  } catch {
+    return []
+  }
+}
+const recent = ref(readRecent())
+function setRecent(next: string[]) {
+  recent.value = next
+  try {
+    localStorage.setItem(RECENT, JSON.stringify(next))
+  } catch {
+    // Private mode etc.: they last until the page reloads.
+  }
+}
+const searchFocused = ref(false)
+const showRecent = computed(() => searchFocused.value && !f.search.value && recent.value.length > 0)
+function runRecent(text: string) {
+  f.search.value = text
+  setRecent(addRecent(recent.value, text))
+  searchField.value?.$el.blur()
+}
+
+// The search filter's dates. All time stays in the URL under them, so taking them off stays on the search screen.
+const ranges = computed(() => quickRanges(today.value))
+function setDates(from?: string, to?: string) {
+  f.setQuery({ from: from || undefined, to: to || undefined, period: 'all' })
+}
+/** What the footer says of every match: how many, and their total as the day headings add up to. */
+const matches = computed(() => {
+  const all = days.data.value?.days ?? []
+  return { count: all.reduce((n, d) => n + d.count, 0), total: all.reduce((n, d) => n + d.totalMinor, 0) }
+})
+/** A selection's total, as a day's heading adds its rows up: a transfer's sides don't count. */
+const sumOf = (rows: Array<{ amountMinor: number; transferPairId: number | null }>) => rows.reduce((n, t) => (t.transferPairId ? n : n + t.amountMinor), 0)
+/** The filters that are on, the search text aside. */
+const filterCount = computed(() => f.activeCount.value - (f.q('q') ? 1 : 0) + (f.accountId.value !== null ? 1 : 0) + (searching.value && dates.value ? 1 : 0))
+
 const filters = computed<TransactionFilters>(() => ({
-  ...period.value,
-  accountId: f.accountId.value ?? undefined,
-  ...f.filters.value,
+  ...(calendar.value ? { from: day.value, to: day.value } : period.value),
+  ...barFilters.value,
 }))
 const list = useTransactions(filters, 100, { keep: true })
 const items = computed(() => list.data.value?.pages.flatMap((p) => p.items) ?? [])
@@ -164,6 +333,11 @@ function openPanel(at?: ChipAt) {
   panelAt.value = at ?? null
   panelOpen.value = true
 }
+// Phone search: the builder is a sheet of its own, so the filter's sheet closes for it.
+function moreFilters() {
+  filterOpen.value = false
+  openPanel()
+}
 /** The report's filter, or an empty one to start from. */
 const filter = computed<ReportFilter>(() => f.reportFilter.value ?? { v: 1 })
 // Its figures (what's counted, and what each rule filters out) are the period's and the bar's, as the
@@ -171,7 +345,6 @@ const filter = computed<ReportFilter>(() => f.reportFilter.value ?? { v: 1 })
 const apiFilter = computed(() => filterToParam(toSave.value.filter))
 const panelSummary = usePeriodSummary(() => ({ ...period.value, filter: apiFilter.value }), { enabled: panelOpen })
 const span = useTransactionSpan()
-const today = useToday()
 /** The period for "Pick purchases": all time (or an open end) goes as far as there are transactions. */
 const panelRange = computed(() => ({
   from: period.value.from ?? span.data.value?.first ?? today.value,
@@ -208,10 +381,48 @@ function filterByLabel(id: number | 'none') {
 </script>
 
 <template>
-  <PageHeader title="Transactions" :subtitle="periodLabel">
+  <!-- Phone, the search screen: a screen of its own, so its header has the way back and no menu. -->
+  <header
+    v-if="searching"
+    class="sticky top-0 z-20 flex min-h-14 items-center gap-2 border-b bg-background/95 px-4 pt-safe backdrop-blur supports-[backdrop-filter]:bg-background/80"
+  >
+    <Button variant="ghost" size="icon-sm" class="-ml-2" aria-label="Close search" @click="closeSearch"><X /></Button>
+    <div class="min-w-0">
+      <h1 class="truncate text-base font-semibold">Search</h1>
+      <p v-if="dates" class="truncate text-xs text-muted-foreground">{{ periodLabel }}</p>
+    </div>
+    <div class="ml-auto flex items-center gap-1">
+      <Button variant="ghost" size="sm" @click="selecting = !selecting">{{ selecting ? 'Cancel' : 'Select' }}</Button>
+      <Button variant="ghost" size="icon-sm" class="relative" :aria-label="filterCount ? `Filter, ${filterCount} on` : 'Filter'" @click="filterOpen = true">
+        <ListFilter />
+        <span v-if="filterCount" class="absolute top-0.5 right-0.5 size-2 rounded-full bg-primary" aria-hidden="true" />
+      </Button>
+    </div>
+  </header>
+  <PageHeader v-else title="Transactions" :subtitle="calendar ? undefined : periodLabel">
+    <!-- Phone calendar: the picked date is the title, and opens the date picker. -->
+    <template v-if="calendar" #title>
+      <h1 class="min-w-0">
+        <button
+          type="button"
+          class="flex max-w-full items-center gap-1 rounded-md py-1 text-base font-semibold tabular focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          :aria-label="`${withYear(day)}. Choose a date`"
+          @click="dateOpen = true"
+        >
+          <span class="truncate">{{ withYear(day) }}</span><ChevronDown class="size-4 shrink-0 text-muted-foreground" />
+        </button>
+      </h1>
+    </template>
     <template #actions>
-      <MonthSwitcher v-if="!dates && !allTime" />
-      <Button variant="ghost" size="sm" class="hidden sm:inline-flex" @click="togglePeriod">{{ dates || allTime ? 'By month' : 'All time' }}</Button>
+      <MonthSwitcher v-if="isDesktop && !dates && !allTime" />
+      <template v-if="!isDesktop">
+        <Button variant="ghost" size="icon-sm" aria-label="Search" @click="openSearch"><Search /></Button>
+        <Button variant="ghost" size="icon-sm" class="relative" :aria-label="filterCount ? `Filter, ${filterCount} on` : 'Filter'" :aria-expanded="filterOpen" @click="filterOpen = !filterOpen">
+          <ListFilter />
+          <span v-if="filterCount" class="absolute top-0.5 right-0.5 size-2 rounded-full bg-primary" aria-hidden="true" />
+        </Button>
+      </template>
+      <Button variant="ghost" size="sm" class="hidden md:inline-flex" @click="togglePeriod">{{ dates || allTime ? 'By month' : 'All time' }}</Button>
       <Button class="ml-1 hidden md:inline-flex" @click="ui.openAdd({ accountId: f.accountId.value ?? undefined })"><Plus />Add</Button>
     </template>
   </PageHeader>
@@ -236,12 +447,41 @@ function filterByLabel(id: number | 'none') {
       </AlertDescription>
     </Alert>
 
-    <TransactionFilterBar :filters="f" show-account :keep="keep">
-      <Button variant="ghost" size="sm" class="h-9 sm:hidden" @click="togglePeriod">{{ dates || allTime ? 'By month' : 'All time' }}</Button>
-    </TransactionFilterBar>
+    <!-- The search screen's field. It can stay empty: the list is then everything the filters let through. -->
+    <div v-if="searching" class="relative">
+      <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+      <Input
+        ref="searchField"
+        v-model="f.search.value"
+        type="search"
+        enterkeyhint="search"
+        placeholder="Search payee, notes or amount"
+        class="pl-8"
+        aria-label="Search"
+        @focus="searchFocused = true"
+        @blur="searchFocused = false"
+        @change="setRecent(addRecent(recent, f.search.value))"
+        @keydown.enter="searchField?.$el.blur()"
+      />
+    </div>
+    <!-- While the empty field has the focus: the recent searches, in place of the results. -->
+    <!-- mousedown.prevent: a tap here leaves the focus in the field, so the list is still there for the click. -->
+    <Card v-if="showRecent" class="gap-0 py-1" @mousedown.prevent>
+      <div class="flex items-center justify-between py-1 pr-2 pl-4">
+        <h2 class="text-xs font-medium text-muted-foreground">Recent searches</h2>
+        <Button variant="ghost" size="sm" @click="setRecent([])">Clear all</Button>
+      </div>
+      <ul>
+        <li v-for="r in recent" :key="r" class="flex items-center border-t">
+          <button type="button" class="min-h-11 min-w-0 flex-1 truncate px-4 text-left text-sm focus-visible:bg-muted/50 focus-visible:outline-none" @click="runRecent(r)">{{ r }}</button>
+          <Button variant="ghost" size="icon-sm" class="mr-2 text-muted-foreground" :aria-label="`Remove ${r}`" @click="setRecent(recent.filter((x) => x !== r))"><X /></Button>
+        </li>
+      </ul>
+    </Card>
+    <TransactionFilterBar v-if="isDesktop || (calendar && filterOpen)" :filters="f" show-account :keep="keep" :no-search="!isDesktop" />
 
-    <!-- The report's filter as chips, to edit in the filter panel, and saving it all as a report. -->
-    <div class="flex flex-wrap items-center gap-2">
+    <!-- The report's filter as chips, to edit in the filter panel, and saving it all as a report. On a phone, with the filters or when there are some. -->
+    <div v-if="isDesktop || (calendar && filterOpen) || sideLabel || f.reportFilter.value || !isEmptyFilter(toSave.filter)" class="flex flex-wrap items-center gap-2">
       <!-- Styled like FilterChips' chips. -->
       <span v-if="sideLabel" class="inline-flex h-8 items-center gap-1 rounded-full border border-foreground/25 bg-background pl-3 text-sm">
         {{ sideLabel }}
@@ -269,7 +509,24 @@ function filterByLabel(id: number | 'none') {
       </FilterChips>
     </div>
 
+    <!-- Phone: the month, or the picked day's week when folded by the handle under it. -->
+    <Card v-if="calendar" class="gap-0 px-2 pt-3 pb-0">
+      <CalendarGrid :month="month" :picked="day" :today="today" :first="weekStart" :week="folded" :dots="dots" :max="current" @pick="pickDay" @swipe="swipe" />
+      <!-- touch-none: a swipe on the handle folds the calendar instead of scrolling the page. -->
+      <button
+        ref="handle"
+        type="button"
+        class="flex h-7 w-full touch-none items-center justify-center rounded-b-xl focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        :aria-label="folded ? 'Show the month' : 'Show one week'"
+        :aria-expanded="!folded"
+        @click="folded = !folded"
+      >
+        <span class="h-1 w-9 rounded-full bg-muted-foreground/30" />
+      </button>
+    </Card>
+
     <TransactionTotals
+      v-if="isDesktop"
       :items="items"
       :more="list.hasNextPage.value"
       :single-account="f.accountId.value !== null"
@@ -278,10 +535,11 @@ function filterByLabel(id: number | 'none') {
       :whole="byCategory(f.reportFilter.value, 'spending') || byCategory(f.reportFilter.value, 'income')"
     />
 
-    <div class="grid grid-cols-1 items-start gap-3 md:gap-4 xl:grid-cols-[minmax(0,1fr)_17rem]">
+    <div v-show="!showRecent" class="grid grid-cols-1 items-start gap-3 md:gap-4 xl:grid-cols-[minmax(0,1fr)_17rem]">
       <div class="flex min-w-0 flex-col gap-3 md:gap-4">
-        <!-- Smaller screens: the summary sits above the list, folded. -->
+        <!-- Smaller screens: the summary sits above the list, folded. Not on the search screen. -->
         <PeriodSummary
+          v-if="!searching"
           class="xl:hidden"
           collapsible
           :title="summaryTitle"
@@ -291,10 +549,23 @@ function filterByLabel(id: number | 'none') {
           @filter="filterByCategory"
           @label="filterByLabel"
         />
-        <TransactionTable :list="list" :empty-title="emptyTitle">
+        <TransactionTable :list="list" :day="calendar ? day : undefined" :selecting="searching && selecting" :empty-title="calendar ? 'Nothing on this day' : emptyTitle">
           <template #empty>
             <Button v-if="filtered" variant="outline" size="sm" @click="f.clear(keep)">Clear filters</Button>
             <Button v-else size="sm" @click="ui.openAdd()"><Plus />Add transaction</Button>
+          </template>
+          <!-- The search screen's bar, where the bottom bar is on other screens: every match, or the selected ones. -->
+          <template v-if="searching" #footer="{ selected }">
+            <div class="fixed inset-x-0 bottom-0 z-40 flex min-h-13 items-center justify-between gap-3 border-t bg-background px-4 pb-safe text-sm">
+              <template v-if="selecting">
+                <span class="font-medium">{{ selected.length }} selected</span>
+                <MoneyText :amount="sumOf(selected)" class="font-medium" />
+              </template>
+              <template v-else-if="days.data.value">
+                <span class="text-muted-foreground">{{ matches.count }} {{ matches.count === 1 ? 'entry' : 'entries' }}</span>
+                <MoneyText :amount="matches.total" class="font-medium" />
+              </template>
+            </div>
           </template>
         </TransactionTable>
       </div>
@@ -322,5 +593,45 @@ function filterByLabel(id: number | 'none') {
     :counted="{ spendingMinor: panelSummary.data.value?.spentMinor ?? 0, incomeMinor: panelSummary.data.value?.incomeMinor ?? 0 }"
     @change="(next: ReportFilter) => f.setReportFilter(next)"
   />
+  <!-- The search screen's filter: its dates, then the filters the calendar has. -->
+  <Drawer v-if="searching" v-model:open="filterOpen">
+    <DrawerContent class="max-h-[92svh]">
+      <DrawerHeader class="pb-3 text-left">
+        <DrawerTitle>Filter</DrawerTitle>
+        <DrawerDescription class="sr-only">The dates, account, category and label to search in</DrawerDescription>
+      </DrawerHeader>
+      <div class="flex flex-col gap-4 overflow-y-auto px-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+        <div class="flex flex-wrap gap-2">
+          <Button
+            v-for="r in ranges"
+            :key="r.label"
+            :variant="r.from === dates?.from && r.to === dates?.to ? 'secondary' : 'outline'"
+            size="sm"
+            class="rounded-full"
+            :aria-pressed="r.from === dates?.from && r.to === dates?.to"
+            @click="setDates(r.from, r.to)"
+          >
+            {{ r.label }}
+          </Button>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div class="grid gap-1.5">
+            <Label for="search-from">From</Label>
+            <Input id="search-from" type="date" :model-value="dates?.from ?? ''" :max="dates?.to" @update:model-value="(v) => setDates(String(v), dates?.to)" />
+          </div>
+          <div class="grid gap-1.5">
+            <Label for="search-to">To</Label>
+            <Input id="search-to" type="date" :model-value="dates?.to ?? ''" :min="dates?.from" @update:model-value="(v) => setDates(dates?.from, String(v))" />
+          </div>
+        </div>
+        <TransactionFilterBar :filters="f" show-account :keep="[...keep, 'q']" no-search />
+        <div class="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" @click="moreFilters"><Plus />More filters</Button>
+          <Button size="sm" class="ml-auto" @click="filterOpen = false">Done</Button>
+        </div>
+      </div>
+    </DrawerContent>
+  </Drawer>
+  <DatePickerDialog v-if="calendar" v-model:open="dateOpen" :day="day" :today="today" :first="weekStart" :max="current" @pick="pickDay" />
   <SaveFilterAsReportDialog v-model:open="saveOpen" :filter="toSave.filter" :names="names" :range="saveRange" :left-out="toSave.leftOut" />
 </template>

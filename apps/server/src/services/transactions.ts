@@ -16,18 +16,20 @@ import {
   type PayeeNaming,
   type RecurringPaymentCandidate,
   type Transaction,
+  type TransactionDays,
   type TransactionPage,
   type TransactionSpan,
   type AccountTransaction,
   type AccountTransactionPage,
 } from '@chipmunk/shared'
 import type { z } from 'zod'
-import type { bulkUpdateSchema, transactionCreateSchema, transactionQuerySchema, transactionUpdateSchema } from '@chipmunk/shared'
+import type { bulkUpdateSchema, transactionCreateSchema, transactionDaysQuerySchema, transactionQuerySchema, transactionUpdateSchema } from '@chipmunk/shared'
 import { HTTPException } from 'hono/http-exception'
 import { badRequest, notFound } from '../lib/http'
 import type { AccountTransactionRow, SplitShare } from './account-rows'
 import { currentParts, getAccount } from './accounts'
 import { diff } from './activity'
+import { COUNTABLE, IS_INCOME, IS_SPENDING } from './totals'
 import { listScope, positional, textLike } from './filters'
 import { checkParts, isSplitIntoCategories, learnOwn, partsFor, saveParts, setParts } from './category-splits'
 import { learn, suggestCategory, type SuggestionResult } from './categorize'
@@ -480,7 +482,8 @@ function inCategories(categories: Array<number | 'none'>, where: string[], param
   where.push(`(${any.join(' OR ')})`)
 }
 
-export function listTransactions(ctx: AppContext, q: QueryInput): TransactionPage {
+/** The list's conditions on `transactions t` (with their values, and the filter's named ones) for every filter but the cursor. */
+function listWhere(q: Omit<QueryInput, 'limit' | 'cursor'>) {
   const where = ['t.ledger_id = @ledger', 't.deleted_at IS NULL']
   const params: unknown[] = []
   if (q.from) {
@@ -526,6 +529,11 @@ export function listTransactions(ctx: AppContext, q: QueryInput): TransactionPag
   }
   const scope = listScope(q.filter, { filteredOut: q.filteredOut, side: q.side })
   if (scope) where.push(scope.sql)
+  return { where, params, named: scope?.params ?? {} }
+}
+
+export function listTransactions(ctx: AppContext, q: QueryInput): TransactionPage {
+  const { where, params, named } = listWhere(q)
   if (q.cursor) {
     // The last row's place in the list (SORT_KEY).
     if (!CURSOR.test(q.cursor)) badRequest('Invalid cursor')
@@ -537,7 +545,7 @@ export function listTransactions(ctx: AppContext, q: QueryInput): TransactionPag
      ORDER BY ${SORT_KEY} DESC LIMIT ?`,
     ...params,
     q.limit + 1,
-    scope?.params ?? {},
+    named,
   )
   const page = rows.slice(0, q.limit)
   const items = dtos(ctx, page)
@@ -547,6 +555,31 @@ export function listTransactions(ctx: AppContext, q: QueryInput): TransactionPag
     items: items.map((t, i) => ({ ...t, balanceAfterMinor: balances?.[i] ?? null })),
     nextCursor: rows.length > q.limit && last ? last.sort_key : null,
   }
+}
+
+/**
+ * The days from `from` to `to` that the list (by the same filters) has transactions on: how many,
+ * their amounts added up as a day's heading adds them (a transfer's sides left out), and what they
+ * spent and brought in by the reports' rules (see reports.ts), so a transfer or a category left out
+ * of totals counts in `count` but not in that money. The money is on the day its transaction is
+ * listed: a payback's on its own date, not its bill's as in reports.
+ */
+export function listTransactionDays(ctx: AppContext, q: z.output<typeof transactionDaysQuerySchema>): TransactionDays {
+  const { where, params, named } = listWhere(q)
+  const days = ctx.q.all<TransactionDays['days'][number]>(
+    `WITH listed AS (SELECT t.id, t.date, t.amount_minor, t.transfer_pair_id FROM transactions t WHERE ${where.join(' AND ')}),
+     money AS (SELECT l.date,
+         sum(CASE WHEN ${IS_SPENDING} THEN -t.amount_minor ELSE 0 END) AS spent,
+         sum(CASE WHEN ${IS_INCOME} THEN t.amount_minor ELSE 0 END) AS income
+       FROM listed l JOIN transaction_lines t ON t.id = l.id LEFT JOIN ledger_categories c ON c.id = t.category_id AND c.ledger_id = t.ledger_id
+       WHERE t.ledger_id = @ledger AND ${COUNTABLE} GROUP BY l.date)
+     SELECT l.date, count(*) AS count, sum(CASE WHEN l.transfer_pair_id IS NULL THEN l.amount_minor ELSE 0 END) AS totalMinor,
+       coalesce(m.spent, 0) AS spentMinor, coalesce(m.income, 0) AS incomeMinor
+     FROM listed l LEFT JOIN money m ON m.date = l.date GROUP BY l.date ORDER BY l.date`,
+    ...params,
+    named,
+  )
+  return { days }
 }
 
 /** A row's place in a list (SORT_KEY), as a paging cursor has it. */

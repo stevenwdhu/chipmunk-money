@@ -83,7 +83,7 @@ const spentChange = computed(() => {
 const prevMonthName = computed(() => formatMonthShort(addMonths(month.value, -1)))
 
 function openTx(tx: Transaction) {
-  ui.openEdit(tx)
+  ui.openView(tx)
 }
 async function accept(tx: Transaction) {
   try {

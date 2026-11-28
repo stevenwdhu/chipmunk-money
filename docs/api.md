@@ -141,6 +141,7 @@ Money in and out of an account. Amounts are in minor units (cents): negative is 
 | Method | Path | What it does | Scope |
 |---|---|---|---|
 | GET | `/ledgers/{ledger}/transactions` | List transactions. | read |
+| GET | `/ledgers/{ledger}/transactions/days` | List the days with transactions. | read |
 | GET | `/ledgers/{ledger}/transactions/span` | Get the date span of transactions. | read |
 | POST | `/ledgers/{ledger}/transactions` | Create a transaction. | write |
 | POST | `/ledgers/{ledger}/transactions/bulk` | Change many transactions. Accepts `?dryRun=true`. | write |

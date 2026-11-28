@@ -27,7 +27,8 @@ export function jumpToTransaction(id: number): boolean {
 
 /**
  * Goes to a transaction: in the list on screen when it's there, otherwise on the Transactions page,
- * in its month with no filters, which scrolls to it once it's listed (`?jump=`, see TransactionTable).
+ * in its month (on its day, in the phone's calendar) with no filters, which scrolls to it once it's
+ * listed (`?jump=`, see TransactionTable).
  */
 export function useGoToTransaction() {
   const router = useRouter()
@@ -40,7 +41,7 @@ export function useGoToTransaction() {
         queryFn: () => lapi.get<Transaction>(`/transactions/${id}`),
         staleTime: 5_000,
       })
-      await router.push({ name: 'transactions', query: { month: tx.date.slice(0, 7), jump: String(id) } })
+      await router.push({ name: 'transactions', query: { month: tx.date.slice(0, 7), day: tx.date, jump: String(id) } })
     } catch (err) {
       toast.error(errorMessage(err))
     }

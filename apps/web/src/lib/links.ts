@@ -53,3 +53,9 @@ export function namesOf(list: Transaction[]) {
 
 /** Money in linked in full to several bills: how many (it has their categories, not one of its own). */
 export const billCount = (tx: Transaction) => (tx.amountMinor > 0 && tx.categorySource === 'linked' && tx.links.length > 1 ? tx.links.length : undefined)
+
+/** Money in that could pay something back: not a transfer, linked already, or a recurring payment. */
+export const couldBeRefund = (tx: Transaction) => tx.amountMinor > 0 && !tx.transferPairId && !tx.links.length && !tx.recurringItemId && !tx.split
+
+/** A bill others could pay you back for: money out, not a transfer, that nobody paid back yet. */
+export const couldBePaidBack = (tx: Transaction) => tx.amountMinor < 0 && !tx.transferPairId && !tx.links.some((l) => l.kind === 'payback') && !tx.split

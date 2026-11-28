@@ -6,6 +6,7 @@ import { getAccount, setBalance } from './accounts'
 import { leaveSharedList } from './catalog'
 import { deleteGroup, getCategory, getGroup, listCategories, mergeCategory } from './categories'
 import { suggestCategory } from './categorize'
+import { setLinks } from './links'
 import { createRecurring, getRecurring } from './recurring'
 import {
   acceptAllSuggestions,
@@ -19,6 +20,7 @@ import {
   insertTransaction,
   linkCandidates,
   linkedTransactions,
+  listTransactionDays,
   listTransactions,
   purgeDeleted,
   restoreTransaction,
@@ -341,6 +343,49 @@ describe('transactions in two ledgers', () => {
     expect(transactionSpan(b)).toEqual({ first: '2026-08-15', last: '2026-09-02' })
     // The other ledger's account isn't one to list by.
     expect(listTransactions(a, { limit: 50, accountId: accB.chequing }).items).toEqual([])
+  })
+
+  it('gives the days with transactions, counted as the list has them and totalled as reports do', () => {
+    const { a, b } = twinLedgers()
+    const [accA, accB] = [twinAccounts(a), twinAccounts(b)]
+    const groceries = categoryId(a, 'Groceries')
+    const savings = categoryId(a, 'Savings & investments')
+    addTx(a, accA.chequing, '2026-09-01', -5_000, 'Loblaws', { categoryId: groceries })
+    addTx(a, accA.chequing, '2026-09-01', 30_000, 'Payroll')
+    addTx(a, accA.chequing, '2026-09-03', -20_000, 'Visa payment', { transferAccountId: accA.card })
+    addTx(a, accA.chequing, '2026-09-03', -1_000, 'Wealthsimple', { categoryId: savings })
+    addTx(a, accA.chequing, '2026-10-01', -700, 'Loblaws')
+    addTx(b, accB.chequing, '2026-09-02', -9_000, 'Loblaws')
+
+    const range = { from: '2026-09-01', to: '2026-09-30' }
+    expect(listTransactionDays(a, range).days).toEqual([
+      { date: '2026-09-01', count: 2, totalMinor: 25_000, spentMinor: 5_000, incomeMinor: 30_000 },
+      // Both sides of the transfer and the savings are listed but add no money. The savings are in the amounts added up.
+      { date: '2026-09-03', count: 3, totalMinor: -1_000, spentMinor: 0, incomeMinor: 0 },
+    ])
+    expect(listTransactionDays(b, range).days).toEqual([{ date: '2026-09-02', count: 1, totalMinor: -9_000, spentMinor: 9_000, incomeMinor: 0 }])
+    // A day's count is what the list shows for that day, by the same filter.
+    for (const filter of [{ q: 'loblaws' }, { categoryId: [groceries] }, { accountId: accA.card }, { side: 'spending' as const }]) {
+      for (const day of listTransactionDays(a, { ...range, ...filter }).days) {
+        expect(listTransactions(a, { limit: 50, ...filter, from: day.date, to: day.date }).items).toHaveLength(day.count)
+      }
+    }
+    expect(listTransactionDays(a, { ...range, accountId: accA.card }).days).toEqual([{ date: '2026-09-03', count: 1, totalMinor: 0, spentMinor: 0, incomeMinor: 0 }])
+  })
+
+  it('puts a payback’s money on the day the payback is listed, not on its bill’s', () => {
+    const { a } = twinLedgers()
+    const acc = twinAccounts(a)
+    const bill = addTx(a, acc.chequing, '2026-10-28', -10_000, 'Restaurant')
+    const back = addTx(a, acc.chequing, '2026-11-10', 5_000, 'Alex - e-Transfer')
+    setLinks(a, back, [{ transactionId: bill, amountMinor: 5_000, kind: 'payback' }])
+    // The bill's day isn't in the range, and it is less spending as reports count a payback.
+    const november = [{ date: '2026-11-10', count: 1, totalMinor: 5_000, spentMinor: -5_000, incomeMinor: 0 }]
+    expect(listTransactionDays(a, { from: '2026-11-01', to: '2026-11-30' }).days).toEqual(november)
+    expect(listTransactionDays(a, { from: '2026-10-01', to: '2026-11-30' }).days).toEqual([
+      { date: '2026-10-28', count: 1, totalMinor: -10_000, spentMinor: 10_000, incomeMinor: 0 },
+      ...november,
+    ])
   })
 
   it('treats the other ledger’s ids as missing', async () => {

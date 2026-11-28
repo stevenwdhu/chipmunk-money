@@ -132,6 +132,13 @@ export function splitLock(split: Split, ledger: string): string {
   return 'It’s split between ledgers. Undo the split to change its date, account or payee, or to delete it.'
 }
 
+/** What a row of a split between ledgers is, said over its details. `ledger`: this ledger's name. */
+export function splitHeading(split: Split, ledger: string): string {
+  if (split.part === 'share') return `Share of a ${split.from.name} payment`
+  if (split.part === 'given') return `${sharesFor(split.shares).text} of a split payment`
+  return `Split between ledgers: ${[...split.shares.map((x) => `${x.ledger.name} ${money(x.amountMinor)}`), `${ledger} keeps ${money(split.keptMinor)}`].join(', ')}`
+}
+
 /** What a split row shows as in a list, in place of its payee: whose payment it's a share of, or who its shares are for. */
 export function splitTitle(tx: Pick<Transaction, 'split'>): string | null {
   if (tx.split?.part === 'share') return `Share of a ${tx.split.from.name} payment`

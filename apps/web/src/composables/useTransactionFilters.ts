@@ -114,7 +114,7 @@ export function useTransactionFilters() {
 
   /** Turns every filter off, keeping the query keys in `keep` (e.g. the month). */
   function clear(keep: string[] = []) {
-    search.value = ''
+    if (!keep.includes('q')) search.value = ''
     router.replace({ query: Object.fromEntries(keep.map((k) => [k, q(k)])) })
   }
 

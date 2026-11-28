@@ -41,9 +41,10 @@ import { errorMessage } from '@/lib/api'
 import { money } from '@/lib/format'
 import { checkLines, partLines, type PartLine } from '@/lib/parts'
 import { currentLedger, lapi } from '@/lib/ledger'
+import { couldBePaidBack, couldBeRefund } from '@/lib/links'
 import { titleOf } from '@/lib/payee'
 import { namesAccount, sideTotal, transferAmount } from '@/lib/transfer'
-import { MOVE_SPLIT, SHARES_OVER, sharedNote, sharesFor, splitLock } from '@/lib/sharing'
+import { MOVE_SPLIT, SHARES_OVER, sharedNote, splitHeading as splitHeadingOf, splitLock } from '@/lib/sharing'
 import { cn } from '@/lib/utils'
 import { useUiStore, type QuickAddDefaults } from '@/stores/ui'
 
@@ -73,13 +74,7 @@ const { current: ledger } = useLedgers()
 const split = computed(() => editing.value?.split ?? null)
 const splitRow = computed(() => !!split.value && split.value.part !== 'payment')
 const splitLocked = computed(() => (split.value ? splitLock(split.value, ledger.value?.name ?? 'this ledger') : null))
-const splitHeading = computed(() => {
-  const s = split.value
-  if (!s) return ''
-  if (s.part === 'share') return `Share of a ${s.from.name} payment`
-  if (s.part === 'given') return `${sharesFor(s.shares).text} of a split payment`
-  return `Split between ledgers: ${[...s.shares.map((x) => `${x.ledger.name} ${money(x.amountMinor)}`), `${ledger.value?.name ?? 'this ledger'} keeps ${money(s.keptMinor)}`].join(', ')}`
-})
+const splitHeading = computed(() => (split.value ? splitHeadingOf(split.value, ledger.value?.name ?? 'this ledger') : ''))
 /** The payee as it is, not typed over: the bank's or file's, or a split's. */
 const payeeFixed = computed(() => payeeLocked.value || !!split.value)
 const payeeHint = computed(() =>
@@ -147,16 +142,8 @@ const nameLocked = computed(() => {
   const tx = editing.value
   return !!tx && tx.amountMinor > 0 && tx.links.length === 1 && tx.links[0]!.kind === 'refund'
 })
-// Money in that could pay something back: not a transfer, linked already, or a recurring payment.
-const canBeRefund = computed(() => {
-  const tx = editing.value
-  return !!tx && tx.amountMinor > 0 && !tx.transferPairId && !tx.links.length && !tx.recurringItemId && !tx.split
-})
-// A bill others could pay you back for: money out, not a transfer, that nobody paid back yet.
-const canBePaidBack = computed(() => {
-  const tx = editing.value
-  return !!tx && tx.amountMinor < 0 && !tx.transferPairId && !tx.links.some((l) => l.kind === 'payback') && !tx.split
-})
+const canBeRefund = computed(() => !!editing.value && couldBeRefund(editing.value))
+const canBePaidBack = computed(() => !!editing.value && couldBePaidBack(editing.value))
 const paybackOpen = ref(false)
 /** Linked as a refund or payback: it shows as one, with the category of what it pays back, keeping what you've typed. */
 function linkedRefund(tx: Transaction) {

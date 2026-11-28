@@ -63,7 +63,9 @@ async function choose(c: LinkCandidate) {
 <template>
   <Popover v-model:open="open" @update:open="(v) => v && (search = '')">
     <PopoverTrigger as-child>
-      <button type="button" class="self-start text-sm text-muted-foreground underline-offset-4 hover:underline">Refund of a purchase</button>
+      <slot>
+        <button type="button" class="self-start text-sm text-muted-foreground underline-offset-4 hover:underline">Refund of a purchase</button>
+      </slot>
     </PopoverTrigger>
     <PopoverContent class="w-80 max-w-[calc(100vw-2rem)] p-0" align="start">
       <ListboxRoot class="flex flex-col" highlight-on-hover>

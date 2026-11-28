@@ -1,0 +1,187 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { toast } from 'vue-sonner'
+import { Check, Pencil, Trash2 } from '@lucide/vue'
+import { formatDateLong, formatMoney, TRANSFER_PAYEE, type Transaction } from '@chipmunk/shared'
+import CategoryBadge from '@/components/CategoryBadge.vue'
+import CategoryParts from '@/components/CategoryParts.vue'
+import MoneyText from '@/components/MoneyText.vue'
+import PaybackDialog from '@/components/PaybackDialog.vue'
+import RefundPicker from '@/components/RefundPicker.vue'
+import TransactionLinks from '@/components/TransactionLinks.vue'
+import TransferSum from '@/components/TransferSum.vue'
+import { Button } from '@/components/ui/button'
+import { useAccounts, useCategories, useLedgers, useTransaction, useTransactionMutations } from '@/composables/queries'
+import { errorMessage } from '@/lib/api'
+import { billCount, couldBePaidBack, couldBeRefund } from '@/lib/links'
+import { payeeOf, titleOf } from '@/lib/payee'
+import { SHARES_OVER, splitHeading, splitLock, splitTitle } from '@/lib/sharing'
+import { feeLines, namesAccount } from '@/lib/transfer'
+import { useUiStore } from '@/stores/ui'
+
+/**
+ * A transaction to look at, in the phone's Drawer: what it is and what it's linked to, with the few
+ * things done most from a phone. Everything else is in the form, behind Edit.
+ */
+const props = defineProps<{ transaction: Transaction }>()
+const emit = defineEmits<{ done: [] }>()
+
+const ui = useUiStore()
+const m = useTransactionMutations()
+const { byId: accounts } = useAccounts()
+const { byId: categories } = useCategories()
+const { current: ledger } = useLedgers()
+
+// As it is now: the copy the list had, until it's read again after each change (an accept, a link, a save elsewhere).
+const live = useTransaction(() => props.transaction.id)
+const tx = computed(() => (live.data.value?.id === props.transaction.id ? live.data.value : props.transaction))
+
+const title = computed(() => splitTitle(tx.value) ?? titleOf(tx.value))
+/** Its payee as sent, when it shows as something else. */
+const sent = computed(() => {
+  const t = tx.value
+  const payee = t.payee === TRANSFER_PAYEE ? payeeOf(t) : t.payee
+  return payee !== title.value ? payee : null
+})
+const when = computed(() => {
+  const time = tx.value.datetime?.slice(11, 16)
+  const at = time ? new Date(`${tx.value.date}T${time}`).toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' }) : null
+  return [formatDateLong(tx.value.date), at].filter(Boolean).join(', ')
+})
+const badge = computed(() => ({
+  categoryId: tx.value.categoryId,
+  needsReview: tx.value.needsReview,
+  source: tx.value.categorySource,
+  confidence: tx.value.categoryConfidence,
+  transfer: namesAccount(tx.value),
+  bills: billCount(tx.value),
+}))
+const split = computed(() => tx.value.split)
+const ledgerName = computed(() => ledger.value?.name ?? 'this ledger')
+
+// A transfer with another account: From, then To, each with what leaves or reaches it.
+const pair = useTransaction(() => tx.value.transferPairId)
+const sides = computed(() => {
+  const t = tx.value
+  if (!namesAccount(t)) return null
+  const other = pair.data.value?.id === t.transferPairId ? pair.data.value : undefined
+  const name = (id: number | null | undefined) => accounts.value.get(id ?? -1)?.name ?? 'Another account'
+  const own = { account: name(t.accountId), tx: t as Transaction | undefined, waiting: false }
+  const there = { account: name(other?.accountId ?? t.transferAccountId), tx: other, waiting: t.transferWaiting }
+  return (t.amountMinor < 0 ? [own, there] : [there, own]).map((s, i) => ({ ...s, label: i ? 'To' : 'From' }))
+})
+
+/** As the form tells them apart: a transfer is neither money in to refund something nor a bill to pay back. */
+const kind = computed(() => {
+  const t = tx.value
+  const transfer = namesAccount(t) || (!t.split && !t.parts && !!categories.value.get(t.categoryId ?? -1)?.excludeFromTotals)
+  return transfer ? 'transfer' : t.amountMinor > 0 ? 'income' : 'expense'
+})
+const canBeRefund = computed(() => kind.value === 'income' && couldBeRefund(tx.value))
+const canBePaidBack = computed(() => kind.value === 'expense' && couldBePaidBack(tx.value))
+const paybackOpen = ref(false)
+
+async function accept() {
+  try {
+    const saved = await m.accept.mutateAsync(tx.value.id)
+    // Asked by the panel at the bottom, once the Drawer is closed: the ✓ it would point at is under it.
+    ui.askAboutPayee(saved)
+  } catch (err) {
+    toast.error(errorMessage(err))
+  }
+}
+
+async function remove() {
+  const { id } = tx.value
+  try {
+    await m.remove.mutateAsync(id)
+    toast('Transaction deleted', { action: { label: 'Undo', onClick: () => m.restore.mutate(id) } })
+    emit('done')
+  } catch (err) {
+    toast.error(errorMessage(err))
+  }
+}
+</script>
+
+<template>
+  <div class="flex flex-col gap-4">
+    <div class="grid gap-1">
+      <div class="flex items-start justify-between gap-3">
+        <h3 class="min-w-0 text-lg leading-snug font-semibold break-words">{{ title }}</h3>
+        <MoneyText :amount="tx.amountMinor" class="text-xl font-semibold" />
+      </div>
+      <p v-if="sent" class="text-sm break-words text-muted-foreground">{{ sent }}</p>
+      <span v-if="tx.status === 'pending'" class="justify-self-start rounded-full border px-1.5 text-[11px] text-muted-foreground">Pending</span>
+    </div>
+
+    <TransactionLinks :tx="tx" />
+    <!-- Part of a payment split between ledgers: what it is, and what that keeps as it is. -->
+    <div v-if="split" class="grid gap-1 rounded-md border bg-muted/30 px-3 py-2 text-sm">
+      <p class="font-medium">{{ splitHeading(split, ledgerName) }}</p>
+      <p v-if="split.part === 'payment' && split.keptMinor < 0" class="text-amber-700 dark:text-amber-400">{{ SHARES_OVER }}.</p>
+      <p class="text-xs text-muted-foreground">{{ splitLock(split, ledgerName) }}</p>
+    </div>
+
+    <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-sm [&>dt]:text-muted-foreground">
+      <template v-if="sides">
+        <template v-for="s in sides" :key="s.label">
+          <dt>{{ s.label }}</dt>
+          <dd class="grid gap-1">
+            <div class="flex items-baseline justify-between gap-3">
+              <span class="min-w-0 break-words">{{ s.account }}</span>
+              <span v-if="s.tx" class="font-medium tabular">{{ formatMoney(Math.abs(s.tx.amountMinor), s.tx.currency) }}</span>
+            </div>
+            <TransferSum v-if="s.tx && feeLines(s.tx)" :tx="s.tx" class="justify-self-end text-xs text-muted-foreground" />
+            <p v-if="s.waiting" class="text-xs text-muted-foreground">Waiting for the other side</p>
+          </dd>
+        </template>
+      </template>
+      <template v-else>
+        <dt>Category</dt>
+        <dd>
+          <CategoryParts v-if="tx.parts" :parts="tx.parts" />
+          <CategoryBadge v-else v-bind="badge" class="max-w-full" />
+        </dd>
+        <dt>Account</dt>
+        <dd class="break-words">{{ accounts.get(tx.accountId)?.name }}</dd>
+      </template>
+      <dt>Date</dt>
+      <dd>{{ when }}</dd>
+      <template v-if="tx.tags.length">
+        <dt>Tags</dt>
+        <dd class="flex flex-wrap gap-1">
+          <span v-for="t in tx.tags" :key="t.id" class="rounded-full border px-1.5 text-[11px] text-muted-foreground">#{{ t.name }}</span>
+        </dd>
+      </template>
+      <template v-if="tx.notes">
+        <dt>Notes</dt>
+        <dd class="break-words whitespace-pre-line">{{ tx.notes }}</dd>
+      </template>
+    </dl>
+
+    <div v-if="tx.needsReview || canBeRefund || canBePaidBack" class="flex flex-wrap gap-2">
+      <Button v-if="tx.needsReview" type="button" variant="outline" size="sm" :disabled="m.accept.isPending.value" @click="accept"><Check />Accept</Button>
+      <RefundPicker v-if="canBeRefund" :tx="tx">
+        <Button type="button" variant="outline" size="sm">Mark as refund</Button>
+      </RefundPicker>
+      <Button v-if="canBeRefund || canBePaidBack" type="button" variant="outline" size="sm" @click="paybackOpen = true">
+        {{ canBeRefund ? 'Payback for bills you paid' : 'Paid back by others' }}
+      </Button>
+    </div>
+    <PaybackDialog v-model:open="paybackOpen" :tx="tx" />
+
+    <div class="flex flex-col-reverse gap-2 pt-1">
+      <Button
+        type="button"
+        variant="ghost"
+        class="text-destructive hover:text-destructive"
+        :disabled="!!split || m.remove.isPending.value"
+        :title="split ? splitLock(split, ledgerName) : undefined"
+        @click="remove"
+      >
+        <Trash2 />Delete
+      </Button>
+      <Button type="button" @click="ui.openEdit(tx)"><Pencil />Edit</Button>
+    </div>
+  </div>
+</template>

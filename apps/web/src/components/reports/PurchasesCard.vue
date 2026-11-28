@@ -92,7 +92,7 @@ function putItBack(i: Item) {
           <p v-if="biggest.data.value && !biggest.data.value.items.length" class="py-4 text-sm text-muted-foreground">No purchases in this range.</p>
           <ul class="divide-y">
             <li v-for="i in biggest.data.value?.items ?? []" :key="i.transaction.id" class="flex items-center gap-1">
-              <button type="button" class="flex min-w-0 flex-1 items-center gap-3 rounded-md py-2 text-left hover:bg-muted/50" @click="ui.openEdit(i.transaction)">
+              <button type="button" class="flex min-w-0 flex-1 items-center gap-3 rounded-md py-2 text-left hover:bg-muted/50" @click="ui.openView(i.transaction)">
                 <span class="min-w-0 flex-1">
                   <span class="block truncate text-sm">{{ titleOf(i.transaction) }}</span>
                   <span class="block truncate text-xs text-muted-foreground">{{ meta(i) }}</span>
@@ -128,7 +128,7 @@ function putItBack(i: Item) {
           <ul class="divide-y">
             <li v-for="i in out.data.value?.items ?? []" :key="i.transaction.id" class="flex items-center gap-1 py-1">
               <div class="min-w-0 flex-1">
-                <button type="button" class="flex w-full items-center gap-3 rounded-md py-1 text-left hover:bg-muted/50" @click="ui.openEdit(i.transaction)">
+                <button type="button" class="flex w-full items-center gap-3 rounded-md py-1 text-left hover:bg-muted/50" @click="ui.openView(i.transaction)">
                   <span class="min-w-0 flex-1">
                     <span class="block truncate text-sm">{{ titleOf(i.transaction) }}</span>
                     <span class="block truncate text-xs text-muted-foreground">{{ meta(i) }}</span>

@@ -407,6 +407,9 @@ export const transactionQuerySchema = z.object({
 })
 export type TransactionQuery = z.input<typeof transactionQuerySchema>
 
+export const transactionDaysQuerySchema = transactionQuerySchema.omit({ limit: true, cursor: true })
+export type TransactionDaysQuery = z.input<typeof transactionDaysQuerySchema>
+
 export const payeeSearchQuerySchema = z.object({
   q: z.string().trim().max(100).optional().describe('Words in the payee’s name, as the name rules call it or as the bank sent it.'),
   keys: z

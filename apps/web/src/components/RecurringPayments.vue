@@ -34,7 +34,7 @@ const LINE = computed(() => ['flex w-full items-center gap-3 py-1.5 text-left te
     </p>
     <!-- 6 lines of 32px. -->
     <div v-else class="max-h-48 overflow-y-auto overscroll-contain">
-      <button v-for="(tx, i) in payments" :key="tx.id" type="button" :class="[LINE, 'hover:bg-muted']" @click="ui.openEdit(tx)">
+      <button v-for="(tx, i) in payments" :key="tx.id" type="button" :class="[LINE, 'hover:bg-muted']" @click="ui.openView(tx)">
         <span class="min-w-0 flex-1 truncate">
           <span class="tabular">{{ shortDate(tx.date, today) }}</span>
           <span class="text-muted-foreground">

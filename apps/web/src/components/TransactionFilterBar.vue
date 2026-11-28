@@ -16,6 +16,8 @@ const props = defineProps<{
   showAccount?: boolean
   /** Query keys that "Clear" keeps, such as the month. */
   keep?: string[]
+  /** The page has its own search field (the Transactions page on a phone). */
+  noSearch?: boolean
 }>()
 
 const f = props.filters
@@ -27,7 +29,8 @@ const label = computed({
   get: () => (f.labelId.value === undefined ? 'all' : String(f.labelId.value)),
   set: (v: string) => f.setQuery({ labelId: v === 'all' ? undefined : v }),
 })
-const anyOn = computed(() => f.activeCount.value > 0 || (props.showAccount && f.accountId.value !== null))
+// The page's own search field isn't this bar's to clear.
+const anyOn = computed(() => f.activeCount.value - (props.noSearch && f.q('q') ? 1 : 0) > 0 || (props.showAccount && f.accountId.value !== null))
 // Needing review means a category was suggested, so it's never uncategorized: picking one takes the
 // other off. (Categories go with needing review.)
 const categories = computed({
@@ -46,7 +49,7 @@ function toggleReview() {
 
 <template>
   <div class="flex flex-wrap items-center gap-2">
-    <div class="relative w-full sm:w-64">
+    <div v-if="!noSearch" class="relative w-full sm:w-64">
       <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
       <Input v-model="f.search.value" type="search" placeholder="Search payee, notes or amount" class="pl-8" aria-label="Search" />
     </div>

@@ -106,6 +106,8 @@ import {
   tagWithCountSchema,
   transactionCreateSchema,
   transactionPageSchema,
+  transactionDaysQuerySchema,
+  transactionDaysSchema,
   transactionQuerySchema,
   transactionSchema,
   transactionSpanSchema,
@@ -284,6 +286,19 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       response: transactionPageSchema,
     },
     (c, { query }) => txs.listTransactions(c.var.ctx, query),
+  )
+  r.get(
+    '/transactions/days',
+    {
+      ...tx,
+      scope: 'read',
+      summary: 'List the days with transactions',
+      description:
+        'The days from `from` to `to` that GET /transactions has transactions on, by the same filters: how many it lists that day, their amounts added up (a transfer’s sides left out), and what they spent and brought in by the reports’ rules (transfers and what’s left out of totals are counted but add no money). A payback’s money is on its own day here, not its bill’s. Days with none are left out.',
+      query: transactionDaysQuerySchema,
+      response: transactionDaysSchema,
+    },
+    (c, { query }) => txs.listTransactionDays(c.var.ctx, query),
   )
   r.get(
     '/transactions/span',

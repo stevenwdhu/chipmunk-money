@@ -688,6 +688,21 @@ export const transactionSpanSchema = z
   .meta({ id: 'TransactionSpan' })
 export type TransactionSpan = z.output<typeof transactionSpanSchema>
 
+export const transactionDaysSchema = z
+  .object({
+    days: z.array(
+      z.object({
+        date,
+        count: z.number().int().describe('The transactions the list shows that day, transfers and what’s left out of totals too.'),
+        totalMinor: minor.describe('Their amounts added up, a transfer’s sides left out.'),
+        spentMinor: minor,
+        incomeMinor: minor,
+      }),
+    ),
+  })
+  .meta({ id: 'TransactionDays' })
+export type TransactionDays = z.output<typeof transactionDaysSchema>
+
 const amountCount = z.object({ amountMinor: minor, count: z.number().int().describe('Purchases, bills or deposits it comes from.') })
 export const filteredOutSchema = amountCount
   .extend({

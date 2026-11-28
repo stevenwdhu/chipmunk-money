@@ -44,6 +44,24 @@ export function feeLines(tx: Pick<Transaction, 'amountMinor' | 'transferFeeMinor
 /** A transfer with another account of the ledger: bonded to its other side, or waiting for it. */
 export const namesAccount = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId'>) => !!tx.transferPairId || tx.transferAccountId !== null
 
+/**
+ * A list with each transfer whose two sides are both in it, posted and on the same day, as one row:
+ * the side that pays stays, and `into` has the side it hides, by the paying side's id. A row of
+ * another ledger's list is left alone.
+ */
+export function foldTransfers<T extends Pick<Transaction, 'id' | 'date' | 'status' | 'amountMinor' | 'transferPairId'> & { across?: unknown }>(all: T[]) {
+  const byId = new Map(all.map((t) => [t.id, t]))
+  const into = new Map<number, T>()
+  for (const out of all) {
+    const other = out.amountMinor < 0 && !out.across && out.transferPairId !== null ? byId.get(out.transferPairId) : undefined
+    if (!other || other.across || other.transferPairId !== out.id || other.amountMinor < 0) continue
+    if (other.date !== out.date || out.status === 'pending' || other.status === 'pending') continue
+    into.set(out.id, other)
+  }
+  const hidden = new Set([...into.values()].map((t) => t.id))
+  return { items: hidden.size ? all.filter((t) => !hidden.has(t.id)) : all, into }
+}
+
 /** "Transfer to Savings", by the account on its other end. */
 export const transferWith = (tx: Pick<Transaction, 'amountMinor'>, account: string | undefined) =>
   `Transfer ${tx.amountMinor < 0 ? 'to' : 'from'} ${account ?? 'another account'}`
