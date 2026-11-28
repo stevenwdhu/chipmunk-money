@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { RouteLocationRaw } from 'vue-router'
-import { RouterLink } from 'vue-router'
-import { ChevronLeft, Ellipsis } from '@lucide/vue'
+import { RouterLink, useRoute } from 'vue-router'
+import { ChevronLeft, Ellipsis, Plus } from '@lucide/vue'
 import LedgerSwitcher from '@/components/ledger/LedgerSwitcher.vue'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useLedgers } from '@/composables/queries'
 import { navLink, secondaryNav } from '@/lib/nav'
+import { useUiStore } from '@/stores/ui'
 
 /**
  * A page's header. On a phone its ⋯ menu also holds Activity and the settings (the sidebar has them
@@ -23,6 +24,8 @@ withDefaults(defineProps<{ title: string; back?: RouteLocationRaw; subtitle?: st
   menuLabel: 'More',
 })
 const { current } = useLedgers()
+const ui = useUiStore()
+const route = useRoute()
 </script>
 
 <template>
@@ -47,6 +50,10 @@ const { current } = useLedgers()
     </div>
     <div class="ml-auto flex items-center gap-1">
       <slot name="actions" />
+      <!-- On a phone, adding a transaction is here on every page. Not on Reports, whose own actions fill the bar. -->
+      <Button v-if="route.name !== 'reports'" variant="ghost" size="icon-sm" class="md:hidden" aria-label="Add transaction" @click="ui.openAdd()">
+        <Plus />
+      </Button>
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
           <!-- Without a page menu, only phones need it. -->

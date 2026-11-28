@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Plus } from '@lucide/vue'
 import TransactionPanel from '@/components/TransactionPanel.vue'
-import { Button } from '@/components/ui/button'
 import { useIsDesktop } from '@/composables/useBreakpoint'
 import { useUiStore } from '@/stores/ui'
 import AppSidebar from './AppSidebar.vue'
@@ -48,15 +46,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     </div>
     <!-- On a computer the editor is a panel over the page's right side; on a phone it's a drawer (TransactionEditor). -->
     <TransactionPanel v-if="isDesktop" />
-    <!-- Not on Reports, whose bar for saving a report sits there. -->
-    <Button
-      v-if="route.name !== 'reports'"
-      class="fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 size-14 rounded-full shadow-lg md:hidden"
-      aria-label="Add transaction"
-      @click="ui.openAdd()"
-    >
-      <Plus class="size-6" />
-    </Button>
     <BottomNav />
   </div>
 </template>
