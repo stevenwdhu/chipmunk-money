@@ -232,6 +232,8 @@ export interface AccountTransactionRow {
   amountMinor: number
   transferFeeMinor: number
   transferDiscountMinor: number
+  /** A transfer's other account, in the row's own ledger: its other side's, or the one it names. */
+  otherAccountId: number | null
   currency: string
   payee: string
   /** Its own name, or its recurring item's when it's a payment of one with a name. */
@@ -628,6 +630,7 @@ const READS = {
     return db.all<AccountTransactionRow>(
       `SELECT t.id, t.ledger_id AS ledgerId, l.slug AS ledgerSlug, l.name AS ledgerName, t.date, t.datetime, t.amount_minor AS amountMinor,
          t.transfer_fee_minor AS transferFeeMinor, t.transfer_discount_minor AS transferDiscountMinor,
+         coalesce((SELECT p.account_id FROM transactions p WHERE p.id = t.transfer_pair_id AND p.ledger_id = t.ledger_id), t.transfer_account_id) AS otherAccountId,
          t.currency, t.payee, coalesce((SELECT r.title FROM recurring_items r WHERE r.id = t.recurring_item_id AND r.ledger_id = t.ledger_id), t.name) AS name,
          (SELECT c.name FROM categories c WHERE c.id = t.category_id) AS category,
          EXISTS (SELECT 1 FROM transaction_parts sp WHERE sp.transaction_id = t.id) AS splitByCategory, t.notes, t.status, t.origin, ${SORT_KEY} AS sortKey

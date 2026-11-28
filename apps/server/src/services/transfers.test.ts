@@ -448,6 +448,22 @@ describe('a transfer’s name', () => {
   })
 })
 
+describe('what a transfer with an account is called', () => {
+  it('is its other account, each side its own way, while it has the app’s payee', async () => {
+    const w = world()
+    const out = await w.create({ accountId: w.chequing, amountMinor: -5_000, payee: 'Transfer', transferAccountId: w.cash })
+    expect(out).toMatchObject({ payee: 'Transfer', payeeName: 'Transfer to Cash' })
+    expect(w.get(out.transferPairId!)).toMatchObject({ payee: 'Transfer', payeeName: 'Transfer from Chequing' })
+    // Turned round, each side says the other thing.
+    expect(updateTransaction(w.ctx, out.id, { amountMinor: 5_000 }).payeeName).toBe('Transfer from Cash')
+    expect(w.get(out.transferPairId!).payeeName).toBe('Transfer to Chequing')
+    // Waiting for its other side, it's called by the account it names. A payee of its own stays, and so does one with no account.
+    expect((await w.create({ accountId: w.chequing, amountMinor: -3_000, payee: 'Transfer', transferAccountId: w.savings })).payeeName).toBe('Transfer to Savings')
+    expect((await w.create({ accountId: w.chequing, amountMinor: -6_000, payee: 'ATM', transferAccountId: w.cash })).payeeName).toBe('ATM')
+    expect((await w.create({ accountId: w.chequing, amountMinor: -4_000, payee: 'Transfer', categoryId: w.transfer })).payeeName).toBe('Transfer')
+  })
+})
+
 describe('swapping a transfer’s From and To', () => {
   it('turns both sides around when the other one was entered here, each keeping its fee and discount', async () => {
     const w = world()

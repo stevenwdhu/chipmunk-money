@@ -4,6 +4,8 @@ import {
   formatMoney,
   isEmptyFilter,
   payeeSimilarity,
+  TRANSFER_PAYEE,
+  transferNaming,
   type BulkResult,
   type CategorySource,
   type LinkCandidate,
@@ -214,8 +216,14 @@ function dtos(ctx: AppContext, rows: TxRow[]): Transaction[] {
     rows.filter((r) => r.split_of !== null || r.split_payment).map((r) => ({ id: r.id, amount: r.amount_minor, splitOf: r.split_of, isPayment: !!r.split_payment })),
   )
   const parts = partsFor(ctx, ids)
-  return rows.map((r) => toDTO(r, tags.get(r.id) ?? [], links.get(r.id) ?? [], name(r.payee), splits.get(r.id) ?? null, parts.get(r.id) ?? null))
+  const accounts = accountNames(ctx, rows.some((r) => r.payee === TRANSFER_PAYEE))
+  const payee = (r: TxRow) => transferNaming(name(r.payee), r.payee, r.amount_minor, accounts.get((r.transfer_pair_id ? r.pair_account_id : null) ?? r.transfer_account_id ?? -1))
+  return rows.map((r) => toDTO(r, tags.get(r.id) ?? [], links.get(r.id) ?? [], payee(r), splits.get(r.id) ?? null, parts.get(r.id) ?? null))
 }
+
+/** The ledger's accounts' names by id, read only when a row is called by one (transferNaming). */
+const accountNames = (ctx: AppContext, needed: boolean) =>
+  new Map(needed ? ctx.q.all<{ id: number; name: string }>('SELECT id, name FROM ledger_accounts WHERE ledger_id = @ledger').map((a) => [a.id, a.name] as const) : [])
 
 /** A row kept only for its bank id (bank_id_only) is no transaction of the ledger's: not found, deleted ones included or not. */
 function getRow(ctx: AppContext, id: number, includeDeleted = false): TxRow {
@@ -575,6 +583,8 @@ export function listAccountTransactions(
   const total = page.length ? currentParts(ctx, accountId).totalMinor : 0
   let after = 0
   const named = payeeNamerFor(ctx)
+  // A transfer of this ledger is called by its other account. Another ledger's accounts aren't this one's to name.
+  const accounts = accountNames(ctx, page.some((r) => r.payee === TRANSFER_PAYEE && r.ledgerId === ctx.ledger.id))
   // The split payments' shares, by payment: the holder's given row is all of them.
   const splits = new Map<number, SplitShare[]>()
   for (const s of page.length ? ctx.accountWide.splitShares(page.map((r) => r.id)) : []) splits.set(s.paymentId, [...(splits.get(s.paymentId) ?? []), s])
@@ -602,7 +612,7 @@ export function listAccountTransactions(
       transferDiscountMinor: r.transferDiscountMinor,
       currency: r.currency,
       payee: r.payee,
-      payeeName: named(r.payee).name,
+      payeeName: transferNaming(named(r.payee), r.payee, r.amountMinor, r.ledgerId === ctx.ledger.id ? accounts.get(r.otherAccountId ?? -1) : undefined).name,
       name: r.name,
       category: r.category,
       splitByCategory: !!r.splitByCategory,

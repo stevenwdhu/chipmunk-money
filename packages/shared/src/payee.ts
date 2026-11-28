@@ -150,3 +150,14 @@ export function instalmentStore(raw: string): string | null {
   const store = rest.replace(/\s+/g, ' ').replace(/[\s*#:|.,-]+$/, '')
   return isInstalmentService(store.toLowerCase()) ? null : store
 }
+
+/** The payee the app gives a transfer with an account that has no payee of its own. */
+export const TRANSFER_PAYEE = 'Transfer'
+
+/**
+ * What such a transfer is called, worked out as it's read: by its other account, each side its own
+ * way ("Transfer to Savings" on the side that pays, "Transfer from Chequing" on the one that
+ * receives). A payee of its own, or one a payee name rule calls otherwise, stays as it is.
+ */
+export const transferNaming = (naming: PayeeNaming, payee: string, amountMinor: number, otherAccount: string | undefined): PayeeNaming =>
+  payee === TRANSFER_PAYEE && naming.ruleId === null && otherAccount ? { ...naming, name: `Transfer ${amountMinor < 0 ? 'to' : 'from'} ${otherAccount}` } : naming

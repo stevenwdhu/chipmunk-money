@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useTempl
 import { watchDebounced } from '@vueuse/core'
 import { toast } from 'vue-sonner'
 import { ArrowDown, ArrowUpDown, Loader2, Sparkles, Trash2 } from '@lucide/vue'
-import { formatMoney, parseMoney, recurringLabel, type CategorySuggestion, type Transaction } from '@chipmunk/shared'
+import { formatMoney, parseMoney, recurringLabel, TRANSFER_PAYEE, type CategorySuggestion, type Transaction } from '@chipmunk/shared'
 import FilterOutOfReport from '@/components/FilterOutOfReport.vue'
 import AccountSelect from '@/components/AccountSelect.vue'
 import BankDataDialog from '@/components/BankDataDialog.vue'
@@ -191,9 +191,8 @@ const otherEnds = [
   { value: 'payee', label: 'With a payee' },
 ] as const
 watch(otherEnd, (v) => v === 'payee' && (transferAccountId.value = null))
-/** A transfer with an account has no payee to ask for: a new one's is this, one that exists keeps its own. Its name is what it's called. */
+/** A transfer with an account has no payee to ask for. A new one gets TRANSFER_PAYEE, which lists show as "Transfer to Savings". One that exists keeps its own. */
 const payeeHidden = computed(() => kind.value === 'transfer' && otherEnd.value === 'account')
-const NEW_TRANSFER = 'Transfer'
 /** The side this transaction's account is on: From (out) or To (in). One that exists starts as its amount says. */
 const direction = ref<'out' | 'in'>('out')
 /** Each side's fee and discount as typed (`pair`: the other side's), and whether its fields are open. */
@@ -620,7 +619,7 @@ async function save(addAnother = false): Promise<boolean> {
       date: date.value,
       datetime: datetime(),
       amountMinor: amountMinor.value!,
-      payee: payeeHidden.value ? NEW_TRANSFER : payee.value.trim(),
+      payee: payeeHidden.value ? TRANSFER_PAYEE : payee.value.trim(),
       name: name.value.trim() || null,
       categoryId: kind.value !== 'transfer' ? categoryId.value : transferAccountId.value ? null : outsideCategoryId.value,
       notes: notes.value.trim() || null,
@@ -781,7 +780,6 @@ const kinds: Array<{ value: Kind; label: string }> = [
         >Name</FieldLabel
       >
       <Input id="tx-name" v-model="name" autocomplete="off" :disabled="nameLocked" :placeholder="nameLocked ? 'None, like its purchase' : kind === 'transfer' ? 'e.g. Rent share' : 'e.g. Suitcase'" />
-      <p v-if="payeeHidden && !name.trim()" class="text-xs text-muted-foreground">Called {{ editing?.payeeName ?? NEW_TRANSFER }} in lists until you name it.</p>
     </div>
 
     <div v-if="kind !== 'transfer'" class="grid gap-1.5">
