@@ -597,7 +597,7 @@ async function accept(tx: Transaction) {
                   class="mt-0.5 flex min-w-0 items-center gap-1.5"
                 >
                   <span v-if="sentPayeeUnder(tx)" class="min-w-0 shrink truncate text-xs text-muted-foreground" :title="sentPayeeUnder(tx)!">{{ sentPayeeUnder(tx) }}</span>
-                  <span v-if="!oneAccount && !shows('account')" class="shrink-0 text-xs text-muted-foreground">{{ accounts.get(tx.accountId)?.name }}</span>
+                  <span v-if="!oneAccount && !shows('account')" class="shrink-0 text-xs text-muted-foreground">{{ sentPayeeUnder(tx) ? '· ' : '' }}{{ accounts.get(tx.accountId)?.name }}</span>
                   <span v-for="t in tx.tags" :key="t.id" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">#{{ t.name }}</span>
                   <span v-if="tx.notes && !shows('notes')" class="truncate text-xs text-foreground/80" :title="tx.notes">{{ tx.notes }}</span>
                 </div>
