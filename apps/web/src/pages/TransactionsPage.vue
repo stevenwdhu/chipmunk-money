@@ -53,7 +53,7 @@ import { useIsDesktop } from '@/composables/useBreakpoint'
 import { useFilterNames } from '@/composables/useFilterNames'
 import { useTransactionFilters } from '@/composables/useTransactionFilters'
 import { useSelectedMonth, useToday } from '@/composables/useToday'
-import { monthWeeks, shiftDay } from '@/lib/calendar'
+import { monthWeeks } from '@/lib/calendar'
 import { byCategory } from '@/lib/parts'
 import { addRecent, parseRecent, quickRanges } from '@/lib/search'
 import { cn } from '@/lib/utils'
@@ -97,13 +97,13 @@ const searching = computed(() => !isDesktop.value && !calendar.value)
 const settings = useSettings()
 const weekStart = computed(() => settings.data.value?.firstDayOfWeek ?? 0)
 const barFilters = computed<TransactionFilters>(() => ({ accountId: f.accountId.value ?? undefined, ...f.filters.value }))
-// The days with a dot: the grid's days, the ones of the months around it too. On the search screen,
-// every day with a match, for its footer.
+// The days with a dot: the grid's days and the months beside it, which a swipe slides in. On the
+// search screen, every day with a match, for its footer.
 const days = useTransactionDays(
   () => {
     if (!calendar.value) return { ...period.value, ...barFilters.value }
-    const weeks = monthWeeks(month.value, weekStart.value)
-    return { ...barFilters.value, from: weeks[0]![0], to: weeks.at(-1)![6] }
+    const from = monthWeeks(addMonths(month.value, -1), weekStart.value)[0]![0]
+    return { ...barFilters.value, from, to: monthWeeks(addMonths(month.value, 1), weekStart.value).at(-1)![6] }
   },
   { enabled: () => !isDesktop.value },
 )
@@ -144,13 +144,8 @@ useSwipe(useTemplateRef<HTMLElement>('handle'), {
     else if (direction === 'down') folded.value = false
   },
 })
-/** The next or previous week when folded, else month (with no day picked in it yet). Nothing after this month. */
+/** The next or previous month, with no day picked in it yet (folded, the grid picks a day of the week beside). Nothing after this month. */
 function swipe(by: 1 | -1) {
-  if (folded.value) {
-    const next = shiftDay(day.value, by, 'week')
-    if (monthOf(next) <= current.value) pickDay(next)
-    return
-  }
   const next = addMonths(month.value, by)
   if (next <= current.value) f.setQuery({ month: monthParam(next), day: undefined })
 }
@@ -540,8 +535,7 @@ function filterByLabel(id: number | 'none') {
         :whole="byCategory(f.reportFilter.value, 'spending') || byCategory(f.reportFilter.value, 'income')"
       />
 
-      <!-- pb-20: the last row clears the floating Add button. -->
-      <div v-show="!showRecent" :class="cn('grid grid-cols-1 items-start gap-3 md:gap-4 xl:grid-cols-[minmax(0,1fr)_17rem]', calendar && 'min-h-48 flex-1 overflow-y-auto pb-20')">
+      <div v-show="!showRecent" :class="cn('grid grid-cols-1 items-start gap-3 md:gap-4 xl:grid-cols-[minmax(0,1fr)_17rem]', calendar && 'min-h-48 flex-1 overflow-y-auto pb-4')">
         <div class="flex min-w-0 flex-col gap-3 md:gap-4">
           <!-- A narrower computer screen: the summary sits above the list, folded. -->
           <PeriodSummary

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { monthWeeks, shiftDay, weekOf } from './calendar'
+import { gridPage, monthWeeks, shiftDay, weekOf, yearsToPick } from './calendar'
 
 describe('the weeks of a month', () => {
   // 2026's months that start on Sunday, Monday, … Saturday.
@@ -75,5 +75,35 @@ describe('the neighbouring week and month', () => {
   it('the 31st lands on a shorter month’s last day', () => {
     expect(shiftDay('2028-01-31', 1, 'month')).toBe('2028-02-29')
     expect(shiftDay('2026-01-31', 1, 'month')).toBe('2026-02-28')
+  })
+})
+
+describe('what the grid shows beside the month or week', () => {
+  it('the month before and after, with no day picked there yet', () => {
+    expect(gridPage('2026-12', '2026-12-15', 1, false)).toEqual({ month: '2027-01', picked: undefined, weeks: monthWeeks('2027-01') })
+    expect(gridPage('2026-12', '2026-12-15', -1, false, 1)).toEqual({ month: '2026-11', picked: undefined, weeks: monthWeeks('2026-11', 1) })
+    expect(gridPage('2026-12', '2026-12-15', 0, false).picked).toBe('2026-12-15')
+  })
+
+  it('folded: the week before and after, the same weekday picked, in that day’s month', () => {
+    expect(gridPage('2026-12', '2026-12-28', 1, true)).toEqual({ month: '2027-01', picked: '2027-01-04', weeks: [weekOf('2027-01-04')] })
+    expect(gridPage('2026-12', '2026-12-02', -1, true, 1)).toEqual({ month: '2026-11', picked: '2026-11-25', weeks: [weekOf('2026-11-25', 1)] })
+    expect(gridPage('2026-12', '2026-12-02', 0, true)).toEqual({ month: '2026-12', picked: '2026-12-02', weeks: [weekOf('2026-12-02')] })
+  })
+})
+
+describe('the years to pick from', () => {
+  it('newest first, from the first transaction’s year', () => {
+    expect(yearsToPick('2023-06-30', 2026, 2026)).toEqual([2026, 2025, 2024, 2023])
+  })
+
+  it('only this year with no transactions, or a first one dated after it', () => {
+    expect(yearsToPick(null, 2026, 2026)).toEqual([2026])
+    expect(yearsToPick(undefined, 2026, 2026)).toEqual([2026])
+    expect(yearsToPick('2027-01-01', 2026, 2026)).toEqual([2026])
+  })
+
+  it('reaches back to the year shown when the arrows went before the first', () => {
+    expect(yearsToPick('2025-01-01', 2026, 2023)).toEqual([2026, 2025, 2024, 2023])
   })
 })
