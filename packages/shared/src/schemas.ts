@@ -273,6 +273,15 @@ export const transactionCreateSchema = z.object({
   transferDiscountMinor: feeMinor.optional().describe('This side’s discount, 0 or more. See `transferFeeMinor`.'),
   pairFeeMinor: feeMinor.optional().describe('The other side’s fee, when `transferAccountId` names its account.'),
   pairDiscountMinor: feeMinor.optional().describe('The other side’s discount, when `transferAccountId` names its account.'),
+  transferPairId: id
+    .nullish()
+    .describe(
+      'The record that is its other side, chosen from GET /transactions/transfer-candidates. `transferAccountId` may be left out (the record’s account is taken). Refused (400, and nothing is added) when the record isn’t one of the candidates.',
+    ),
+  transferNew: z
+    .boolean()
+    .optional()
+    .describe('true, with `transferAccountId`: none of the records in that account is its other side, and the matching never bonds it with one that’s there now. It waits for the bank’s record when the account is synced, and otherwise the record is added. Not with `transferPairId`.'),
   externalId: externalId.nullish(),
   parts: partsInput.optional().describe('Splits it into categories, as PUT /transactions/{id}/parts does: `categoryId` is then left aside.'),
 })
@@ -309,10 +318,16 @@ export const transactionUpdateSchema = z.object({
       'A recurring item: adds it to the item as one of its payments, whatever its amount, as POST /recurring/{id}/add-payment does (from another item, it moves). It takes the item’s category, and `categoryId` is then left aside (one split into categories keeps its parts and its category). Refused (400, and nothing changes) when the item is a suggestion not confirmed yet, the transaction is on another account than the item’s, is money in for an item that’s money out (or the other way), is a transfer, or a plan has all its payments. null: takes it off its item, which doesn’t take it back.',
     ),
   parts: partsInput.optional().describe('Splits it into categories, as PUT /transactions/{id}/parts does, after the other changes (so the parts add up to a new `amountMinor`): `categoryId` is then left aside. Left out, a split stays, and its largest part takes a change of amount.'),
-  transferPairId: z
-    .null()
+  transferPairId: id
+    .nullable()
     .optional()
-    .describe('null: it isn’t bonded to its other side any more, and the matching never bonds the two again (naming its account again with `transferAccountId` does). The other side is deleted when it was entered in the app. One from a bank or a file stays as it is.'),
+    .describe(
+      'An id: the record that is its other side, chosen from GET /transactions/transfer-candidates, whatever the app picked before. Refused (400, and nothing changes) when the record isn’t one of the candidates. The other side it had is deleted when it was entered in the app, and one from a bank or a file stays. null: it isn’t bonded to its other side any more, and the matching never bonds the two again (naming its account again with `transferAccountId` does). The other side is deleted when it was entered in the app. One from a bank or a file stays as it is.',
+    ),
+  transferNew: z
+    .boolean()
+    .optional()
+    .describe('true, with `transferAccountId`: none of the records in that account is its other side, and the matching never bonds it with one that’s there now. A bank’s or file’s record it was bonded with stays, no longer bonded. It then waits for the bank’s record when the account is synced, and otherwise the record is added. Not with `transferPairId`.'),
   transferAccountId: id
     .nullable()
     .optional()
@@ -334,6 +349,23 @@ export type TransactionUpdate = z.input<typeof transactionUpdateSchema>
 const categoryIdsParam = z
   .union([z.number().int().positive(), z.string().regex(/^(none|\d+)(,(none|\d+))*$/, 'Category ids or `none`, comma-separated')])
   .transform((v) => String(v).split(',').map((c) => (c === 'none' ? ('none' as const) : Number(c))))
+
+export const transferCandidatesQuerySchema = z.object({
+  accountId: z.coerce.number().int().positive().describe('The other account, where the other side is looked for.'),
+  ownAccountId: z.coerce
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('The transaction’s own account. With it, records in another currency are left out, and one waiting for this account is a candidate.'),
+  amountMinor: z.coerce.number().int().positive().describe('The transfer’s amount, more than zero: without either side’s fee or discount.'),
+  side: z.enum(['in', 'out']).describe('The side looked for: `in` for a transaction that is money out, `out` for one that is money in.'),
+  date: isoDate.describe('The transaction’s date.'),
+  feeMinor: z.coerce.number().int().min(0).optional().describe('The fee typed for the other side. Left out: each record’s own counts.'),
+  discountMinor: z.coerce.number().int().min(0).optional().describe('The discount typed for the other side. Left out: each record’s own counts.'),
+  exceptId: z.coerce.number().int().positive().optional().describe('The transaction being edited: it is never a candidate, and its present other side is one.'),
+})
+export type TransferCandidatesQuery = z.input<typeof transferCandidatesQuerySchema>
 
 export const linkCandidatesQuerySchema = z.object({
   kind: z.enum(LINK_KINDS).default('refund'),

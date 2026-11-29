@@ -107,6 +107,7 @@ import type {
   TransactionSpan,
   TransactionSplitSet,
   TransactionUpdate,
+  TransferCandidate,
   TrendReport,
   CustomReport,
   CustomReportCreate,
@@ -855,6 +856,18 @@ export function useLinkCandidates(
     queryKey: computed(() => [...keys.transactions(), 'link-candidates', toValue(id), toValue(kind), toValue(q), categoryId()]),
     queryFn: () => lapi.get<LinkCandidate[]>(`/transactions/${toValue(id)}/link-candidates`, { kind: toValue(kind), q: toValue(q) || undefined, categoryId: categoryId() }),
     enabled: computed(() => toValue(id) !== null),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** The records that could be a transfer's other side, for the transfer as it is typed (nothing while `query` is null). */
+export function useTransferCandidates(
+  query: MaybeRefOrGetter<{ accountId: number; ownAccountId: number; amountMinor: number; side: 'in' | 'out'; date: string; feeMinor?: number; discountMinor?: number; exceptId?: number } | null>,
+) {
+  return useQuery({
+    queryKey: computed(() => [...keys.transactions(), 'transfer-candidates', toValue(query)]),
+    queryFn: () => lapi.get<TransferCandidate[]>('/transactions/transfer-candidates', toValue(query)!),
+    enabled: computed(() => toValue(query) !== null),
     placeholderData: keepPreviousData,
   })
 }

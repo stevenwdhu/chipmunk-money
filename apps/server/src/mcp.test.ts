@@ -219,6 +219,26 @@ describe('MCP server', () => {
     expect((await call(agent, 'get_transaction', { id: other.id })).isError).toBe(true)
   })
 
+  it('chooses which record is a transfer’s other side, or none of them', async () => {
+    const { key, connect, call } = await setup()
+    const agent = await connect(await key('Agent', ['write']))
+    const tfsa = (amount: number, payee: string) => call(agent, 'add_transactions', { transactions: [{ account: 'Wealthsimple TFSA', date: '2026-10-02', amount, payee }] })
+    const wrong = (await tfsa(250, 'Deposit A')).data.added[0]
+    const right = (await tfsa(250, 'Deposit B')).data.added[0]
+    const add = (more: object) => call(agent, 'add_transactions', { transactions: [{ account: 'TD Chequing', date: '2026-10-02', amount: -250, payee: 'To TFSA', transferAccount: 'Wealthsimple TFSA', ...more }] })
+    const side = async (id: number) => (await call(agent, 'get_transaction', { id })).data.transaction
+    // None of them: the app adds a record there and leaves both alone.
+    expect((await add({ transferNew: true })).data.added[0]).toMatchObject({ isTransfer: true, transferWaiting: false })
+    expect(await side(wrong.id)).toMatchObject({ transferAccount: null })
+    expect(await side(right.id)).toMatchObject({ transferAccount: null })
+    // Choosing one bonds that one, not the nearest.
+    const out = (await add({ transferPair: right.id })).data.added[0]
+    expect(await side(right.id)).toMatchObject({ isTransfer: true, transferAccount: 'TD Chequing' })
+    expect(await side(wrong.id)).toMatchObject({ transferAccount: null })
+    // Both at once is refused.
+    expect((await call(agent, 'update_transaction', { id: out.id, transferPair: wrong.id, transferNew: true })).isError).toBe(true)
+  })
+
   it('answers questions with summaries and reports', async () => {
     const { key, connect, call } = await setup()
     const agent = await connect(await key('Reader', ['read']))

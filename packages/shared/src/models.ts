@@ -595,6 +595,16 @@ export const linkCandidateSchema = z
   .describe('A transaction one could be linked to: a purchase or bill money in pays back, or money in that pays a bill back.')
 export type LinkCandidate = z.output<typeof linkCandidateSchema>
 
+export const transferCandidateSchema = z
+  .object({
+    transaction: transactionSchema,
+    auto: z.boolean().describe('The one the app picks by itself when none is chosen.'),
+    current: z.boolean().describe('The other side the transaction has now.'),
+  })
+  .meta({ id: 'TransferCandidate' })
+  .describe('A record that could be a transfer’s other side.')
+export type TransferCandidate = z.output<typeof transferCandidateSchema>
+
 export const linkedTransactionSchema = z
   .object({ link: transactionLinkSchema, transaction: transactionSchema })
   .meta({ id: 'LinkedTransaction' })

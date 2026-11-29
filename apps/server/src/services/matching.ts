@@ -82,8 +82,8 @@ const SELECT = `SELECT t.id, t.account_id AS accountId, a.type AS accountType, t
  * A withdrawal that could have paid a card: not already a transfer or split into categories, and
  * categorized by the app, or by you as money moving between accounts (a category left out of totals).
  */
-const COULD_PAY = `t.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND ${noParts('t')}
-  AND (t.category_source IS NULL OR t.category_source IN ('history', 'ai', 'rule') OR ${MOVES_MONEY})`
+const APP_FILED = `(t.category_source IS NULL OR t.category_source IN ('history', 'ai', 'rule') OR ${MOVES_MONEY})`
+const COULD_PAY = `t.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND ${noParts('t')} AND ${APP_FILED}`
 
 const sameMerchant = (a: string, b: string) => a === b || payeeSimilarity(a, b) >= SAME_MERCHANT
 
@@ -314,6 +314,68 @@ export function bondNamed(ctx: AppContext, id: number, pair: { feeMinor?: number
     bond(ctx, id, pairId, { named: true })
   })
   return pairId
+}
+
+/** How far from the transfer's date a person may choose its other side. */
+const CHOICE_DAYS = 31
+
+export interface TransferCandidateQuery {
+  /** The other account. */
+  accountId: number
+  /** The transaction's own account, when known: none of its rows fit, nor rows in another currency or waiting for a different account. */
+  ownAccountId?: number
+  /** The transfer's amount, more than zero. */
+  amountMinor: number
+  /** The side looked for. */
+  side: 'in' | 'out'
+  date: string
+  /** Typed for the other side: left out, each row's own counts. */
+  feeMinor?: number
+  discountMinor?: number
+  /** The transaction itself: never a candidate, and its present other side is one. */
+  exceptId?: number
+}
+
+/**
+ * The rows a person may choose as a transfer's other side, in the other account: what bondNamed
+ * picks from, but within 31 days, in any category, and whatever was said before of the pair.
+ * `auto` is the one the app would pick by itself, `current` the present other side: always one of
+ * them, whatever is typed, as it follows or keeps the bank's total. What was said before of a pair
+ * counts for `auto` only while the transaction names that account (makeTransfer forgets it when
+ * the account is named anew). The nearest date first, then the lowest id. With `only`, that row
+ * alone (none when it doesn't fit).
+ */
+export function transferCandidates(ctx: AppContext, q: TransferCandidateQuery, only?: number): Array<{ id: number; auto: boolean; current: boolean }> {
+  const rows = ctx.q.all<{ id: number; fits: number; current: number }>(
+    `SELECT t.id, t.transfer_pair_id IS NOT NULL AS current,
+       (${APP_FILED} AND julianday(t.date) BETWEEN julianday(@date) - ${PAYMENT_DAYS} AND julianday(@date) + ${PAYMENT_DAYS}
+         AND ((SELECT r.transfer_account_id FROM transactions r WHERE r.ledger_id = @ledger AND r.id = @exceptId) IS NOT @accountId
+           OR (NOT EXISTS (SELECT 1 FROM transfer_rejections x WHERE x.in_id = t.id AND x.out_id = @exceptId)
+             AND NOT EXISTS (SELECT 1 FROM transfer_rejections x WHERE x.out_id = t.id AND x.in_id = @exceptId)))) AS fits
+     FROM transactions t JOIN ledger_accounts a ON a.id = t.account_id AND a.ledger_id = t.ledger_id
+     WHERE t.ledger_id = @ledger AND t.account_id = @accountId AND t.account_id IS NOT @own AND t.id IS NOT @exceptId AND t.id = coalesce(@only, t.id)
+       AND t.deleted_at IS NULL AND t.bank_id_only = 0 AND (t.transfer_pair_id IS NULL OR t.transfer_pair_id = @exceptId) AND ${noParts('t')} AND ${FREE('t')}
+       AND (t.transfer_account_id IS NULL OR t.transfer_account_id IS @own OR t.transfer_pair_id IS NOT NULL)
+       AND (@own IS NULL OR t.currency = (SELECT o.currency FROM ledger_accounts o WHERE o.ledger_id = @ledger AND o.id = @own))
+       AND (t.transfer_pair_id IS NOT NULL OR (CASE WHEN @side = 'in' THEN t.amount_minor > 0 ELSE t.amount_minor < 0 END
+         AND @amount = CASE WHEN t.amount_minor < 0 THEN -t.amount_minor - coalesce(@fee, t.transfer_fee_minor) + coalesce(@discount, t.transfer_discount_minor)
+           ELSE t.amount_minor + coalesce(@fee, t.transfer_fee_minor) - coalesce(@discount, t.transfer_discount_minor) END
+         AND julianday(t.date) BETWEEN julianday(@date) - ${CHOICE_DAYS} AND julianday(@date) + ${CHOICE_DAYS}))
+     ORDER BY abs(julianday(t.date) - julianday(@date)), t.id`,
+    {
+      accountId: q.accountId,
+      own: q.ownAccountId ?? null,
+      amount: q.amountMinor,
+      side: q.side,
+      date: q.date,
+      fee: q.feeMinor ?? null,
+      discount: q.discountMinor ?? null,
+      exceptId: q.exceptId ?? null,
+      only: only ?? null,
+    },
+  )
+  const auto = rows.find((r) => r.fits)?.id
+  return rows.map((r) => ({ id: r.id, auto: r.id === auto, current: !!r.current }))
 }
 
 /**

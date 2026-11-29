@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { recurringCreateSchema, transactionCreateSchema } from '@chipmunk/shared'
-import { categoryId, makeAccount, testStorage } from '../test/helpers'
+import { recurringCreateSchema, transactionCreateSchema, transferCandidatesQuerySchema } from '@chipmunk/shared'
+import { categoryId, makeAccount, testLedger, testStorage } from '../test/helpers'
 import { addTx } from '../test/transaction-twins'
 import { deleteAccount } from './accounts'
 import { applyRemoteTransactions } from './bank/apply'
@@ -10,7 +10,7 @@ import { setLinks } from './links'
 import { matchTransactions } from './matching'
 import { addPayment, createRecurring } from './recurring'
 import { periodSummary } from './reports'
-import { bulkUpdate, createTransaction, deleteTransaction, getTransaction, restoreTransaction, updateTransaction } from './transactions'
+import { bulkUpdate, createTransaction, deleteTransaction, getTransaction, listTransferCandidates, restoreTransaction, updateTransaction } from './transactions'
 
 /**
  * Transfers with two sides, each with its own fee and discount (.claude/plans/transfers.md): one
@@ -499,5 +499,188 @@ describe('swapping a transfer’s From and To', () => {
     const now = updateTransaction(w.ctx, spent.id, { amountMinor: 5_000, transferAccountId: w.cash })
     expect(now).toMatchObject({ amountMinor: 5_000, categoryId: w.transfer })
     expect(w.get(now.transferPairId!)).toMatchObject({ accountId: w.cash, amountMinor: -5_000 })
+  })
+})
+
+describe('choosing a transfer’s other side', () => {
+  /** What the read offers, as ids with their marks. */
+  const offered = (w: ReturnType<typeof world>, query: Record<string, unknown>) =>
+    listTransferCandidates(w.ctx, transferCandidatesQuerySchema.parse({ date: '2026-09-20', ...query })).map((c) => ({ id: c.transaction.id, auto: c.auto, current: c.current }))
+  const count = (w: ReturnType<typeof world>, table = 'transactions') => (w.storage.sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n
+
+  it('bonds the record the person picks, not the nearest, and it stays so after the matching', async () => {
+    const w = world()
+    // Two rows of $100.00 leaving chequing: an expense, and the transfer to cash two days later.
+    const expense = w.bank(w.chequing, '2026-09-20', -10_000)
+    const real = w.bank(w.chequing, '2026-09-22', -10_000)
+    const asked = { accountId: w.chequing, ownAccountId: w.cash, amountMinor: 10_000, side: 'out' }
+    expect(offered(w, asked)).toEqual([{ id: expense, auto: true, current: false }, { id: real, auto: false, current: false }])
+    const into = await w.create({ accountId: w.cash, amountMinor: 10_000, transferAccountId: w.chequing })
+    expect(into.transferPairId).toBe(expense)
+    expect(offered(w, { ...asked, exceptId: into.id })).toEqual([{ id: expense, auto: true, current: true }, { id: real, auto: false, current: false }])
+
+    expect(updateTransaction(w.ctx, into.id, { transferPairId: real })).toMatchObject({ transferPairId: real, transferAccountId: w.chequing, categoryId: w.transfer })
+    expect(w.get(real)).toMatchObject({ transferPairId: into.id, transferAccountId: w.cash, categoryId: w.transfer, origin: 'sync' })
+    // The bank's row it had stays, no longer bonded.
+    expect(w.get(expense)).toMatchObject({ transferPairId: null, transferAccountId: null, amountMinor: -10_000 })
+    expect(matchTransactions(w.ctx).transfers).toBe(0)
+    expect(w.get(into.id).transferPairId).toBe(real)
+    expect(w.get(expense).transferPairId).toBeNull()
+    // Chosen again, nothing changes.
+    expect(updateTransaction(w.ctx, into.id, { transferPairId: real }).transferPairId).toBe(real)
+  })
+
+  it('refuses a record that isn’t a candidate, and changes nothing', async () => {
+    const w = world()
+    const fits = w.bank(w.savings, '2026-09-21', 20_000)
+    const out = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings })
+    const refused = (pairId: number, extra: Record<string, unknown> = {}) => {
+      expect(() => updateTransaction(w.ctx, out.id, { transferPairId: pairId, notes: 'changed', ...extra })).toThrow('can’t be this transfer’s other side')
+      expect(w.get(out.id)).toMatchObject({ transferPairId: fits, notes: null })
+      expect(w.get(fits).transferPairId).toBe(out.id)
+    }
+    refused(w.bank(w.savings, '2026-09-21', 20_001))
+    refused(w.bank(w.savings, '2026-09-21', -20_000))
+    refused(w.bank(w.savings, '2026-10-22', 20_000))
+    refused(w.bank(w.chequing, '2026-09-21', 20_000))
+    refused(999_999)
+    const deleted = w.bank(w.savings, '2026-09-21', 20_000)
+    deleteTransaction(w.ctx, deleted)
+    refused(deleted)
+    const split = w.bank(w.savings, '2026-09-21', 20_000)
+    setParts(w.ctx, split, [{ categoryId: null, amountMinor: 10_000 }, { categoryId: categoryId(w.ctx, 'Salary'), amountMinor: 10_000 }])
+    refused(split)
+    const refund = w.bank(w.savings, '2026-09-21', 20_000)
+    setLinks(w.ctx, refund, [{ transactionId: w.bank(w.savings, '2026-09-19', -20_000), amountMinor: 20_000, kind: 'refund' }])
+    refused(refund)
+    // Another transfer's side, and one waiting for another account.
+    const other = await w.create({ accountId: w.cash, amountMinor: -20_000, transferAccountId: w.savings, transferNew: true })
+    expect(other.transferWaiting).toBe(true)
+    const taken = w.bank(w.savings, '2026-09-20', 20_000)
+    expect(updateTransaction(w.ctx, other.id, { transferPairId: taken }).transferPairId).toBe(taken)
+    refused(taken)
+    refused((await w.create({ accountId: w.savings, amountMinor: 20_000, transferAccountId: w.card, transferNew: true })).id)
+
+    const free = w.bank(w.savings, '2026-09-23', 20_000)
+    expect(() => updateTransaction(w.ctx, out.id, { transferPairId: free, transferAccountId: w.cash })).toThrow('That record is in another account')
+    expect(() => updateTransaction(w.ctx, out.id, { transferPairId: free, transferAccountId: null })).toThrow('has no other side to choose')
+    expect(() => updateTransaction(w.ctx, out.id, { transferPairId: free, transferNew: true, transferAccountId: w.savings })).toThrow('not both')
+    expect(() => updateTransaction(w.ctx, out.id, { transferNew: true })).toThrow('Say which account')
+    expect(() => updateTransaction(w.ctx, out.id, { transferPairId: free, categoryId: categoryId(w.ctx, 'Groceries') })).toThrow('left out of totals')
+    expect(w.get(out.id).transferPairId).toBe(fits)
+
+    // A new one that's refused isn't added.
+    const before = count(w)
+    await expect(w.create({ accountId: w.chequing, amountMinor: -20_001, transferPairId: free })).rejects.toThrow('can’t be this transfer’s other side')
+    await expect(w.create({ accountId: w.chequing, amountMinor: -20_000, transferPairId: free, transferAccountId: w.cash })).rejects.toThrow('That record is in another account')
+    await expect(w.create({ accountId: w.chequing, amountMinor: -20_000, transferPairId: free, transferNew: true })).rejects.toThrow('not both')
+    await expect(w.create({ accountId: w.chequing, amountMinor: -20_000, transferNew: true })).rejects.toThrow('Say which account')
+    expect(count(w)).toBe(before)
+    // 31 days away is as far as a choice goes.
+    expect((await w.create({ accountId: w.chequing, date: '2026-10-24', amountMinor: -20_000, transferPairId: free })).transferPairId).toBe(free)
+  })
+
+  it('deletes the other side it had when that one was entered here', async () => {
+    const w = world()
+    const out = await w.create({ accountId: w.chequing, amountMinor: -5_000, transferAccountId: w.cash })
+    const added = out.transferPairId!
+    const deposit = addTx(w.ctx, w.cash, '2026-09-21', 5_000, 'Deposit')
+    expect(offered(w, { accountId: w.cash, ownAccountId: w.chequing, amountMinor: 5_000, side: 'in', exceptId: out.id }).map((c) => c.id)).toEqual([added, deposit])
+    expect(updateTransaction(w.ctx, out.id, { transferPairId: deposit, transferAccountId: w.cash }).transferPairId).toBe(deposit)
+    expect(w.ctx.q.pluck('SELECT deleted_at IS NOT NULL FROM transactions WHERE ledger_id = @ledger AND id = ?', added)).toBe(1)
+    expect(w.get(deposit)).toMatchObject({ transferPairId: out.id, payee: 'Deposit', categoryId: w.transfer })
+  })
+
+  it('always offers the other side it has, whatever amount, side or date is typed', async () => {
+    const w = world()
+    const out = await w.create({ accountId: w.chequing, amountMinor: -10_000, transferAccountId: w.cash })
+    const added = out.transferPairId!
+    const deposit = addTx(w.ctx, w.cash, '2026-09-21', 12_000, 'Deposit')
+    const asked = { accountId: w.cash, ownAccountId: w.chequing, exceptId: out.id }
+    expect(offered(w, { ...asked, amountMinor: 12_000, side: 'in' })).toEqual([{ id: added, auto: true, current: true }, { id: deposit, auto: false, current: false }])
+    expect(offered(w, { ...asked, amountMinor: 10_000, side: 'out', date: '2027-01-01' })).toEqual([{ id: added, auto: false, current: true }])
+    // Not for another transaction.
+    expect(offered(w, { accountId: w.cash, ownAccountId: w.chequing, amountMinor: 10_000, side: 'in' })).toEqual([])
+    // Naming it with another account than its own is refused, and nothing changes.
+    expect(() => updateTransaction(w.ctx, out.id, { transferPairId: added, transferAccountId: w.card })).toThrow('That record is in another account')
+    expect(updateTransaction(w.ctx, out.id, { transferPairId: added, transferAccountId: w.cash, amountMinor: -12_000 }).transferPairId).toBe(added)
+    expect(w.get(added)).toMatchObject({ amountMinor: 12_000, transferPairId: out.id })
+  })
+
+  it('takes a pair once said not to be a transfer', async () => {
+    const w = world()
+    const arrived = w.bank(w.savings, '2026-09-21', 20_000)
+    const out = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings })
+    updateTransaction(w.ctx, out.id, { transferPairId: null })
+    expect(count(w, 'transfer_rejections')).toBe(1)
+    // It names no account now, and naming savings again forgets what was said: the app would pick it.
+    expect(offered(w, { accountId: w.savings, ownAccountId: w.chequing, amountMinor: 20_000, side: 'in', exceptId: out.id })).toEqual([{ id: arrived, auto: true, current: false }])
+    expect(updateTransaction(w.ctx, out.id, { transferPairId: arrived })).toMatchObject({ transferPairId: arrived, transferAccountId: w.savings })
+    expect(count(w, 'transfer_rejections')).toBe(0)
+  })
+
+  it('takes a record filed as an expense, which takes the transfer category', async () => {
+    const w = world()
+    const filed = w.bank(w.chequing, '2026-09-10', -10_000, 'Groceries')
+    expect(offered(w, { accountId: w.chequing, ownAccountId: w.cash, amountMinor: 10_000, side: 'out' })).toEqual([{ id: filed, auto: false, current: false }])
+    // The account is the record's when left out.
+    const into = await w.create({ accountId: w.cash, amountMinor: 10_000, transferPairId: filed })
+    expect(into).toMatchObject({ transferPairId: filed, transferAccountId: w.chequing, categoryId: w.transfer })
+    expect(w.get(filed)).toMatchObject({ transferPairId: into.id, categoryId: w.transfer, categorySource: 'user' })
+    expect(count(w)).toBe(2)
+  })
+
+  it('with none of them, remembers each as not its other side, then waits or adds the record', async () => {
+    const w = world()
+    // Savings syncs with a bank: it waits, and the matching leaves the row that's there alone.
+    const there = w.bank(w.savings, '2026-09-21', 20_000)
+    const out = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings, transferNew: true })
+    expect(out).toMatchObject({ transferPairId: null, transferWaiting: true })
+    expect(count(w, 'transfer_rejections')).toBe(1)
+    expect(matchTransactions(w.ctx).transfers).toBe(0)
+    expect(offered(w, { accountId: w.savings, ownAccountId: w.chequing, amountMinor: 20_000, side: 'in', exceptId: out.id })).toEqual([{ id: there, auto: false, current: false }])
+    // Naming the account it waits for again, with no choice, still passes it over, as `auto` says.
+    expect(updateTransaction(w.ctx, out.id, { transferAccountId: w.savings })).toMatchObject({ transferPairId: null, transferWaiting: true })
+    const arrives = w.bank(w.savings, '2026-09-22', 20_000)
+    expect(matchTransactions(w.ctx).transfers).toBe(1)
+    expect(w.get(out.id).transferPairId).toBe(arrives)
+    // Bonded with a bank's row: none of them lets it go, and it waits again.
+    expect(updateTransaction(w.ctx, out.id, { transferAccountId: w.savings, transferNew: true })).toMatchObject({ transferPairId: null, transferWaiting: true })
+    expect(w.get(arrives).transferPairId).toBeNull()
+    expect(matchTransactions(w.ctx).transfers).toBe(0)
+
+    // Cash doesn't: the record is added beside the one that's there.
+    const deposit = addTx(w.ctx, w.cash, '2026-09-20', 5_000, 'Deposit')
+    const toCash = await w.create({ accountId: w.chequing, amountMinor: -5_000, transferAccountId: w.cash, transferNew: true })
+    expect(toCash.transferPairId).not.toBeNull()
+    expect(toCash.transferPairId).not.toBe(deposit)
+    expect(w.get(deposit).transferPairId).toBeNull()
+    // Its other side was entered here: asking again keeps it.
+    expect(updateTransaction(w.ctx, toCash.id, { transferAccountId: w.cash, transferNew: true }).transferPairId).toBe(toCash.transferPairId)
+  })
+
+  it('counts the fee and discount typed for the other side, and gives them to the chosen record', async () => {
+    const w = world()
+    const arrived = w.bank(w.savings, '2026-09-20', 9_900)
+    const asked = { accountId: w.savings, ownAccountId: w.chequing, amountMinor: 10_000, side: 'in' }
+    expect(offered(w, asked)).toEqual([])
+    expect(offered(w, { ...asked, feeMinor: 100 })).toEqual([{ id: arrived, auto: true, current: false }])
+    await expect(w.create({ accountId: w.chequing, amountMinor: -10_000, transferPairId: arrived })).rejects.toThrow('can’t be this transfer’s other side')
+    const out = await w.create({ accountId: w.chequing, amountMinor: -10_000, transferPairId: arrived, pairFeeMinor: 100 })
+    expect(out.transferPairId).toBe(arrived)
+    expect(w.get(arrived)).toMatchObject({ amountMinor: 9_900, transferFeeMinor: 100, transferDiscountMinor: 0 })
+  })
+
+  it('never offers or takes another ledger’s record', async () => {
+    const w = world()
+    const family = testLedger(w.storage)
+    const account = makeAccount(family, 'Savings', 'savings')
+    const theirs = addTx(family, account, '2026-09-20', 10_000, 'TRANSFER', { origin: 'sync' })
+    expect(offered(w, { accountId: account, amountMinor: 10_000, side: 'in' })).toEqual([])
+    await expect(w.create({ accountId: w.chequing, amountMinor: -10_000, transferPairId: theirs })).rejects.toThrow('can’t be this transfer’s other side')
+    const out = await w.create({ accountId: w.chequing, amountMinor: -10_000, transferAccountId: w.cash })
+    expect(() => updateTransaction(w.ctx, out.id, { transferPairId: theirs })).toThrow('can’t be this transfer’s other side')
+    expect(getTransaction(family, theirs)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: null })
+    expect(count(w)).toBe(3)
   })
 })

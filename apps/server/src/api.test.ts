@@ -86,6 +86,9 @@ describe('API coverage', () => {
       recurring: await first('/recurring'),
     }
     const query: Record<string, string> = { from: '2026-01-01', to: '2026-10-31' }
+    // What would offer the first transaction as a transfer's other side.
+    const one = (await call('GET', `/ledgers/personal/transactions/${ids.transactions}`)).body as { accountId: number; amountMinor: number; date: string }
+    const candidates = { accountId: String(one.accountId), amountMinor: String(Math.abs(one.amountMinor)), side: one.amountMinor > 0 ? 'in' : 'out', date: one.date }
     // A card shared with another ledger, which holds one of its transactions: for the sharing block and the all-ledgers list.
     const card = ((await call('GET', '/ledgers/personal/accounts')).body as Array<{ id: number; type: string }>).find((a) => a.type === 'credit')!.id
     expect((await call('POST', '/ledgers', { name: 'Family' })).status).toBe(201)
@@ -106,11 +109,13 @@ describe('API coverage', () => {
       const qs =
         path.includes('/reports/') && !/summary|trend|income|net-worth/.test(path)
           ? `?${new URLSearchParams(query)}`
-          : path.endsWith('/payees/choice')
-            ? '?payeeKey=loblaws'
-            : path.endsWith('/questions')
-              ? '?action=delete'
-              : ''
+          : path.endsWith('/transfer-candidates')
+            ? `?${new URLSearchParams(candidates)}`
+            : path.endsWith('/payees/choice')
+              ? '?payeeKey=loblaws'
+              : path.endsWith('/questions')
+                ? '?action=delete'
+                : ''
       const res = await call('GET', path + qs)
       expect(res.status, `${path}: ${JSON.stringify(res.body)}`).toBe(200)
       const parsed = s.response!.safeParse(res.body)

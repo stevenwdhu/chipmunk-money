@@ -2,6 +2,12 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
+## Unreleased
+
+### Added
+
+- **Choose which record is a transfer's other side.** With an account picked, the form lists the records there that could be the other side, within 31 days and in any category, with the one the app would pick already chosen. Pick the right one, or "A new record" (or "Wait for the bank's record") when none of them is, so a transfer no longer takes an expense of the same amount by mistake. The API reads them at `GET /transactions/transfer-candidates` and takes `transferPairId` or `transferNew` on `POST /transactions` and `PATCH /transactions/{id}`, and so do the MCP tools `add_transactions` and `update_transaction` (`transferPair`, `transferNew`).
+
 ## v0.5.0 (2026-11-28)
 
 ### Added

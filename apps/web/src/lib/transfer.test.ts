@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { feeLines, feeNote, foldTransfers, selectable, sideTotal, transferAmount } from './transfer'
+import { feeLines, feeNote, foldTransfers, selectable, sideTotal, transferAmount, transferChoice, transferChoiceFields } from './transfer'
 
 describe('selectable', () => {
   it('a transfer with another account is not, bonded or waiting', () => {
@@ -101,5 +101,36 @@ describe('feeNote', () => {
     expect(feeNote(tx(100, 0))).toBe('including fee $1.00')
     expect(feeNote(tx(0, 500))).toBe('including discount $5.00')
     expect(feeNote(tx(100, 500))).toBe('including fee $1.00 and discount $5.00')
+  })
+})
+
+describe('choosing a transfer’s other side', () => {
+  const c = (id: number, auto = false, current = false) => ({ transaction: { id }, auto, current })
+
+  it('starts on the other side it has, else the one the app picks, else the last line', () => {
+    expect(transferChoice([c(1, true), c(2, false, true)], null)).toBe(2)
+    expect(transferChoice([c(1), c(2, true)], null)).toBe(2)
+    expect(transferChoice([c(1), c(2)], null)).toBe('new')
+    expect(transferChoice([], null)).toBe('new')
+  })
+
+  it('keeps yours while it is offered, and falls back when it is not', () => {
+    expect(transferChoice([c(1, true), c(2)], 2)).toBe(2)
+    expect(transferChoice([c(1, true), c(2)], 'new')).toBe('new')
+    expect(transferChoice([c(1, true)], 2)).toBe(1)
+  })
+
+  it('sends the record chosen, unless it is the other side already', () => {
+    expect(transferChoiceFields([c(1, true), c(2, false, true)], 1, false)).toEqual({ transferPairId: 1 })
+    expect(transferChoiceFields([c(1, true), c(2, false, true)], 2, false)).toEqual({})
+  })
+
+  it('sends a new one for the last line, unless its other side is one entered in the app', () => {
+    expect(transferChoiceFields([c(1)], 'new', false)).toEqual({ transferNew: true })
+    expect(transferChoiceFields([c(1)], 'new', true)).toEqual({})
+  })
+
+  it('sends nothing with no candidates', () => {
+    expect(transferChoiceFields([], 'new', false)).toEqual({})
   })
 })

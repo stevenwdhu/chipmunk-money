@@ -33,17 +33,18 @@ import {
   useSettings,
   useTransaction,
   useTransactionMutations,
+  useTransferCandidates,
 } from '@/composables/queries'
 import { useIsDesktop } from '@/composables/useBreakpoint'
 import { usePayeeOptions } from '@/composables/usePayeeOptions'
 import { useToday } from '@/composables/useToday'
 import { errorMessage } from '@/lib/api'
-import { money } from '@/lib/format'
+import { money, shortDate } from '@/lib/format'
 import { checkLines, partLines, type PartLine } from '@/lib/parts'
 import { currentLedger, lapi } from '@/lib/ledger'
 import { couldBePaidBack, couldBeRefund } from '@/lib/links'
 import { titleOf } from '@/lib/payee'
-import { namesAccount, sideTotal, transferAmount } from '@/lib/transfer'
+import { namesAccount, sideTotal, transferAmount, transferChoice, transferChoiceFields, type TransferChoice } from '@/lib/transfer'
 import { MOVE_SPLIT, SHARES_OVER, sharedNote, splitHeading as splitHeadingOf, splitLock } from '@/lib/sharing'
 import { cn } from '@/lib/utils'
 import { useUiStore, type QuickAddDefaults } from '@/stores/ui'
@@ -179,6 +180,9 @@ const otherEnds = [
   { value: 'payee', label: 'With a payee' },
 ] as const
 watch(otherEnd, (v) => v === 'payee' && (transferAccountId.value = null))
+/** The line you chose in the list of records that could be its other side, null until you do. Another account starts over. */
+const picked = ref<TransferChoice | null>(null)
+watch(transferAccountId, () => (picked.value = null))
 /** A transfer with an account has no payee to ask for. A new one gets TRANSFER_PAYEE, which lists show as "Transfer to Savings". One that exists keeps its own. */
 const payeeHidden = computed(() => kind.value === 'transfer' && otherEnd.value === 'account')
 /** The side this transaction's account is on: From (out) or To (in). One that exists starts as its amount says. */
@@ -269,6 +273,7 @@ function reset(keep = false) {
   }
   errors.value = {}
   overwrite.value = false
+  picked.value = null
   initial.value = fields()
   fillPair()
   // An existing one already has its suggestion (from when it came in): it's shown, not asked again.
@@ -277,7 +282,7 @@ function reset(keep = false) {
 
 /** The fields, to tell whether you changed anything since it opened. */
 const fields = () =>
-  JSON.stringify([kind.value, amountText.value, payee.value, name.value, categoryId.value, accountId.value, transferAccountId.value, otherEnd.value, date.value, time.value, tags.value, notes.value, parts.value, kind.value === 'transfer' && direction.value, feeText])
+  JSON.stringify([kind.value, amountText.value, payee.value, name.value, categoryId.value, accountId.value, transferAccountId.value, otherEnd.value, date.value, time.value, tags.value, notes.value, parts.value, kind.value === 'transfer' && direction.value, feeText, chosen.value])
 const initial = ref('')
 const dirty = computed(() => !!initial.value && fields() !== initial.value)
 watch(dirty, (d) => (ui.editorDirty = d), { immediate: true })
@@ -435,10 +440,28 @@ const sides = computed(() => {
   const other = { key: 'pair' as const, label: ownIn.value ? 'From' : 'To', fees: feesAllowed.value && !!otherAccount.value, total: transfer.value?.other ?? null }
   return ownIn.value ? [other, own] : [own, other]
 })
+/** The other side's fee and discount as saving sends them, or neither. */
+const pairFees = () => {
+  const f = feeFields()
+  return { feeMinor: f.pairFeeMinor, discountMinor: f.pairDiscountMinor }
+}
+// The records in the other account that could be its other side, for the transfer as it's typed.
+// A row of a split between ledgers keeps the side it has.
+const candidateQuery = computed(() => {
+  const [other, t] = [otherAccount.value, transfer.value]
+  if (!other || split.value || !accountId.value || !t || t.amount <= 0 || !date.value) return null
+  return { accountId: other.id, ownAccountId: accountId.value, amountMinor: t.amount, side: ownIn.value ? ('out' as const) : ('in' as const), date: date.value, ...pairFees(), exceptId: editing.value?.id }
+})
+const candidates = useTransferCandidates(candidateQuery)
+const offered = computed(() => (candidateQuery.value ? (candidates.data.value ?? []) : []))
+const choice = computed(() => transferChoice(offered.value, picked.value))
+/** The line that's on, when it isn't the one the list starts on: a change of yours. */
+const chosen = computed(() => (choice.value === transferChoice(offered.value, null) ? null : choice.value))
 /** Saving deletes its other side, a record entered in the app, when the two stop being one transfer: the account it's in. */
 const deletesOther = computed(() => {
   const p = pair.data.value
-  if (!p || p.id !== editing.value?.transferPairId || p.origin !== 'manual' || keptPair.value) return null
+  const stays = keptPair.value && (!offered.value.length || choice.value === 'new' || choice.value === p?.id)
+  if (!p || p.id !== editing.value?.transferPairId || p.origin !== 'manual' || stays) return null
   return accountsById.value.get(p.accountId)?.name ?? 'the other account'
 })
 /** The category of a new transfer to or from outside the app: Transfer, or the first one left out of totals. */
@@ -579,7 +602,7 @@ const nameChanged = computed(() => (name.value.trim() || null) !== (editing.valu
  * A transfer's fees and discounts as the server takes them. The other side's only when you gave it
  * some or it's there already: left out, a record found in that account keeps its own.
  */
-function feeFields() {
+function feeFields(): { transferFeeMinor?: number; transferDiscountMinor?: number; pairFeeMinor?: number; pairDiscountMinor?: number } {
   const f = fees.value
   if (!f) return {}
   // Accounts in two currencies: a fee or discount it had goes, or the server refuses the other account.
@@ -599,6 +622,10 @@ async function save(addAnother = false): Promise<boolean> {
   const overwritten = overwrites()
   if (overwritten && !(await askOverwrite(overwritten))) return false
   try {
+    // The list as it is for what's typed now, not the one shown while that was read. Unread, it isn't saved: the app would pick with no list shown.
+    const unread = !!candidateQuery.value && (candidates.isPlaceholderData.value || !candidates.data.value)
+    const list = unread ? (await candidates.refetch({ throwOnError: true })).data ?? [] : offered.value
+    const side = kind.value === 'transfer' ? transferChoiceFields(list, transferChoice(list, picked.value), keptPair.value?.origin === 'manual') : {}
     try {
       localStorage.setItem(LAST_ACCOUNT, String(accountId.value))
     } catch {
@@ -623,9 +650,10 @@ async function save(addAnother = false): Promise<boolean> {
         ...(kind.value === 'transfer'
           ? {
               ...(transferAccountId.value
-                ? transferAccountId.value !== before.transferAccountId || before.transferWaiting ? { transferAccountId: transferAccountId.value } : {}
+                ? transferAccountId.value !== before.transferAccountId || before.transferWaiting || side.transferNew ? { transferAccountId: transferAccountId.value } : {}
                 : wasOutside ? { categoryId: before.categoryId } : { transferAccountId: null }),
               ...feeFields(),
+              ...side,
             }
           : parts.value
             ? partsChanged(before) ? { parts: partsInput() } : {}
@@ -661,7 +689,7 @@ async function save(addAnother = false): Promise<boolean> {
       notes: notes.value.trim() || null,
       tags: tags.value,
       transferAccountId: kind.value === 'transfer' ? transferAccountId.value : null,
-      ...(kind.value === 'transfer' ? feeFields() : {}),
+      ...(kind.value === 'transfer' ? { ...feeFields(), ...side } : {}),
       ...(kind.value !== 'transfer' && parts.value ? { parts: partsInput() } : {}),
     })
     toast.success(`Added ${formatMoney(created.amountMinor)} · ${titleOf(created)}`, {
@@ -899,6 +927,23 @@ const kinds: Array<{ value: Kind; label: string }> = [
               <p class="text-xs text-muted-foreground">Someone outside the app, so no record is added on this side.</p>
             </template>
             <p v-if="errors.transfer" class="text-xs text-destructive">{{ errors.transfer }}</p>
+            <!-- The records there that could be its other side, and a last line for none of them. -->
+            <fieldset v-if="otherAccount && offered.length" class="grid min-w-0 gap-1">
+              <legend class="mb-1 text-xs text-muted-foreground">The other side in {{ otherAccount.name }}</legend>
+              <div class="grid max-h-36 min-w-0 overflow-y-auto">
+                <label v-for="c in offered" :key="c.transaction.id" class="flex min-w-0 items-center gap-2 py-1 text-sm">
+                  <input type="radio" name="tx-other-side" class="shrink-0 accent-primary" :checked="choice === c.transaction.id" @change="picked = c.transaction.id" />
+                  <span class="shrink-0 text-muted-foreground">{{ shortDate(c.transaction.date, today) }}</span>
+                  <span class="min-w-0 flex-1 truncate">{{ titleOf(c.transaction) }}</span>
+                  <span v-if="c.transaction.status === 'pending'" class="shrink-0 text-xs text-muted-foreground">Pending</span>
+                  <span class="shrink-0 tabular">{{ formatMoney(c.transaction.amountMinor, c.transaction.currency) }}</span>
+                </label>
+              </div>
+              <label class="flex items-center gap-2 py-1 text-sm">
+                <input type="radio" name="tx-other-side" class="shrink-0 accent-primary" :checked="choice === 'new'" @change="picked = 'new'" />
+                {{ otherAccount.bank ? 'Wait for the bank’s record' : 'A new record' }}
+              </label>
+            </fieldset>
             <p v-if="editing?.transferWaiting && otherAccount && otherAccount.id === editing.transferAccountId" class="text-xs text-muted-foreground">
               Waiting for the other side from {{ otherAccount.name }}
             </p>

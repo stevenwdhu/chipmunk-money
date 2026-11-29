@@ -121,8 +121,12 @@ const transferFields = {
   transferDiscount: fee.describe('In dollars: this side’s discount. See `transferFee`.'),
   pairFee: fee.describe('In dollars: the other side’s fee, when `transferAccount` names its account.'),
   pairDiscount: fee.describe('In dollars: the other side’s discount.'),
+  transferPair: z.number().int().optional().describe('The id of the record in the other account that is this transfer’s other side, when the app would pick the wrong one. It must fit (the other direction, the same amount, within 31 days, in any category). `transferAccount` can be left out.'),
+  transferNew: z.boolean().optional().describe('true: none of the records in `transferAccount` is its other side. It waits for the bank’s record when that account is synced, and otherwise the record is added there.'),
 }
-const transferBody = (t: { transferFee?: number; transferDiscount?: number; pairFee?: number; pairDiscount?: number }) => ({
+const transferBody = (t: { transferFee?: number; transferDiscount?: number; pairFee?: number; pairDiscount?: number; transferPair?: number; transferNew?: boolean }) => ({
+  transferPairId: t.transferPair,
+  transferNew: t.transferNew,
   transferFeeMinor: t.transferFee === undefined ? undefined : toMinor(t.transferFee),
   transferDiscountMinor: t.transferDiscount === undefined ? undefined : toMinor(t.transferDiscount),
   pairFeeMinor: t.pairFee === undefined ? undefined : toMinor(t.pairFee),

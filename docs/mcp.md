@@ -310,6 +310,8 @@ No arguments.
 | `transferDiscount` | number | optional | In dollars: this side’s discount. See `transferFee`. |
 | `pairFee` | number | optional | In dollars: the other side’s fee, when `transferAccount` names its account. |
 | `pairDiscount` | number | optional | In dollars: the other side’s discount. |
+| `transferPair` | number | optional | The id of the record in the other account that is this transfer’s other side, when the app would pick the wrong one. It must fit (the other direction, the same amount, within 31 days, in any category). `transferAccount` can be left out. |
+| `transferNew` | boolean | optional | true: none of the records in `transferAccount` is its other side. It waits for the bank’s record when that account is synced, and otherwise the record is added there. |
 
 #### `link_transactions`
 

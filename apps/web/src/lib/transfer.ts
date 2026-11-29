@@ -1,4 +1,4 @@
-import { formatMoney, type Transaction } from '@chipmunk/shared'
+import { formatMoney, type Transaction, type TransferCandidate } from '@chipmunk/shared'
 
 /**
  * A transfer has one amount and two sides. Each side has its own fee and discount, and a total:
@@ -76,4 +76,28 @@ export function editorDescription(tx: Transaction | null) {
   const fee = tx && note ? ` ${formatMoney(Math.abs(tx.amountMinor), tx.currency)} ${note}.` : ''
   if (!tx?.transferPairId) return `Amounts are in CAD.${fee}`
   return `${tx.transferMatched ? 'One side of a transfer. A side from a bank or a file keeps its own details.' : 'Changes apply to both sides of the transfer.'}${fee}`
+}
+
+/** A line of the list of a transfer's other sides: a record's id, or the last line (a new record, or the bank's to wait for). */
+export type TransferChoice = number | 'new'
+type Offered = { transaction: Pick<Transaction, 'id'> } & Pick<TransferCandidate, 'auto' | 'current'>
+
+/**
+ * The line that's on: yours (`picked`) while it's still offered, else the other side it has now, else
+ * the one the app picks by itself, else the last line.
+ */
+export function transferChoice(candidates: Offered[], picked: TransferChoice | null): TransferChoice {
+  if (picked === 'new' || candidates.some((c) => c.transaction.id === picked)) return picked!
+  return (candidates.find((c) => c.current) ?? candidates.find((c) => c.auto))?.transaction.id ?? 'new'
+}
+
+/**
+ * What saving sends for the line that's on. Nothing with no candidates (the app picks, as before),
+ * for the other side it has already, and for the last line when its other side there was entered in
+ * the app (`keepsEntered`), which is that new record. `transferNew` goes with `transferAccountId`.
+ */
+export function transferChoiceFields(candidates: Offered[], choice: TransferChoice, keepsEntered: boolean): { transferPairId?: number; transferNew?: true } {
+  if (!candidates.length) return {}
+  if (choice === 'new') return keepsEntered ? {} : { transferNew: true }
+  return candidates.some((c) => c.current && c.transaction.id === choice) ? {} : { transferPairId: choice }
 }

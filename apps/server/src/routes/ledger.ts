@@ -107,6 +107,8 @@ import {
   transactionCreateSchema,
   transactionPageSchema,
   transactionDaysQuerySchema,
+  transferCandidatesQuerySchema,
+  transferCandidateSchema,
   transactionDaysSchema,
   transactionQuerySchema,
   transactionSchema,
@@ -299,6 +301,19 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       response: transactionDaysSchema,
     },
     (c, { query }) => txs.listTransactionDays(c.var.ctx, query),
+  )
+  r.get(
+    '/transactions/transfer-candidates',
+    {
+      ...tx,
+      scope: 'read',
+      summary: 'Find the records that could be a transfer’s other side',
+      description:
+        'For a transfer as it is typed, saved or not: the records in the other account that could be its other side. Not deleted, the other direction, the same transfer amount (each record’s own fee and discount counted, or the ones given), within 31 days, in any category, not another transfer’s side, not split, linked or a recurring item’s payment. The nearest date first, up to 20. `auto` is the one the app picks by itself when none is chosen, and `current` the other side it has now, which is always listed. Choose one with `transferPairId` on POST /transactions or PATCH /transactions/{id}, or none of them with `transferNew`.',
+      query: transferCandidatesQuerySchema,
+      response: z.array(transferCandidateSchema),
+    },
+    (c, { query }) => txs.listTransferCandidates(c.var.ctx, query),
   )
   r.get(
     '/transactions/span',
