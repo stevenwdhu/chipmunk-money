@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { recurringCreateSchema, transactionCreateSchema, transferCandidatesQuerySchema } from '@chipmunk/shared'
-import { categoryId, makeAccount, testLedger, testStorage } from '../test/helpers'
+import { categoryId, fileLegacy, makeAccount, testLedger, testStorage } from '../test/helpers'
 import { addTx } from '../test/transaction-twins'
 import { deleteAccount } from './accounts'
 import { applyRemoteTransactions } from './bank/apply'
@@ -8,9 +8,9 @@ import { setCategoryEnabled } from './categories'
 import { setParts } from './category-splits'
 import { setLinks } from './links'
 import { matchTransactions } from './matching'
-import { addPayment, createRecurring } from './recurring'
+import { addPayment, createRecurring, getRecurring, updateRecurring } from './recurring'
 import { periodSummary } from './reports'
-import { bulkUpdate, createTransaction, deleteTransaction, getTransaction, listTransferCandidates, restoreTransaction, updateTransaction } from './transactions'
+import { bulkUpdate, createTransaction, deleteTransaction, getTransaction, listTransferCandidates, purgeDeleted, restoreTransaction, updateTransaction } from './transactions'
 
 /**
  * Transfers with two sides, each with its own fee and discount (.claude/plans/transfers.md): one
@@ -34,6 +34,11 @@ function world() {
   const transfer = categoryId(ctx, 'Transfer')
   return { storage, ctx, chequing, savings, cash, card, create, bank, get, transfer }
 }
+
+/** Each record's "linked" note (transfer_linked): 1 on both sides of a pair made of two records that were both there. */
+const linked = (w: ReturnType<typeof world>, ...ids: number[]) =>
+  ids.map((id) => w.ctx.q.pluck<number>('SELECT transfer_linked FROM transactions WHERE ledger_id = @ledger AND id = ?', id))
+const count = (w: ReturnType<typeof world>, table = 'transactions') => (w.storage.sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n
 
 describe('making a transfer with another account', () => {
   it('bonds with the row that fits in that account, and both take the transfer category', async () => {
@@ -136,8 +141,9 @@ describe('making a transfer with another account', () => {
     await expect(w.create({ accountId: w.chequing, amountMinor: -10_000, transferAccountId: w.cash, pairFeeMinor: 10_000 })).rejects.toThrow('leave nothing to transfer')
     await expect(w.create({ accountId: w.chequing, amountMinor: -100, transferFeeMinor: 10, categoryId: categoryId(w.ctx, 'Groceries') })).rejects.toThrow('Only a transfer has a fee or a discount.')
     await expect(w.create({ accountId: w.chequing, amountMinor: -100, pairFeeMinor: 10 })).rejects.toThrow('Only a transfer with another account')
-    // A transfer to outside the app has its own fee, and no other side.
-    expect(await w.create({ accountId: w.chequing, amountMinor: -10_100, transferFeeMinor: 100, categoryId: w.transfer })).toMatchObject({ transferFeeMinor: 100, transferAccountId: null, transferPairId: null })
+    // A transfer is with an account: a transfer category alone makes none, with a fee or without.
+    await expect(w.create({ accountId: w.chequing, amountMinor: -10_100, transferFeeMinor: 100, categoryId: w.transfer })).rejects.toThrow('A transfer category is for a transfer between two of your accounts.')
+    await expect(w.create({ accountId: w.chequing, amountMinor: -10_100, transferFeeMinor: 100 })).rejects.toThrow('Only a transfer has a fee or a discount.')
   })
 
   it('leaves reports as they were, fee or no fee', async () => {
@@ -179,89 +185,266 @@ describe('a transfer’s two sides', () => {
     expect(() => updateTransaction(w.ctx, out.id, { accountId: w.cash })).toThrow('A transfer needs two different accounts')
   })
 
-  it('never changes a side from a bank, which the side entered here follows', async () => {
+  it('with one side from a bank: that side’s amount is fixed, the hand-entered side’s can change, and the two must balance', async () => {
     const w = world()
     const arrived = w.bank(w.savings, '2026-09-21', 20_000)
     const out = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings })
-    expect(out.transferPairId).toBe(arrived)
-    updateTransaction(w.ctx, out.id, { amountMinor: -25_000, date: '2026-09-19', status: 'pending' })
-    expect(w.get(arrived)).toMatchObject({ amountMinor: 20_000, date: '2026-09-21', status: 'cleared' })
-    // The bank's side corrected: the one entered here follows it.
-    updateTransaction(w.ctx, arrived, { amountMinor: 21_000, date: '2026-09-22' })
-    expect(w.get(out.id)).toMatchObject({ amountMinor: -21_000, date: '2026-09-22' })
-    // A fee on the bank's side: its total stays, the transfer's amount is worked out, and this side follows.
+    // Two records that were both there, linked: a matched transfer.
+    expect(out).toMatchObject({ transferPairId: arrived, transferMatched: true, transferEntered: false })
+    expect(linked(w, out.id, arrived)).toEqual([1, 1])
+    // Each record keeps its own date, status and name.
+    updateTransaction(w.ctx, out.id, { date: '2026-09-19', status: 'pending', name: 'Saving' })
+    expect(w.get(arrived)).toMatchObject({ amountMinor: 20_000, date: '2026-09-21', status: 'cleared', name: null })
+    updateTransaction(w.ctx, arrived, { date: '2026-09-22', name: 'From chequing' })
+    expect(w.get(out.id)).toMatchObject({ date: '2026-09-19', name: 'Saving', amountMinor: -20_000 })
+    // The bank's side's amount can't be changed by a request, and nothing else of the request is saved.
+    expect(() => updateTransaction(w.ctx, arrived, { amountMinor: 21_000, notes: 'changed' })).toThrow(
+      'The Savings side is from a bank or a file, so its amount can’t be changed. Change the Chequing side’s amount, or set a fee or a discount.',
+    )
+    expect(w.get(arrived)).toMatchObject({ amountMinor: 20_000, notes: null, correctedAt: null })
+    // The hand-entered side's can, when the two still balance.
+    expect(() => updateTransaction(w.ctx, out.id, { amountMinor: -25_000, notes: 'changed' })).toThrow(
+      'The two sides are $50.00 apart: $250.00 leaves Chequing and $200.00 reaches Savings, with each side’s fee and discount counted.',
+    )
+    expect(w.get(out.id)).toMatchObject({ amountMinor: -20_000, notes: null })
+    expect(updateTransaction(w.ctx, out.id, { amountMinor: -20_300, transferFeeMinor: 300 })).toMatchObject({ amountMinor: -20_300, transferFeeMinor: 300 })
+    expect(() => updateTransaction(w.ctx, out.id, { transferFeeMinor: 0, amountMinor: -20_300 })).toThrow('The two sides are $3.00 apart')
+    // A fee on the bank's side, set from either side: its total stays, and the hand-entered side follows when its amount isn't sent.
     updateTransaction(w.ctx, out.id, { pairFeeMinor: 500 })
-    expect(w.get(arrived)).toMatchObject({ amountMinor: 21_000, transferFeeMinor: 500 })
-    expect(w.get(out.id).amountMinor).toBe(-21_500)
+    expect(w.get(arrived)).toMatchObject({ amountMinor: 20_000, transferFeeMinor: 500 })
+    expect(w.get(out.id)).toMatchObject({ amountMinor: -20_800, transferFeeMinor: 300 })
+    updateTransaction(w.ctx, arrived, { transferFeeMinor: 0, transferDiscountMinor: 1_000 })
+    expect(w.get(arrived)).toMatchObject({ amountMinor: 20_000, transferFeeMinor: 0, transferDiscountMinor: 1_000 })
+    expect(w.get(out.id).amountMinor).toBe(-19_300)
+    // Its own fee alone: it follows the bank's side too.
+    expect(updateTransaction(w.ctx, out.id, { transferFeeMinor: 0 }).amountMinor).toBe(-19_000)
+    // The bank's side went the way the bank says.
+    expect(() => updateTransaction(w.ctx, out.id, { amountMinor: 19_000 })).toThrow(/can’t go the other way/)
+    // Nothing of the amounts touched: a pair a sync left unbalanced holds nothing up.
+    w.ctx.q.run('UPDATE transactions SET amount_minor = 23_000 WHERE ledger_id = @ledger AND id = ?', arrived)
+    expect(updateTransaction(w.ctx, out.id, { notes: 'still saved' }).notes).toBe('still saved')
+    expect(updateTransaction(w.ctx, arrived, { categoryId: categoryId(w.ctx, 'Savings & investments') }).categoryId).toBe(categoryId(w.ctx, 'Savings & investments'))
+    expect(() => updateTransaction(w.ctx, out.id, { transferDiscountMinor: 100, amountMinor: -19_000 })).toThrow('The two sides are $29.00 apart: $191.00 leaves Chequing and $220.00 reaches Savings')
   })
 
-  it('unbonds: a side entered here is deleted, a side from a bank stays and is never bonded again', async () => {
+  it('with both sides from a bank: no amount can be changed, a fee or a discount can on either side, and they must balance', () => {
     const w = world()
-    // Back to an expense: the record the app added goes, and can be restored.
+    // $100.00 left chequing, and $98.50 reached savings.
+    const out = w.bank(w.chequing, '2026-09-20', -10_000, 'Transfer')
+    const into = w.bank(w.savings, '2026-09-21', 9_850, 'Transfer')
+    w.ctx.q.run('UPDATE transactions SET transfer_fee_minor = 150 WHERE ledger_id = @ledger AND id = ?', into)
+    expect(matchTransactions(w.ctx).transfers).toBe(1)
+    expect(w.get(out)).toMatchObject({ transferPairId: into, transferMatched: true, transferEntered: false })
+    expect(linked(w, out, into)).toEqual([1, 1])
+    for (const id of [out, into]) {
+      expect(() => updateTransaction(w.ctx, id, { amountMinor: id === out ? -9_850 : 10_000 })).toThrow(
+        'Both sides of this transfer are from a bank or a file, so neither amount can be changed. Set a fee or a discount on a side instead.',
+      )
+    }
+    expect(w.get(out).amountMinor).toBe(-10_000)
+    expect(w.get(into).amountMinor).toBe(9_850)
+    // The fee moved to the side that leaves: still balanced. Neither total follows.
+    expect(() => updateTransaction(w.ctx, into, { transferFeeMinor: 0 })).toThrow('The two sides are $1.50 apart: $100.00 leaves Chequing and $98.50 reaches Savings')
+    updateTransaction(w.ctx, into, { transferFeeMinor: 0, pairFeeMinor: 150 })
+    expect(w.get(out)).toMatchObject({ amountMinor: -10_000, transferFeeMinor: 150 })
+    expect(w.get(into)).toMatchObject({ amountMinor: 9_850, transferFeeMinor: 0 })
+    updateTransaction(w.ctx, out, { transferFeeMinor: 200, transferDiscountMinor: 50 })
+    expect(() => updateTransaction(w.ctx, out, { transferDiscountMinor: 0 })).toThrow('The two sides are $0.50 apart')
+    expect(() => updateTransaction(w.ctx, out, { pairDiscountMinor: 10 })).toThrow('The two sides are $0.10 apart')
+    // Dates, notes and the category are each record's to change. The category is the transfer's.
+    updateTransaction(w.ctx, out, { date: '2026-09-19', notes: 'mine' })
+    expect(w.get(into)).toMatchObject({ date: '2026-09-21', notes: null })
+    // A sync left the two unbalanced. A save that sends the amount and the fees as they are (a form does) isn't held up. One that changes any is.
+    w.ctx.q.run('UPDATE transactions SET amount_minor = 9_900 WHERE ledger_id = @ledger AND id = ?', into)
+    const asItIs = { amountMinor: -10_000, transferFeeMinor: 200, transferDiscountMinor: 50, pairFeeMinor: 0, pairDiscountMinor: 0 }
+    expect(updateTransaction(w.ctx, out, { ...asItIs, notes: 'saved' }).notes).toBe('saved')
+    expect(() => updateTransaction(w.ctx, out, { ...asItIs, transferFeeMinor: 100 })).toThrow('The two sides are $0.50 apart')
+    expect(() => updateTransaction(w.ctx, out, { ...asItIs, pairFeeMinor: 10 })).toThrow('The two sides are $0.60 apart')
+  })
+
+  it('keeps a bank side’s amount in the request that makes it a transfer or moves it to another account, and while it waits', () => {
+    const w = world()
+    const fixed = 'The Chequing side is from a bank or a file, so its amount can’t be changed. Set a fee or a discount instead.'
+    const row = w.bank(w.chequing, '2026-09-20', -20_000)
+    expect(() => updateTransaction(w.ctx, row, { transferAccountId: w.cash, amountMinor: -25_000 })).toThrow(fixed)
+    expect(w.get(row)).toMatchObject({ amountMinor: -20_000, transferPairId: null, correctedAt: null })
+    const made = updateTransaction(w.ctx, row, { transferAccountId: w.cash, amountMinor: -20_000 })
+    expect(() => updateTransaction(w.ctx, row, { transferAccountId: w.card, amountMinor: -26_000 })).toThrow(fixed)
+    expect(w.get(row)).toMatchObject({ amountMinor: -20_000, transferPairId: made.transferPairId })
+    const other = w.bank(w.cash, '2026-09-20', 20_000)
+    expect(() => updateTransaction(w.ctx, row, { transferPairId: other, amountMinor: -20_000 - 1 })).toThrow(fixed)
+    // Waiting for its other side from the bank.
+    const waiting = w.bank(w.chequing, '2026-09-21', -30_000)
+    expect(updateTransaction(w.ctx, waiting, { transferAccountId: w.savings })).toMatchObject({ transferWaiting: true })
+    expect(() => updateTransaction(w.ctx, waiting, { amountMinor: -31_000 })).toThrow(fixed)
+    // No transfer any more after the request: its amount is corrected as any bank record's is.
+    expect(updateTransaction(w.ctx, waiting, { transferAccountId: null, amountMinor: -31_000 })).toMatchObject({ amountMinor: -31_000, transferWaiting: false, categoryId: null })
+  })
+
+  it('ends when the bank removes its side: the other side is uncategorized again, or goes too when the app added it', () => {
+    const w = world()
+    const sent = (remoteId: string, amountMinor: number) => ({ remoteId, date: '2026-09-20', amountMinor, payee: 'DEPOSIT', description: 'DEPOSIT', pending: true, raw: {} })
+    applyRemoteTransactions(w.ctx, w.storage.ctxOf, w.savings, [sent('s1', 20_000), sent('s2', 5_000)], { removed: [], floor: null }, 'plaid')
+    const row = (id: number) =>
+      w.ctx.q.get('SELECT deleted_at IS NOT NULL AS deleted, transfer_pair_id AS pair, transfer_account_id AS account, category_id AS category, transfer_fee_minor AS fee FROM transactions WHERE ledger_id = @ledger AND id = ?', id)
+    const [s1, s2] = ['s1', 's2'].map((x) => w.ctx.q.pluck<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND external_id = ?', x)!)
+    // One linked with a record that was there, with a fee. One with a record the app added in Cash.
+    const there = w.bank(w.chequing, '2026-09-20', -20_100)
+    expect(updateTransaction(w.ctx, there, { transferPairId: s1!, transferFeeMinor: 100 })).toMatchObject({ transferPairId: s1, categoryId: w.transfer })
+    updateTransaction(w.ctx, s1!, { transferFeeMinor: 50, pairFeeMinor: 50 })
+    const added = updateTransaction(w.ctx, s2!, { transferAccountId: w.cash }).transferPairId!
+    expect(w.get(added)).toMatchObject({ origin: 'manual', transferEntered: false })
+
+    const gone = { removed: [{ remoteId: 's1' }, { remoteId: 's2' }], floor: null }
+    expect(applyRemoteTransactions(w.ctx, w.storage.ctxOf, w.savings, [], gone, 'plaid')).toMatchObject({ removed: 2 })
+    const free = { pair: null, account: null, category: null, fee: 0 }
+    expect(row(s1!)).toEqual({ deleted: 1, ...free })
+    expect(row(there)).toEqual({ deleted: 0, ...free })
+    expect(row(s2!)).toEqual({ deleted: 1, ...free })
+    expect(row(added)).toEqual({ deleted: 1, ...free })
+    // The record that stays is an expense again, and counts.
+    expect(periodSummary(w.ctx, '2026-09-01', '2026-09-30').spentMinor).toBe(20_100)
+  })
+
+  it('keeps a hand-entered side that was there before the bank’s record, in a pair from before pairs said how they were made', async () => {
+    const w = world()
+    // As v0.5.0 left it: you entered your side in Cash, the bank's record came later and was bonded to it. No note on the pair (transfer_linked 0).
+    const mine = (await w.create({ accountId: w.cash, amountMinor: -5_000 })).id
+    applyRemoteTransactions(w.ctx, w.storage.ctxOf, w.savings, [{ remoteId: 's1', date: '2026-09-20', amountMinor: 5_000, payee: 'DEPOSIT', description: 'DEPOSIT', pending: true, raw: {} }], { removed: [], floor: null }, 'plaid')
+    const banks = w.ctx.q.pluck<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND external_id = ?', 's1')!
+    w.ctx.q.run("UPDATE transactions SET created_at = '2026-09-19T10:00:00.000Z' WHERE ledger_id = @ledger AND id = ?", mine)
+    w.ctx.q.run("UPDATE transactions SET created_at = '2026-09-20T10:00:00.000Z' WHERE ledger_id = @ledger AND id = ?", banks)
+    w.ctx.q.run('UPDATE transactions SET transfer_pair_id = ?, category_id = ?, transfer_linked = 0 WHERE ledger_id = @ledger AND id = ?', banks, w.transfer, mine)
+    w.ctx.q.run('UPDATE transactions SET transfer_pair_id = ?, category_id = ?, transfer_linked = 0 WHERE ledger_id = @ledger AND id = ?', mine, w.transfer, banks)
+    // Two records and a link, from either side: neither goes with the other.
+    expect(w.get(banks)).toMatchObject({ transferPairAdded: false, transferEntered: false })
+    expect(w.get(mine)).toMatchObject({ transferPairAdded: false, transferEntered: false })
+
+    // The bank drops its record: yours stays, an expense again.
+    expect(applyRemoteTransactions(w.ctx, w.storage.ctxOf, w.savings, [], { removed: [{ remoteId: 's1' }], floor: null }, 'plaid')).toMatchObject({ removed: 1 })
+    expect(w.ctx.q.get('SELECT deleted_at IS NOT NULL AS deleted, transfer_pair_id AS pair FROM transactions WHERE ledger_id = @ledger AND id = ?', mine)).toEqual({ deleted: 0, pair: null })
+  })
+
+  it('unlinks: an entered transfer’s other side is deleted, a matched one’s records both stay with no category and are never linked again', async () => {
+    const w = world()
+    const groceries = categoryId(w.ctx, 'Groceries')
+    // Entered: back to an expense, and the record the app added goes. It can be restored, as an income with no category.
     const out = await w.create({ accountId: w.chequing, amountMinor: -10_100, transferAccountId: w.cash, transferFeeMinor: 100 })
     const added = out.transferPairId!
-    const groceries = categoryId(w.ctx, 'Groceries')
+    expect(out).toMatchObject({ transferEntered: true, transferMatched: false })
+    expect(linked(w, out.id, added)).toEqual([0, 0])
     expect(updateTransaction(w.ctx, out.id, { categoryId: groceries })).toMatchObject({
       transferPairId: null,
       transferAccountId: null,
       transferWaiting: false,
+      transferEntered: false,
       transferFeeMinor: 0,
       categoryId: groceries,
       amountMinor: -10_100,
     })
     expect(() => w.get(added)).toThrow('Transaction not found')
-    expect(restoreTransaction(w.ctx, added)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: w.transfer })
+    expect(restoreTransaction(w.ctx, added)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: null })
+    // The other ways of saying it leave the edited side with no category: it can't keep a transfer category.
+    for (const how of [{ transferPairId: null }, { transferAccountId: null }, { categoryId: null }]) {
+      const made = await w.create({ accountId: w.chequing, amountMinor: -4_000, transferAccountId: w.cash })
+      expect(updateTransaction(w.ctx, made.id, how)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: null, categorySource: null })
+      expect(() => w.get(made.transferPairId!)).toThrow('Transaction not found')
+      expect(count(w, 'transfer_rejections')).toBe(0)
+    }
 
-    // A bank's side stays, with its category, and the two are remembered as not a transfer.
+    // Matched: the bank's record stays, both have no category, and the two are remembered as not a transfer.
     const arrived = w.bank(w.savings, '2026-09-21', 20_000)
-    const sent = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings })
+    const sent = await w.create({ accountId: w.chequing, amountMinor: -20_100, transferAccountId: w.savings, transferFeeMinor: 100 })
     expect(sent.transferPairId).toBe(arrived)
-    expect(updateTransaction(w.ctx, sent.id, { transferPairId: null })).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: w.transfer })
-    expect(w.get(arrived)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: w.transfer })
+    expect(updateTransaction(w.ctx, sent.id, { transferPairId: null })).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: null, transferFeeMinor: 0, amountMinor: -20_100 })
+    expect(w.get(arrived)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: null, categorySource: null, needsReview: false })
+    expect(linked(w, sent.id, arrived)).toEqual([0, 0])
+    // The pair, and the bank's record by itself (it's never marked as looking like a transfer afterwards).
+    expect(count(w, 'transfer_rejections')).toBe(2)
     expect(matchTransactions(w.ctx).transfers).toBe(0)
     // Named again by you, the row that is there is its other side again: only the matching goes by what was said before.
-    expect(updateTransaction(w.ctx, sent.id, { transferAccountId: w.savings })).toMatchObject({ transferPairId: arrived, transferWaiting: false })
+    expect(updateTransaction(w.ctx, sent.id, { transferAccountId: w.savings, transferFeeMinor: 100 })).toMatchObject({ transferPairId: arrived, transferWaiting: false, categoryId: w.transfer })
+    // `transferAccountId: null` says the same as `transferPairId: null`, and an expense category ends it with that category.
+    expect(updateTransaction(w.ctx, sent.id, { transferAccountId: null })).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: null })
+    expect(w.get(arrived)).toMatchObject({ transferPairId: null, categoryId: null })
+    updateTransaction(w.ctx, sent.id, { transferAccountId: w.savings, transferFeeMinor: 100 })
+    expect(updateTransaction(w.ctx, arrived, { categoryId: categoryId(w.ctx, 'Salary') })).toMatchObject({ transferPairId: null, categoryId: categoryId(w.ctx, 'Salary') })
+    expect(w.get(sent.id)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: null })
 
-    // To another account: the old other side goes, and the new account gets the record.
-    const moved = await w.create({ accountId: w.chequing, amountMinor: -3_000, transferAccountId: w.cash })
+    // Matched, with a hand-entered side the app added for a bank's record: that one has no meaning alone, and goes.
+    const charge = w.bank(w.chequing, '2026-09-12', -3_000)
+    const toCash = updateTransaction(w.ctx, charge, { transferAccountId: w.cash })
+    const cashSide = toCash.transferPairId!
+    expect(toCash).toMatchObject({ transferMatched: true, transferEntered: false })
+    expect(linked(w, charge, cashSide)).toEqual([0, 0])
+    expect(updateTransaction(w.ctx, charge, { transferPairId: null })).toMatchObject({ transferPairId: null, categoryId: null })
+    expect(() => w.get(cashSide)).toThrow('Transaction not found')
+    // Unlinked from the added side itself: the edited record stays, and the bank's does too.
+    const again = updateTransaction(w.ctx, charge, { transferAccountId: w.cash, transferNew: true }).transferPairId!
+    expect(updateTransaction(w.ctx, again, { transferPairId: null })).toMatchObject({ transferPairId: null, categoryId: null })
+    expect(w.get(charge)).toMatchObject({ transferPairId: null, categoryId: null })
+
+    // To another account: the old other side the app added goes, and the new account gets the record, in the same category.
+    const moved = await w.create({ accountId: w.chequing, amountMinor: -3_000, transferAccountId: w.cash, categoryId: categoryId(w.ctx, 'Savings & investments') })
     const first = moved.transferPairId!
     const now = updateTransaction(w.ctx, moved.id, { transferAccountId: w.card })
-    expect(now).toMatchObject({ transferAccountId: w.card, transferWaiting: false })
+    expect(now).toMatchObject({ transferAccountId: w.card, transferWaiting: false, categoryId: categoryId(w.ctx, 'Savings & investments') })
     expect(now.transferPairId).not.toBe(first)
     expect(() => w.get(first)).toThrow('Transaction not found')
-    // To outside the app: no other side, still a transfer with its fee.
-    updateTransaction(w.ctx, moved.id, { transferFeeMinor: 50, amountMinor: -3_050 })
-    expect(updateTransaction(w.ctx, moved.id, { transferAccountId: null })).toMatchObject({ transferPairId: null, transferAccountId: null, transferFeeMinor: 50, categoryId: now.categoryId })
-    expect(() => w.get(now.transferPairId!)).toThrow('Transaction not found')
+    expect(w.get(now.transferPairId!).categoryId).toBe(categoryId(w.ctx, 'Savings & investments'))
   })
 
-  it('deletes and restores: two sides entered here together, a bank’s side with the one entered here, and a bank’s side stays', async () => {
+  it('deletes and restores: an entered transfer as one thing, a matched transfer’s side alone', async () => {
     const w = world()
     const out = await w.create({ accountId: w.chequing, amountMinor: -6_000, transferAccountId: w.cash })
     deleteTransaction(w.ctx, out.id)
     expect(() => w.get(out.transferPairId!)).toThrow('Transaction not found')
-    expect(restoreTransaction(w.ctx, out.transferPairId!)).toMatchObject({ transferPairId: out.id })
-    expect(w.get(out.id).transferPairId).toBe(out.transferPairId)
+    expect(restoreTransaction(w.ctx, out.transferPairId!)).toMatchObject({ transferPairId: out.id, transferEntered: true })
+    expect(w.get(out.id)).toMatchObject({ transferPairId: out.transferPairId, categoryId: w.transfer })
+    // From the other side too.
+    deleteTransaction(w.ctx, out.transferPairId!)
+    expect(() => w.get(out.id)).toThrow('Transaction not found')
+    expect(restoreTransaction(w.ctx, out.id).transferPairId).toBe(out.transferPairId)
 
-    // The bank's side deleted: the one entered here goes with it, and comes back with it.
+    // Matched, two records that were both there. The bank's side deleted: the other stays, unlinked, with no category.
     const arrived = w.bank(w.savings, '2026-09-21', 20_000)
     const sent = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings })
+    expect(sent.transferPairId).toBe(arrived)
     deleteTransaction(w.ctx, arrived)
-    expect(() => w.get(sent.id)).toThrow('Transaction not found')
-    expect(restoreTransaction(w.ctx, arrived)).toMatchObject({ transferPairId: sent.id })
-    expect(w.get(sent.id)).toMatchObject({ transferPairId: arrived, transferAccountId: w.savings })
-
-    // The side entered here deleted: the bank's stays, a transfer to outside the app.
+    expect(w.get(sent.id)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: null })
+    expect(linked(w, sent.id, arrived)).toEqual([0, 0])
+    // Restored, it's a record of its own, and the matching leaves the two alone.
+    expect(restoreTransaction(w.ctx, arrived)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: null })
+    expect(matchTransactions(w.ctx).transfers).toBe(0)
+    // The hand-entered side deleted: the bank's stays the same way.
+    updateTransaction(w.ctx, sent.id, { transferPairId: arrived })
     deleteTransaction(w.ctx, sent.id)
-    expect(w.get(arrived)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: w.transfer })
-    expect(restoreTransaction(w.ctx, sent.id)).toMatchObject({ transferPairId: null, transferAccountId: null })
+    expect(w.get(arrived)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: null })
+    expect(restoreTransaction(w.ctx, sent.id)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: null })
+
+    // Matched, with a side the app added for a bank's record: deleting the bank's takes it along, and both come back.
+    const charge = w.bank(w.chequing, '2026-09-12', -3_000)
+    const cashSide = updateTransaction(w.ctx, charge, { transferAccountId: w.cash }).transferPairId!
+    deleteTransaction(w.ctx, charge)
+    expect(() => w.get(cashSide)).toThrow('Transaction not found')
+    expect(restoreTransaction(w.ctx, charge)).toMatchObject({ transferPairId: cashSide })
+    // Deleting the added side leaves the bank's record, unlinked.
+    deleteTransaction(w.ctx, cashSide)
+    expect(w.get(charge)).toMatchObject({ transferPairId: null, transferAccountId: null, categoryId: null })
+
+    // Two bank records: either goes alone.
+    const left = w.bank(w.chequing, '2026-09-15', -30_000, 'Transfer')
+    const came = w.bank(w.savings, '2026-09-15', 30_000, 'Transfer')
+    expect(matchTransactions(w.ctx).transfers).toBe(1)
+    deleteTransaction(w.ctx, left)
+    expect(w.get(came)).toMatchObject({ transferPairId: null, categoryId: null })
 
     // One that waits is restored waiting, and bonds if its other side came meanwhile.
     const waiting = await w.create({ accountId: w.chequing, date: '2026-09-10', amountMinor: -7_000, transferAccountId: w.savings })
     deleteTransaction(w.ctx, waiting.id)
-    const came = w.bank(w.savings, '2026-09-11', 7_000)
+    const later = w.bank(w.savings, '2026-09-11', 7_000)
     expect(matchTransactions(w.ctx).transfers).toBe(0)
-    expect(restoreTransaction(w.ctx, waiting.id)).toMatchObject({ transferPairId: came, transferWaiting: false })
+    expect(restoreTransaction(w.ctx, waiting.id)).toMatchObject({ transferPairId: later, transferWaiting: false })
   })
 
   it('refuses what can’t be a transfer, in plain words, and undoes a split into categories', async () => {
@@ -277,15 +460,16 @@ describe('a transfer’s two sides', () => {
     expect(w.get(rent.id).recurringItemId).toBe(item.id)
     expect(() => updateTransaction(w.ctx, rent.id, { transferAccountId: w.cash })).toThrow('Take it off the item first.')
     expect(w.get(rent.id)).toMatchObject({ transferAccountId: null, recurringItemId: item.id })
-    // To outside the app is refused the same way.
-    expect(() => updateTransaction(w.ctx, rent.id, { transferAccountId: null })).toThrow('Take it off the item first.')
-    for (const id of [bill.id, back.id]) expect(() => updateTransaction(w.ctx, id, { transferAccountId: null })).toThrow('It’s linked as a refund or payback')
-    expect(w.get(rent.id)).toMatchObject({ categoryId: groceries, recurringItemId: item.id })
+    // No other account, said of what isn't a transfer: nothing changes.
+    for (const how of [{ transferAccountId: null }, { transferPairId: null }]) {
+      expect(updateTransaction(w.ctx, rent.id, how)).toMatchObject({ categoryId: groceries, recurringItemId: item.id, transferAccountId: null })
+      expect(updateTransaction(w.ctx, back.id, how).links).toHaveLength(1)
+    }
 
     const plain = await w.create({ accountId: w.chequing, amountMinor: -1_000, payee: 'Shop', categoryId: groceries })
     expect(() => updateTransaction(w.ctx, plain.id, { transferAccountId: w.chequing })).toThrow('Pick a different account to transfer to')
     expect(() => updateTransaction(w.ctx, plain.id, { transferAccountId: 9_999 })).toThrow('The transfer account does not exist')
-    expect(() => updateTransaction(w.ctx, plain.id, { transferAccountId: w.cash, categoryId: categoryId(w.ctx, 'Fuel') })).toThrow('A transfer’s category is one left out of totals.')
+    expect(() => updateTransaction(w.ctx, plain.id, { transferAccountId: w.cash, categoryId: categoryId(w.ctx, 'Fuel') })).toThrow('A transfer’s category is a transfer category, like Transfer.')
     expect(() => updateTransaction(w.ctx, plain.id, { transferFeeMinor: 10 })).toThrow('Only a transfer has a fee or a discount.')
     expect(() => updateTransaction(w.ctx, plain.id, { pairFeeMinor: 10 })).toThrow('It has no other side')
     expect(() => deleteTransaction(w.ctx, plain.id)).not.toThrow()
@@ -304,12 +488,17 @@ describe('a transfer’s two sides', () => {
     const w = world()
     const into = await w.create({ accountId: w.savings, amountMinor: 20_000, transferAccountId: w.cash })
     const cashSide = into.transferPairId!
+    expect(into.transferEntered).toBe(true)
     const sent = { remoteId: 's1', date: '2026-09-21', amountMinor: 20_000, payee: 'DEPOSIT', description: 'DEPOSIT', pending: false, raw: {} }
     expect(applyRemoteTransactions(w.ctx, w.storage.ctxOf, w.savings, [sent], { removed: [], floor: null }, 'plaid')).toMatchObject({ added: 0, adopted: 1 })
-    updateTransaction(w.ctx, cashSide, { amountMinor: -25_000 })
-    expect(w.get(into.id)).toMatchObject({ externalId: 's1', amountMinor: 20_000 })
+    // Adopted by the bank, the pair is a matched transfer by itself.
+    expect(w.get(cashSide)).toMatchObject({ transferEntered: false, transferMatched: true })
+    expect(() => updateTransaction(w.ctx, cashSide, { amountMinor: -25_000 })).toThrow('The two sides are $50.00 apart: $250.00 leaves Cash and $200.00 reaches Savings')
+    expect(() => updateTransaction(w.ctx, into.id, { amountMinor: 25_000 })).toThrow('The Savings side is from a bank or a file')
+    updateTransaction(w.ctx, cashSide, { date: '2026-09-18' })
+    expect(w.get(into.id)).toMatchObject({ externalId: 's1', amountMinor: 20_000, date: '2026-09-21' })
     updateTransaction(w.ctx, cashSide, { categoryId: categoryId(w.ctx, 'Groceries') })
-    expect(w.get(into.id)).toMatchObject({ externalId: 's1', transferPairId: null })
+    expect(w.get(into.id)).toMatchObject({ externalId: 's1', transferPairId: null, categoryId: null })
   })
 
   it('follows the bank’s side when a sync changes it, keeping its own fee', async () => {
@@ -326,24 +515,30 @@ describe('a transfer’s two sides', () => {
   it('is left as it is by a bulk category change that would make it an expense', async () => {
     const w = world()
     const out = await w.create({ accountId: w.chequing, amountMinor: -5_000, transferAccountId: w.cash })
-    const outside = await w.create({ accountId: w.chequing, amountMinor: -700, categoryId: w.transfer })
+    const legacy = (await w.create({ accountId: w.chequing, amountMinor: -700 })).id
+    fileLegacy(w.ctx, legacy, 'Transfer')
     const groceries = categoryId(w.ctx, 'Groceries')
-    bulkUpdate(w.ctx, { ids: [out.id, outside.id], categoryId: groceries })
+    bulkUpdate(w.ctx, { ids: [out.id, legacy], categoryId: groceries })
     expect(w.get(out.id)).toMatchObject({ transferPairId: out.transferPairId, categoryId: w.transfer })
     expect(w.get(out.transferPairId!).transferPairId).toBe(out.id)
-    // One to or from outside the app has no other side to lose.
-    expect(w.get(outside.id).categoryId).toBe(groceries)
-    // Another category left out of totals is only a category.
+    // A legacy row has no other side to lose: it's an expense, and takes the category.
+    expect(w.get(legacy).categoryId).toBe(groceries)
+    // Another transfer category is the transfer's: both sides take it.
     const payment = categoryId(w.ctx, 'Credit card payment')
     bulkUpdate(w.ctx, { ids: [out.id], categoryId: payment })
     expect(w.get(out.id)).toMatchObject({ transferPairId: out.transferPairId, categoryId: payment })
+    expect(w.get(out.transferPairId!).categoryId).toBe(payment)
+    // With one that has no other side among them, nothing changes for any.
+    expect(() => bulkUpdate(w.ctx, { ids: [out.id, legacy], categoryId: w.transfer })).toThrow('A transfer category is for a transfer between two of your accounts.')
+    expect(w.get(out.id).categoryId).toBe(payment)
+    expect(w.get(legacy).categoryId).toBe(groceries)
   })
 
-  it('needs a category left out of totals, so a waiting transfer never counts as spending', async () => {
+  it('needs a transfer category, so a waiting transfer never counts as spending', async () => {
     const w = world()
     for (const id of w.ctx.q.column<number>('SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1')) setCategoryEnabled(w.ctx, id, { enabled: false })
     await expect(w.create({ accountId: w.chequing, amountMinor: -5_100, categoryId: categoryId(w.ctx, 'Groceries'), transferAccountId: w.savings, transferFeeMinor: 100 })).rejects.toThrow(
-      'Add a category left out of totals first, like Transfer.',
+      'Add a transfer category first, like Transfer.',
     )
     expect(periodSummary(w.ctx, '2026-09-01', '2026-09-30').spentMinor).toBe(0)
   })
@@ -351,10 +546,153 @@ describe('a transfer’s two sides', () => {
   it('lets go of the account it names when that account is deleted', async () => {
     const w = world()
     const waiting = await w.create({ accountId: w.chequing, amountMinor: -7_000, transferAccountId: w.savings })
-    const out = await w.create({ accountId: w.chequing, amountMinor: -6_000, transferAccountId: w.cash })
+    const out = await w.create({ accountId: w.chequing, amountMinor: -6_100, transferAccountId: w.cash, transferFeeMinor: 100 })
     deleteAccount(w.ctx, w.storage.ctxOf, w.savings)
     deleteAccount(w.ctx, w.storage.ctxOf, w.cash)
-    for (const id of [waiting.id, out.id]) expect(w.get(id)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, categoryId: w.transfer })
+    // No transfer any more: a fee is a transfer's, so it goes. Its total stays.
+    for (const id of [waiting.id, out.id]) expect(w.get(id)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, categoryId: w.transfer, transferFeeMinor: 0 })
+    expect(w.get(out.id).amountMinor).toBe(-6_100)
+  })
+
+  it('loses its fee and discount when its other side is deleted for good', () => {
+    const w = world()
+    const out = w.bank(w.chequing, '2026-09-20', -10_000, 'Transfer')
+    const into = w.bank(w.cash, '2026-09-20', 9_850, 'Transfer')
+    w.ctx.q.run('UPDATE transactions SET transfer_fee_minor = 150 WHERE ledger_id = @ledger AND id = ?', out)
+    expect(matchTransactions(w.ctx).transfers).toBe(1)
+    // As a version before left it: one side in the trash, the two still bonded.
+    w.ctx.q.run("UPDATE transactions SET deleted_at = '2026-01-01T00:00:00Z' WHERE ledger_id = @ledger AND id = ?", into)
+    purgeDeleted(w.ctx)
+    expect(w.get(out)).toMatchObject({ transferPairId: null, transferAccountId: null, transferFeeMinor: 0, amountMinor: -10_000 })
+  })
+})
+
+describe('transfer categories are for transfers', () => {
+  it('refuses one on a record with no other side, unless it has it already', async () => {
+    const w = world()
+    const refused = 'A transfer category is for a transfer between two of your accounts. Pick an expense or income category, or make this a transfer with the other account.'
+    const payment = categoryId(w.ctx, 'Credit card payment')
+    const plain = await w.create({ accountId: w.chequing, amountMinor: -1_000, payee: 'Shop', categoryId: categoryId(w.ctx, 'Groceries') })
+    expect(() => updateTransaction(w.ctx, plain.id, { categoryId: w.transfer, notes: 'changed' })).toThrow(refused)
+    expect(w.get(plain.id)).toMatchObject({ categoryId: categoryId(w.ctx, 'Groceries'), notes: null })
+    // With the other side made by the same request, it's the transfer's category, on both sides.
+    const made = updateTransaction(w.ctx, plain.id, { categoryId: payment, transferAccountId: w.cash })
+    expect(made).toMatchObject({ categoryId: payment, transferEntered: true })
+    expect(w.get(made.transferPairId!).categoryId).toBe(payment)
+    // Ending the transfer and asking for a transfer category at once is refused, and nothing changes.
+    for (const how of [{ transferPairId: null }, { transferAccountId: null }]) {
+      expect(() => updateTransaction(w.ctx, plain.id, { ...how, categoryId: w.transfer })).toThrow(refused)
+      expect(() => updateTransaction(w.ctx, plain.id, { ...how, categoryId: payment })).toThrow(refused)
+    }
+    expect(w.get(plain.id)).toMatchObject({ transferPairId: made.transferPairId, categoryId: payment })
+    // A transfer always has a transfer category: it can't be left with none while it stays one.
+    expect(() => updateTransaction(w.ctx, plain.id, { transferAccountId: w.cash, categoryId: null })).toThrow('A transfer’s category is a transfer category, like Transfer.')
+    expect(w.get(plain.id).categoryId).toBe(payment)
+    expect(w.get(made.transferPairId!).categoryId).toBe(payment)
+    // No category sent with the request that makes one is the ledger's default.
+    const shop = await w.create({ accountId: w.chequing, amountMinor: -1_500, payee: 'Shop', categoryId: categoryId(w.ctx, 'Groceries') })
+    expect(updateTransaction(w.ctx, shop.id, { transferAccountId: w.cash, categoryId: null })).toMatchObject({ categoryId: w.transfer, transferEntered: true })
+
+    // A legacy row (saved under a transfer category with no other side) is an expense. It keeps its category through
+    // any save that doesn't change it, takes no other transfer category, and nothing rewrites it.
+    const legacy = (await w.create({ accountId: w.chequing, amountMinor: -10_100, payee: 'Bob' })).id
+    fileLegacy(w.ctx, legacy, 'Transfer')
+    expect(w.get(legacy)).toMatchObject({ categoryId: w.transfer, transferPairId: null, transferAccountId: null, transferWaiting: false, transferEntered: false, transferMatched: false })
+    expect(periodSummary(w.ctx, '2026-09-01', '2026-09-30')).toMatchObject({ spentMinor: 0, excluded: { amountMinor: -10_100 } })
+    for (const how of [{ notes: 'a loan' }, { categoryId: w.transfer }, { transferPairId: null }, { transferAccountId: null }, { amountMinor: -10_200 }]) {
+      expect(updateTransaction(w.ctx, legacy, how)).toMatchObject({ categoryId: w.transfer, categorySource: 'user', transferPairId: null, transferAccountId: null })
+    }
+    expect(() => updateTransaction(w.ctx, legacy, { categoryId: payment })).toThrow(refused)
+    // A fee is a transfer's: it has none, and can't be given one.
+    expect(() => updateTransaction(w.ctx, legacy, { transferFeeMinor: 100 })).toThrow('Only a transfer has a fee or a discount.')
+    // It leaves that state by another category, or by being linked: then its category is the transfer's.
+    const savings = categoryId(w.ctx, 'Savings & investments')
+    fileLegacy(w.ctx, legacy, 'Savings & investments')
+    const linkedNow = updateTransaction(w.ctx, legacy, { transferAccountId: w.cash })
+    expect(linkedNow).toMatchObject({ categoryId: savings, transferEntered: true })
+    expect(w.get(linkedNow.transferPairId!).categoryId).toBe(savings)
+    expect(updateTransaction(w.ctx, legacy, { categoryId: categoryId(w.ctx, 'Groceries') })).toMatchObject({ transferPairId: null, categoryId: categoryId(w.ctx, 'Groceries') })
+
+    // A legacy row with a fee (a transfer with no other side could have one) keeps it through a save that leaves its category, and loses it with the category.
+    const old = (await w.create({ accountId: w.chequing, amountMinor: -650, payee: 'Bob' })).id
+    fileLegacy(w.ctx, old, 'Transfer')
+    w.ctx.q.run('UPDATE transactions SET transfer_fee_minor = 150 WHERE ledger_id = @ledger AND id = ?', old)
+    expect(updateTransaction(w.ctx, old, { notes: 'kept', amountMinor: -650 })).toMatchObject({ transferFeeMinor: 150, notes: 'kept' })
+    expect(updateTransaction(w.ctx, old, { categoryId: categoryId(w.ctx, 'Groceries') })).toMatchObject({ transferFeeMinor: 0, amountMinor: -650 })
+  })
+
+  it('is no recurring item’s: refused on one, and an item that had one from before files nothing under it', () => {
+    const w = world()
+    const refused = 'A transfer category is for a transfer between two of your accounts. Pick an expense or income category for a recurring item.'
+    const item = (category: number | null) =>
+      recurringCreateSchema.parse({ name: 'Investing', payee: 'WS INVEST', expectedAmountMinor: -20_000, cadence: 'monthly', anchorDate: '2026-09-20', categoryId: category })
+    expect(() => createRecurring(w.ctx, item(w.transfer))).toThrow(refused)
+    const made = createRecurring(w.ctx, item(categoryId(w.ctx, 'Groceries')))
+    expect(() => updateRecurring(w.ctx, made.id, { categoryId: w.transfer })).toThrow(refused)
+    expect(getRecurring(w.ctx, made.id).categoryId).toBe(categoryId(w.ctx, 'Groceries'))
+    // One from before: saved as it is, and its payments get no category from it.
+    w.ctx.q.run('UPDATE recurring_items SET category_id = ? WHERE ledger_id = @ledger AND id = ?', w.transfer, made.id)
+    expect(updateRecurring(w.ctx, made.id, { categoryId: w.transfer, name: 'Saving' })).toMatchObject({ name: 'Saving', categoryId: w.transfer })
+    const payment = w.bank(w.chequing, '2026-09-20', -20_000)
+    addPayment(w.ctx, made.id, payment)
+    expect(w.get(payment)).toMatchObject({ recurringItemId: made.id, categoryId: null, transferPairId: null })
+  })
+
+  it('keeps both sides of a transfer in the same one, whichever side sets it and however the pair was made', async () => {
+    const w = world()
+    const payment = categoryId(w.ctx, 'Credit card payment')
+    const savings = categoryId(w.ctx, 'Savings & investments')
+    const both = (a: number, b: number) => [w.get(a).categoryId, w.get(b).categoryId]
+    // Entered.
+    const out = await w.create({ accountId: w.chequing, amountMinor: -5_000, transferAccountId: w.cash })
+    updateTransaction(w.ctx, out.transferPairId!, { categoryId: savings })
+    expect(both(out.id, out.transferPairId!)).toEqual([savings, savings])
+    // One side from a bank, set from the bank's side.
+    const arrived = w.bank(w.savings, '2026-09-21', 20_000)
+    const sent = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings })
+    expect(both(sent.id, arrived)).toEqual([w.transfer, w.transfer])
+    expect(updateTransaction(w.ctx, arrived, { categoryId: savings })).toMatchObject({ transferPairId: sent.id, categoryId: savings })
+    expect(both(sent.id, arrived)).toEqual([savings, savings])
+    // Two bank records the matching linked, each in its own transfer category: either side sets the pair's.
+    const left = w.bank(w.chequing, '2026-09-15', -30_000, 'Transfer')
+    const came = w.bank(w.savings, '2026-09-15', 30_000, 'Savings & investments')
+    expect(matchTransactions(w.ctx).transfers).toBe(1)
+    updateTransaction(w.ctx, left, { categoryId: payment })
+    expect(both(left, came)).toEqual([payment, payment])
+    // A waiting transfer in a category you chose gives it to the record that arrives.
+    const waiting = await w.create({ accountId: w.chequing, date: '2026-09-05', amountMinor: -7_000, transferAccountId: w.savings, categoryId: savings })
+    expect(waiting).toMatchObject({ transferWaiting: true, categoryId: savings })
+    const later = w.bank(w.savings, '2026-09-06', 7_000)
+    expect(matchTransactions(w.ctx).transfers).toBe(1)
+    expect(both(waiting.id, later)).toEqual([savings, savings])
+    // A record chosen as the other side that was filed under a transfer category already gives it to a new transfer that has none.
+    const filed = w.bank(w.chequing, '2026-09-02', -900, 'Savings & investments')
+    const into = await w.create({ accountId: w.cash, date: '2026-09-02', amountMinor: 900, transferPairId: filed })
+    expect(both(into.id, filed)).toEqual([savings, savings])
+    expect(linked(w, into.id, filed)).toEqual([1, 1])
+  })
+
+  it('treats two hand-entered records that were linked as a matched transfer: both stay when it ends', async () => {
+    const w = world()
+    const deposit = addTx(w.ctx, w.cash, '2026-09-21', 5_000, 'Deposit')
+    const out = await w.create({ accountId: w.chequing, amountMinor: -5_000, transferAccountId: w.cash })
+    expect(out).toMatchObject({ transferPairId: deposit, transferEntered: false, transferMatched: true })
+    expect(linked(w, out.id, deposit)).toEqual([1, 1])
+    // Two records: a date is each one's own. A hand-entered side's amount follows the other's, so they balance.
+    updateTransaction(w.ctx, out.id, { amountMinor: -6_000, date: '2026-09-19', payee: 'Cash out' })
+    expect(w.get(deposit)).toMatchObject({ amountMinor: 6_000, date: '2026-09-21', payee: 'Deposit' })
+    // Deleting one leaves the other, and so does unlinking.
+    deleteTransaction(w.ctx, out.id)
+    expect(w.get(deposit)).toMatchObject({ transferPairId: null, categoryId: null })
+    restoreTransaction(w.ctx, out.id)
+    updateTransaction(w.ctx, out.id, { transferPairId: deposit })
+    expect(updateTransaction(w.ctx, out.id, { transferPairId: null }).transferPairId).toBeNull()
+    expect(w.get(deposit)).toMatchObject({ transferPairId: null, categoryId: null })
+    // Asked for none of the records there, the app adds one: an entered transfer.
+    const fresh = updateTransaction(w.ctx, out.id, { transferAccountId: w.cash, transferNew: true })
+    expect(fresh).toMatchObject({ transferEntered: true, transferMatched: false })
+    expect(fresh.transferPairId).not.toBe(deposit)
+    expect(linked(w, out.id, fresh.transferPairId!)).toEqual([0, 0])
   })
 })
 
@@ -431,20 +769,18 @@ describe('a transfer’s name', () => {
     expect(w.get(out.transferPairId!).name).toBe('Rent')
   })
 
-  it('is its own while it waits or goes outside the app, and never renames a bank’s row', async () => {
+  it('is each record’s own in a matched transfer, and while it waits', async () => {
     const w = world()
     const arrived = w.bank(w.savings, '2026-09-20', 20_000)
     const out = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings, name: 'Saving' })
     expect(out).toMatchObject({ transferPairId: arrived, name: 'Saving' })
     expect(updateTransaction(w.ctx, out.id, { name: 'September saving' }).name).toBe('September saving')
     expect(w.get(arrived).name).toBeNull()
-    // The bank's row has a name of its own, and gives it to the side entered here.
+    // The bank's row has a name of its own too.
     updateTransaction(w.ctx, arrived, { name: 'From chequing' })
-    expect(w.get(out.id).name).toBe('From chequing')
+    expect(w.get(out.id).name).toBe('September saving')
     const waits = await w.create({ accountId: w.chequing, amountMinor: -3_000, transferAccountId: w.savings, name: 'Waiting' })
     expect(waits).toMatchObject({ transferWaiting: true, name: 'Waiting' })
-    const outside = await w.create({ accountId: w.chequing, amountMinor: -4_000, payee: 'Bob', categoryId: w.transfer, name: 'Loan' })
-    expect(updateTransaction(w.ctx, outside.id, { name: 'Loan to Bob' })).toMatchObject({ payee: 'Bob', name: 'Loan to Bob' })
   })
 })
 
@@ -460,7 +796,7 @@ describe('what a transfer with an account is called', () => {
     // Waiting for its other side, it's called by the account it names. A payee of its own stays, and so does one with no account.
     expect((await w.create({ accountId: w.chequing, amountMinor: -3_000, payee: 'Transfer', transferAccountId: w.savings })).payeeName).toBe('Transfer to Savings')
     expect((await w.create({ accountId: w.chequing, amountMinor: -6_000, payee: 'ATM', transferAccountId: w.cash })).payeeName).toBe('ATM')
-    expect((await w.create({ accountId: w.chequing, amountMinor: -4_000, payee: 'Transfer', categoryId: w.transfer })).payeeName).toBe('Transfer')
+    expect((await w.create({ accountId: w.chequing, amountMinor: -4_000, payee: 'Transfer' })).payeeName).toBe('Transfer')
   })
 })
 
@@ -506,7 +842,6 @@ describe('choosing a transfer’s other side', () => {
   /** What the read offers, as ids with their marks. */
   const offered = (w: ReturnType<typeof world>, query: Record<string, unknown>) =>
     listTransferCandidates(w.ctx, transferCandidatesQuerySchema.parse({ date: '2026-09-20', ...query })).map((c) => ({ id: c.transaction.id, auto: c.auto, current: c.current }))
-  const count = (w: ReturnType<typeof world>, table = 'transactions') => (w.storage.sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n
 
   it('bonds the record the person picks, not the nearest, and it stays so after the matching', async () => {
     const w = world()
@@ -563,10 +898,10 @@ describe('choosing a transfer’s other side', () => {
 
     const free = w.bank(w.savings, '2026-09-23', 20_000)
     expect(() => updateTransaction(w.ctx, out.id, { transferPairId: free, transferAccountId: w.cash })).toThrow('That record is in another account')
-    expect(() => updateTransaction(w.ctx, out.id, { transferPairId: free, transferAccountId: null })).toThrow('has no other side to choose')
+    expect(() => updateTransaction(w.ctx, out.id, { transferPairId: free, transferAccountId: null })).toThrow('Choose a record as the other side, or say it has no other account, not both.')
     expect(() => updateTransaction(w.ctx, out.id, { transferPairId: free, transferNew: true, transferAccountId: w.savings })).toThrow('not both')
     expect(() => updateTransaction(w.ctx, out.id, { transferNew: true })).toThrow('Say which account')
-    expect(() => updateTransaction(w.ctx, out.id, { transferPairId: free, categoryId: categoryId(w.ctx, 'Groceries') })).toThrow('left out of totals')
+    expect(() => updateTransaction(w.ctx, out.id, { transferPairId: free, categoryId: categoryId(w.ctx, 'Groceries') })).toThrow('A transfer’s category is a transfer category')
     expect(w.get(out.id).transferPairId).toBe(fits)
 
     // A new one that's refused isn't added.
@@ -612,7 +947,8 @@ describe('choosing a transfer’s other side', () => {
     const arrived = w.bank(w.savings, '2026-09-21', 20_000)
     const out = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings })
     updateTransaction(w.ctx, out.id, { transferPairId: null })
-    expect(count(w, 'transfer_rejections')).toBe(1)
+    // The pair, and the bank's record by itself: no rule marks it as looking like a transfer either.
+    expect(count(w, 'transfer_rejections')).toBe(2)
     // It names no account now, and naming savings again forgets what was said: the app would pick it.
     expect(offered(w, { accountId: w.savings, ownAccountId: w.chequing, amountMinor: 20_000, side: 'in', exceptId: out.id })).toEqual([{ id: arrived, auto: true, current: false }])
     expect(updateTransaction(w.ctx, out.id, { transferPairId: arrived })).toMatchObject({ transferPairId: arrived, transferAccountId: w.savings })

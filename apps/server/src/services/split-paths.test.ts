@@ -557,12 +557,13 @@ describe('when the bank changes a split payment', () => {
   it('follows its date and status, keeps its split when it posts under a new id, lets the holder absorb a new amount, and undoes the split when removed', () => {
     const w = synced()
     const { personal, family, trip } = w
-    // Plaid sends the payment pending: filed as a card payment, then split $50 to Family and $30 to Trip.
+    // Plaid sends the payment pending: it looks like a transfer (no withdrawal yet), then it's split $50 to Family and $30 to Trip.
     w.apply([remote('p1', '2026-08-20', 10_000, { pending: true })])
     const paid = w.byBankId('p1').id
     expect(getTransaction(personal, paid)).toMatchObject({
       status: 'pending',
-      categoryId: categoryId(personal, 'Credit card payment'),
+      categoryId: null,
+      transferHint: true,
     })
     w.split(personal, paid, { family: 5_000, trip: 3_000 })
     expect(w.check()).toEqual({ personal: -18_000, family: -15_000, trip: -7_000 })

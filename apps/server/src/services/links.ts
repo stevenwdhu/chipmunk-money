@@ -179,7 +179,7 @@ export function settleLinkedCategory(ctx: AppContext, moneyInId: number) {
   const total = links.reduce((sum, l) => sum + l.amount, 0)
   const set = (values: { id: number; categoryId: number | null; source: string | null }) =>
     ctx.q.run(
-      `UPDATE transactions SET category_id = @categoryId, category_source = @source, category_confidence = NULL, needs_review = 0,
+      `UPDATE transactions SET category_id = @categoryId, category_source = @source, category_confidence = NULL, needs_review = 0, transfer_hint = 0,
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = @id AND ledger_id = @ledger`,
       values,
     )

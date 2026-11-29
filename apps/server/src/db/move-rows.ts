@@ -32,7 +32,8 @@ export interface RowsMove {
  * a row of `from` becoming one of `to` (ledgerMove). It sets each row's category in `to` and
  * clears its import batch, recurring item, transfer pair and the account its transfer names in the
  * same statement, since guard_transactions_update checks those against the new ledger. Its fee and
- * discount stay only in a category left out of totals, where it's a transfer still. Whatever else is attached to a
+ * discount go with its pair: only a transfer has them. It keeps its
+ * "Not counted" switch, and loses its "looks like a transfer" mark and its pair's "linked" note. Whatever else is attached to a
  * row (links, tags, dues, not-payments, rejections, payloads, another row's pair) must be gone
  * already: tx_move_keeps_refs refuses the row otherwise. Throws unless it moved exactly the rows
  * asked for, all of them still in `from`. Returns how many moved.
@@ -53,11 +54,11 @@ export function moveRows(sqlite: SQLite, move: RowsMove): number {
         .prepare(
           `UPDATE transactions SET ledger_id = @to, category_id = f.categoryId, category_source = f.source, category_confidence = f.confidence,
              needs_review = f.review, import_batch_id = NULL, recurring_item_id = NULL, transfer_pair_id = NULL, transfer_account_id = NULL,
-             transfer_fee_minor = CASE WHEN f.excluded THEN transfer_fee_minor ELSE 0 END, transfer_discount_minor = CASE WHEN f.excluded THEN transfer_discount_minor ELSE 0 END,
+             transfer_hint = 0, transfer_linked = 0,
+             transfer_fee_minor = 0, transfer_discount_minor = 0,
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
            FROM (SELECT j.value ->> 'id' AS id, j.value ->> 'categoryId' AS categoryId, j.value ->> 'source' AS source,
-                   j.value ->> 'confidence' AS confidence, j.value ->> 'review' AS review,
-                   coalesce((SELECT c.exclude_from_totals FROM categories c WHERE c.id = j.value ->> 'categoryId'), 0) AS excluded
+                   j.value ->> 'confidence' AS confidence, j.value ->> 'review' AS review
                  FROM json_each(@rows) j) AS f
            WHERE transactions.id = f.id AND transactions.ledger_id = @from`,
         )

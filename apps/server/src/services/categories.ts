@@ -1,5 +1,5 @@
 import { HTTPException } from 'hono/http-exception'
-import { unusedColor, type Category, type CategoryCreate, type CategoryGroup, type CategoryList, type CategoryMergeResult, type CategoryUpdate, type Tag, type TagWithCount } from '@chipmunk/shared'
+import { categoryKind, sentKindFlags, unusedColor, type Category, type CategoryCreate, type CategoryGroup, type CategoryList, type CategoryMergeResult, type CategoryUpdate, type Tag, type TagWithCount } from '@chipmunk/shared'
 import { badRequest, notFound } from '../lib/http'
 import { requireOwnList, usesSharedList } from './catalog'
 import { moveParts, settleParts, USES_IN_PARTS } from './category-splits'
@@ -30,12 +30,15 @@ const CATEGORY_COLUMNS =
   'c.id, c.group_id AS groupId, c.name, c.is_income AS isIncome, c.exclude_from_totals AS excludeFromTotals, c.archived_at AS archivedAt, c.sort'
 
 export function categoryDTO(r: CategoryRow, labelIds: number[] = [], transactionCount?: number): Category {
+  // The kind is worked out from the row's two flags, and the model's two flags from the kind.
+  const kind = categoryKind(r)
   return {
     id: r.id,
     groupId: r.groupId,
     name: r.name,
-    isIncome: !!r.isIncome,
-    excludeFromTotals: !!r.excludeFromTotals,
+    kind,
+    isIncome: kind === 'income',
+    excludeFromTotals: kind === 'transfer',
     labelIds,
     archived: !!r.archivedAt,
     sort: r.sort,
@@ -71,8 +74,9 @@ function requireGroup(ctx: AppContext, groupId: number | null | undefined) {
 }
 
 /** A category in the ledger's own list. */
-export function createCategory(ctx: AppContext, input: Required<Pick<CategoryCreate, 'name'>> & CategoryCreate) {
+export function createCategory(ctx: AppContext, given: Required<Pick<CategoryCreate, 'name'>> & CategoryCreate) {
   requireOwnList(ctx)
+  const input = { ...given, ...sentKindFlags(given) }
   const groupId = input.groupId ?? null
   requireGroup(ctx, groupId)
   const id = ctx.q.transaction(() => {
@@ -97,7 +101,8 @@ export function createCategory(ctx: AppContext, input: Required<Pick<CategoryCre
 export function updateCategory(ctx: AppContext, id: number, input: CategoryUpdate & { archived?: boolean }) {
   requireOwnList(ctx)
   const before = getCategory(ctx, id)
-  const { archived, labelIds, ...rest } = input
+  const { archived, labelIds, kind, ...given } = input
+  const rest = { ...given, ...sentKindFlags({ kind, ...given }, before) }
   requireGroup(ctx, rest.groupId)
   const columns = { name: 'name', groupId: 'group_id', isIncome: 'is_income', excludeFromTotals: 'exclude_from_totals', sort: 'sort' } as const
   const values: Record<string, unknown> = {}

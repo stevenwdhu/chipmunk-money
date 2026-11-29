@@ -56,6 +56,8 @@ export interface TwinIds {
   otherCategory: number
   group: number
   label: number
+  /** A review rule. */
+  reviewRule: number
   /** The bank account syncing into `chequing`. */
   bankAccount: string
   /** A chequing transaction the bank sent. */
@@ -195,6 +197,8 @@ function seedTwin(storage: Storage, ctx: AppContext, canary: string, own: boolea
     otherCategory: category('Dine out'),
     group: one<number>(ctx, "SELECT id FROM ledger_category_groups WHERE ledger_id = @ledger AND name = 'Food'"),
     label: one<number>(ctx, 'SELECT id FROM ledger_labels WHERE ledger_id = @ledger ORDER BY sort, id LIMIT 1'),
+    // A review rule of its own: a text no payee here has.
+    reviewRule: Number(ctx.q.run("INSERT INTO review_rules (ledger_id, pattern) VALUES (@ledger, 'e-transfer ' || @canary)", { canary }).lastInsertRowid),
     bankAccount,
     synced,
     aiRequest,

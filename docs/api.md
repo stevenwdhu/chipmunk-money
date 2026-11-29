@@ -39,6 +39,9 @@ A key can also be limited to some ledgers, and given an expiry. A key limited to
 - **Dates** are `YYYY-MM-DD`, in the app's time zone (App settings → General).
 - **Lists** that can be long are paged. Pass `limit` (up to 500 for transactions) and, for the next page, the previous page's `nextCursor` as `cursor`. `nextCursor` is null on the last page.
 - **Request size:** a JSON request can be up to 1 MB. Imports and `/mcp` can be up to 200 MB.
+- **Transfers** are between two accounts of the ledger: two transactions bonded by `transferPairId`, or one that names its other account (`transferAccountId`) and waits for its other side from the bank (`transferWaiting`). Nothing else is a transfer. `transferEntered` is true when you entered it and the app added the other side, and `transferMatched` when two records that were each there are linked. `transferAccountId: null` and `transferPairId: null` both say it has no other account any more.
+- **Categories** have a `kind`: `expense`, `income` or `transfer`. A transfer category is for a transfer, and both of its sides have the same one. On a transaction with no other account it is refused (400), unless it is the one the transaction has already.
+- **What counts** in spending and income: everything that isn't a transfer, isn't in a transfer category, isn't marked `notCounted` (your switch on one expense or income) and doesn't have `transferHint` (the app's mark on a bank or file record that looks like one half of a transfer, which has no category until you decide). `transferHint: false` on an update says it isn't one.
 
 ### Errors
 
@@ -338,6 +341,9 @@ Category suggestions from your history, then AI.
 | GET | `/ledgers/{ledger}/categorize/status` | Get the AI categorization status. | read |
 | GET | `/ledgers/{ledger}/ai/usage` | Get this ledger’s AI usage. | read |
 | POST | `/ledgers/{ledger}/ai/usage/{id}/retry` | Ask AI again about a failed request. | write |
+| GET | `/ledgers/{ledger}/review-rules` | List review rules. | read |
+| POST | `/ledgers/{ledger}/review-rules` | Add a review rule. | write |
+| DELETE | `/ledgers/{ledger}/review-rules/{id}` | Delete a review rule. | write |
 
 ### Activity
 

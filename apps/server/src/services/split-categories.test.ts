@@ -186,6 +186,7 @@ describe('a category that split rows use, in a ledger with its own list', () => 
     const w = await world({ own: true })
     const before = w.everything()
     for (const c of [w.personal, w.family]) refused(() => updateCategory(c, w.id(c, CARD), { excludeFromTotals: false }), 409, USED)
+    for (const c of [w.personal, w.family]) refused(() => updateCategory(c, w.id(c, CARD), { kind: 'expense' }), 409, USED)
     expect(w.everything()).toEqual(before)
     w.check([CARD, CARD])
     // Anything else of it may change.
@@ -255,6 +256,7 @@ describe('a category that split rows use, on the shared list', () => {
     const card = w.id(w.personal, CARD)
     const before = w.everything()
     refused(() => updateCatalogCategory(w.storage, card, { excludeFromTotals: false }), 409, USED)
+    refused(() => updateCatalogCategory(w.storage, card, { kind: 'income' }), 409, USED)
     expect(w.everything()).toEqual(before)
     w.check([CARD, CARD])
     undoSplit(w.personal, w.ctxOf, w.paid, TESTER)

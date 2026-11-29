@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import {
+  CATEGORY_KINDS,
+  LEFT_OUT_REASONS,
   ACCOUNT_TYPE_VALUES,
   AI_KINDS,
   BANK_PROVIDERS,
@@ -82,7 +84,7 @@ export const accountSchema = z
     isLiability: z.boolean(),
     balanceMinor: minor,
     monthMinor: minor.describe(
-      'This month’s transactions so far, leaving out transfers and categories excluded from totals. For a credit card, this month’s spending (negative).',
+      'This month’s transactions so far, leaving out transfers and what’s not counted. For a credit card, this month’s spending (negative).',
     ),
     balanceAsOf: date.nullable().describe('Date of the latest recorded balance (by hand, or the bank’s for a synced investment, loan or property).'),
     transactionCount: z.number().int(),
@@ -178,7 +180,7 @@ export const balancePointSchema = z
     date,
     balanceMinor: minor,
     monthMinor: minor.describe(
-      'The month’s transactions up to this date, leaving out transfers and categories excluded from totals. For a credit card, that month’s spending.',
+      'The month’s transactions up to this date, leaving out transfers and what’s not counted. For a credit card, that month’s spending.',
     ),
   })
   .meta({ id: 'BalancePoint' })
@@ -196,8 +198,11 @@ export const categorySchema = z
     id,
     groupId: id.nullable(),
     name: z.string(),
-    isIncome: z.boolean(),
-    excludeFromTotals: z.boolean().describe('Transfers and card payments: left out of spending and income totals.'),
+    kind: z
+      .enum(CATEGORY_KINDS)
+      .describe('What it is for: `expense`, `income`, or `transfer` (money moving between two of your accounts, never counted as spending or income).'),
+    isIncome: z.boolean().describe('`kind` is `income`.'),
+    excludeFromTotals: z.boolean().describe('`kind` is `transfer`.'),
     labelIds: z.array(id).describe('Your labels on this category (see `labels` in the category list).'),
     archived: z.boolean().describe('Turned off in this ledger: not offered when you categorize. Always false in the shared list.'),
     sort: z.number().int(),
@@ -267,6 +272,14 @@ export const payeeRuleSchema = z
   .meta({ id: 'PayeeRule' })
   .describe('What you chose for a payee: always one category, or always review it yourself. Payees without one ask each time.')
 export type PayeeRule = z.output<typeof payeeRuleSchema>
+
+export const reviewRuleSchema = z
+  .object({ id, pattern: z.string().describe('The text looked for in a payee as the bank or the file sent it, whatever its case.'), createdAt: timestamp })
+  .meta({ id: 'ReviewRule' })
+  .describe(
+    'A review rule of the ledger: a record from a bank or a file whose payee has this text in it is left for you. It gets no category, no suggestion and no “looks like a transfer” mark, AI isn’t asked about it, and it is never linked as a transfer or a refund by itself.',
+  )
+export type ReviewRule = z.output<typeof reviewRuleSchema>
 
 export const payeeNameRuleSchema = z
   .object({
@@ -387,7 +400,7 @@ export const transactionSplitSchema = z
   ])
   .meta({ id: 'TransactionSplit' })
   .describe(
-    'A card payment on a shared account split between the ledgers that have it. `payment`: the payment itself, as the bank sent it. `given`: the row beside it, in the same ledger, for everything given to the other ledgers. `share`: another ledger’s share of a payment, as a payment onto the account. Split rows are in a category left out of totals, and change with the split only.',
+    'A card payment on a shared account split between the ledgers that have it. `payment`: the payment itself, as the bank sent it. `given`: the row beside it, in the same ledger, for everything given to the other ledgers. `share`: another ledger’s share of a payment, as a payment onto the account. Split rows are in a transfer category, and change with the split only.',
   )
 export type TransactionSplit = z.output<typeof transactionSplitSchema>
 
@@ -423,17 +436,26 @@ export const transactionSchema = z
     notes: z.string().nullable(),
     recurringItemId: id.nullable(),
     transferPairId: id.nullable().describe('The other side of a transfer between two of your accounts.'),
+    transferEntered: z
+      .boolean()
+      .describe(
+        'A transfer entered in the app as one thing: both sides were entered by hand, and the app added the other one. Either side changes the whole (amount, date, status, payee, name, category), deleting one deletes both, and making it an expense or income deletes the other side.',
+      ),
     transferMatched: z
       .boolean()
       .describe(
-        'The transfer has a side from a bank or a file, which its other side never changes. False for a transfer whose two sides were entered in the app, which stay in step.',
+        'A transfer that is two records and a link: a side came from a bank or a file, or two records that were both there got linked. A side from a bank or a file keeps its amount, the two must balance, and unlinking leaves both records as expenses or income with no category. Only a hand-entered side the app added for it is deleted with the link.',
       ),
     transferAccountId: id
       .nullable()
-      .describe('The other account of a transfer: its other side’s account when it has one, else the account you named. Null for a transfer to or from outside the app, and for anything that isn’t a transfer.'),
+      .describe('The other account of a transfer: its other side’s account when it has one, else the account you named. Null for anything that isn’t a transfer.'),
     transferWaiting: z.boolean().describe('It names its other account, and its other side isn’t there yet: it bonds when that record arrives from the bank.'),
     transferFeeMinor: minor.describe('This side’s fee, 0 or more. `amountMinor` counts it: money out is the transfer’s amount plus the fee less the discount, money in is the amount less the fee plus the discount. Not counted in reports.'),
     transferDiscountMinor: minor.describe('This side’s discount, 0 or more. See `transferFeeMinor`.'),
+    notCounted: z.boolean().describe('You marked this expense or income Not counted: it is kept out of spending and income. Always false on a transfer.'),
+    transferHint: z
+      .boolean()
+      .describe('It looks like one half of a transfer and has no other side yet. Until you link it, give it a category or say it isn’t one, it has no category and isn’t counted in spending or income.'),
     links: z
       .array(transactionLinkSchema)
       .describe(
@@ -703,7 +725,7 @@ export const transactionDaysSchema = z
     days: z.array(
       z.object({
         date,
-        count: z.number().int().describe('The transactions the list shows that day, transfers and what’s left out of totals too.'),
+        count: z.number().int().describe('The transactions the list shows that day, transfers and what’s not counted too.'),
         totalMinor: minor.describe('Their amounts added up, a transfer’s sides left out.'),
         spentMinor: minor,
         incomeMinor: minor,
@@ -736,8 +758,17 @@ export const periodSummarySchema = z
       .array(z.object({ groupId: id.nullable(), name: z.string(), amountMinor: minor, categories: z.array(categoryAmountSchema) }))
       .describe('Spending by category group, in the groups’ order; categories without a group come last.'),
     excluded: z
-      .object({ amountMinor: minor, categories: z.array(categoryAmountSchema) })
-      .describe('Transfers and categories left out of totals, as net amounts (negative is money out).'),
+      .object({
+        amountMinor: minor,
+        categories: z.array(
+          categoryAmountSchema.extend({
+            reason: z
+              .enum(LEFT_OUT_REASONS)
+              .describe('Why it’s left out. `transfer`: a transfer, or in a transfer category. `notCounted`: marked Not counted. `transferHint`: looks like a transfer and isn’t decided yet.'),
+          }),
+        ),
+      })
+      .describe('What’s left out of spending and income, by reason and category, as net amounts (negative is money out): transfers, what’s marked Not counted, and what looks like a transfer.'),
     labels: z
       .object({
         items: z.array(z.object({ labelId: id, name: z.string(), color: z.string(), spentMinor: minor, incomeMinor: minor })),

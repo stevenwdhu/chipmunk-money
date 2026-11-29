@@ -69,9 +69,31 @@ describe('transaction_lines', () => {
     const baseline = readFileSync(path.join(env.migrations, '0000_baseline.sql'), 'utf8')
     const was = /CREATE VIEW `transaction_lines` AS[^;]+;/.exec(baseline)![0]
     w.sqlite.exec(was.replace('`transaction_lines`', '`lines_before`'))
-    const all = (view: string) => w.sqlite.prepare(`SELECT * FROM ${view} ORDER BY ledger_id, id, owner_id, link_kind`).all()
+    // The baseline's columns: migration 0008 added not_counted and transfer_hint after them.
+    const columns = (w.sqlite.prepare("PRAGMA table_info('lines_before')").all() as Array<{ name: string }>).map((c) => c.name).join(', ')
+    const all = (view: string) => w.sqlite.prepare(`SELECT ${columns} FROM ${view} ORDER BY ledger_id, id, owner_id, link_kind`).all()
     expect(all('lines_before').length).toBe(15)
     expect(all('transaction_lines')).toEqual(all('lines_before'))
+    expect(w.sqlite.prepare('SELECT count(*) FROM transaction_lines WHERE not_counted OR transfer_hint').pluck().get()).toBe(0)
+  })
+
+  it('says which lines are not counted or look like a transfer: a line of its own by its row, a link’s line by either end', () => {
+    const w = world()
+    const marks = (id: number) =>
+      w.sqlite.prepare('SELECT owner_id AS owner, not_counted AS notCounted, transfer_hint AS hint FROM transaction_lines WHERE id = ? ORDER BY link_kind IS NOT NULL').all(id)
+    // The purchase isn't counted: neither is its own line, nor the refund's line in its category.
+    w.run('UPDATE transactions SET not_counted = 1 WHERE id = ?', w.a.purchase)
+    expect(marks(w.a.purchase)).toEqual([{ owner: w.a.purchase, notCounted: 1, hint: 0 }])
+    expect(marks(w.a.refund)).toEqual([{ owner: w.a.purchase, notCounted: 1, hint: 0 }])
+    // The refund alone: its line is left out, the purchase's stays.
+    w.run('UPDATE transactions SET not_counted = 0 WHERE id = ?', w.a.purchase)
+    w.run('UPDATE transactions SET transfer_hint = 1 WHERE id = ?', w.a.refund)
+    expect(marks(w.a.purchase)).toEqual([{ owner: w.a.purchase, notCounted: 0, hint: 0 }])
+    expect(marks(w.a.refund)).toEqual([{ owner: w.a.purchase, notCounted: 0, hint: 1 }])
+    // A split one's parts each have its marks.
+    split(w)
+    w.run('UPDATE transactions SET not_counted = 1 WHERE id = ?', w.a.purchase)
+    expect(new Set(marks(w.a.purchase).map((m) => (m as { notCounted: number }).notCounted))).toEqual(new Set([1]))
   })
 
   it('gives a line for each part in place of its own line', () => {

@@ -616,8 +616,8 @@ export function sendAsDeleted(fromCtx: AppContext, ctxOf: CtxOf, input: { ids: n
 
     releaseTransactionLinks(fromCtx, THESE, these)
     // Both sides of each pair, the other one whichever account or state it's in.
-    fromCtx.q.run(`UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL WHERE ledger_id = @ledger AND transfer_pair_id IN (SELECT value FROM json_each(?))`, these)
-    fromCtx.q.run(`UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL WHERE ledger_id = @ledger AND (transfer_pair_id IS NOT NULL OR transfer_account_id IS NOT NULL) AND ${THESE}`, these)
+    fromCtx.q.run(`UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL, transfer_linked = 0 WHERE ledger_id = @ledger AND transfer_pair_id IN (SELECT value FROM json_each(?))`, these)
+    fromCtx.q.run(`UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL, transfer_linked = 0 WHERE ledger_id = @ledger AND (transfer_pair_id IS NOT NULL OR transfer_account_id IS NOT NULL) AND ${THESE}`, these)
     fromCtx.q.run(`DELETE FROM transfer_rejections WHERE in_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND ${THESE})`, these)
     fromCtx.q.run(`DELETE FROM transfer_rejections WHERE out_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND ${THESE})`, these)
     fromCtx.q.run(`DELETE FROM transaction_tags WHERE transaction_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND ${THESE})`, these)

@@ -24,6 +24,7 @@ import type { AppContext } from './context'
 import { payeeKeyOf, payeeNameOf } from './payee-namer'
 import { recurringDetection, today } from './settings'
 import { checkSplitEdit, splitPartOf } from './splits'
+import { COUNTABLE } from './totals'
 
 type CreateInput = z.output<typeof recurringCreateSchema>
 type UpdateInput = z.output<typeof recurringUpdateSchema>
@@ -1079,11 +1080,12 @@ export function setItemCategory(ctx: AppContext, itemId: number, categoryId: num
 /**
  * An item's category is on all its payments: set when they're linked and whenever it changes, over
  * a payee's, AI's or one set by hand. Their refunds follow them. An item without one leaves them be,
- * and a payment split into categories keeps its parts: the item's category isn't put on it.
+ * and a payment split into categories keeps its parts: the item's category isn't put on it. Nor is
+ * a transfer category (an item from before may have one): a payment has no other side.
  */
 function applyItemCategory(ctx: AppContext, itemId: number) {
   const categoryId = itemCategoryOf(ctx, itemId)
-  if (!categoryId) return
+  if (!categoryId || ctx.q.pluck('SELECT 1 FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1 AND id = ?', categoryId)) return
   const ids = ctx.q.column<number>(
     `SELECT id FROM transactions WHERE ledger_id = @ledger AND recurring_item_id = @item AND (category_id IS NOT @category OR needs_review = 1) AND ${noParts('transactions')}`,
     { item: itemId, category: categoryId },
@@ -1170,14 +1172,18 @@ function checkFullPrice(fullPrice: number | null | undefined, plan: { total: num
   if (Math.sign(fullPrice) !== Math.sign(plan.expected)) badRequest(`The full price is money ${plan.expected < 0 ? 'out' : 'in'}, like its payments.`)
 }
 
-/** The account and category an item is given are the ledger's (an archived one is fine: it's the item's already). */
+/**
+ * The account and category an item is given are the ledger's (an archived one is fine: it's the item's already).
+ * Not a transfer category: a payment has no other side, and a transfer is no item's payment.
+ */
 function checkReferences(ctx: AppContext, input: { accountId?: number | null; categoryId?: number | null }) {
   if (input.accountId != null && !ctx.q.get('SELECT 1 FROM ledger_accounts WHERE ledger_id = @ledger AND id = @id', { id: input.accountId })) {
     badRequest('That account does not exist')
   }
-  if (input.categoryId != null && !ctx.q.get('SELECT 1 FROM ledger_categories WHERE ledger_id = @ledger AND id = @id', { id: input.categoryId })) {
-    badRequest('That category does not exist')
-  }
+  if (input.categoryId == null) return
+  const transfer = ctx.q.pluck<number>('SELECT exclude_from_totals FROM ledger_categories WHERE ledger_id = @ledger AND id = @id', { id: input.categoryId })
+  if (transfer === undefined) badRequest('That category does not exist')
+  if (transfer) badRequest('A transfer category is for a transfer between two of your accounts. Pick an expense or income category for a recurring item.')
 }
 
 export function createRecurring(ctx: AppContext, input: CreateInput): RecurringItem {
@@ -1216,7 +1222,8 @@ export function createRecurring(ctx: AppContext, input: CreateInput): RecurringI
 
 export function updateRecurring(ctx: AppContext, id: number, input: UpdateInput): RecurringItem {
   const before = getRecurring(ctx, id)
-  checkReferences(ctx, input)
+  // The category it has already is not checked again: an item from before may be in a transfer category.
+  checkReferences(ctx, input.categoryId === before.categoryId ? { accountId: input.accountId } : input)
   const stored = storedAmount(ctx, id)
   checkFullPrice(input.fullPriceMinor, {
     total: input.totalPayments !== undefined ? input.totalPayments : before.totalPayments,
@@ -1365,7 +1372,7 @@ export function detectRecurring(ctx: AppContext): { created: number } {
     `SELECT t.id, t.payee_key AS payeeKey, t.payee, t.date, t.amount_minor AS amount, t.category_id AS categoryId,
        t.account_id AS accountId, t.recurring_item_id AS recurringItemId
      FROM transactions t LEFT JOIN ledger_categories c ON c.id = t.category_id AND c.ledger_id = t.ledger_id
-     WHERE t.ledger_id = @ledger AND t.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND COALESCE(c.exclude_from_totals, 0) = 0
+     WHERE t.ledger_id = @ledger AND ${COUNTABLE}
        AND t.date <= @today AND t.payee_key <> '' AND t.amount_minor <> 0 AND t.status <> 'pending'
      ORDER BY t.payee_key, t.date, t.id`,
     { today: todayDate },

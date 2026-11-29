@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import {
+  CATEGORY_KINDS,
   formatMoney,
   type Account,
   type Category,
@@ -191,13 +192,17 @@ export const transactionView = z.object({
   tags: z.array(z.string()),
   pending: z.boolean(),
   isTransfer: z.boolean().describe('Bonded to its other side, or waiting for it.'),
-  transferAccount: z.string().nullable().describe('A transfer’s other account: its other side’s, or the one it waits for. Null for a transfer to or from outside the app, and for anything else.'),
+  transferAccount: z.string().nullable().describe('A transfer’s other account: its other side’s, or the one it waits for. Null when it isn’t a transfer: an expense or an income.'),
   transferAccountId: z.number().nullable(),
   transferWaiting: z.boolean().describe('It names its other account, and the other side isn’t there yet: it bonds when the bank sends it.'),
   transferFeeMinor: z.number().describe('This side’s fee in cents, 0 or more. `amountMinor` counts it. Not counted in reports.'),
   transferFee: z.string(),
   transferDiscountMinor: z.number().describe('This side’s discount in cents, 0 or more. `amountMinor` counts it. Not counted in reports.'),
   transferDiscount: z.string(),
+  notCounted: z.boolean().describe('Marked Not counted: an expense or income kept out of spending and income. Always false on a transfer.'),
+  transferHint: z
+    .boolean()
+    .describe('The app thinks it is one half of a transfer whose other side isn’t there. It has no category and isn’t counted until it is linked to the other account (`transferAccount`), given a category, or said not to be one (`transferHint: false` in update_transaction).'),
   links: z
     .array(z.object({ kind: z.enum(['refund', 'payback']), transactionId: z.number(), amount: z.string() }))
     .describe(
@@ -262,6 +267,8 @@ export function viewTransaction(t: Transaction, lk: Lookups): TransactionView {
     transferFee: money(t.transferFeeMinor, t.currency),
     transferDiscountMinor: t.transferDiscountMinor,
     transferDiscount: money(t.transferDiscountMinor, t.currency),
+    notCounted: t.notCounted,
+    transferHint: t.transferHint,
     links: t.links.map((l) => ({ kind: l.kind, transactionId: l.transactionId, amount: money(l.amountMinor, t.currency) })),
     externalId: t.externalId,
     split: viewSplit(t),
@@ -293,6 +300,8 @@ export function transactionLine(t: TransactionView): string {
     t.transferAccount ? `transfer ${t.amountMinor < 0 ? 'to' : 'from'} ${t.transferAccount}${t.transferWaiting ? ', waiting for its other side' : ''}` : '',
     t.transferFeeMinor ? `including fee ${t.transferFee}` : '',
     t.transferDiscountMinor ? `including discount ${t.transferDiscount}` : '',
+    t.transferHint ? 'looks like a transfer' : '',
+    t.notCounted ? 'not counted' : '',
     splitWords(t),
   ]
     .filter(Boolean)
@@ -356,8 +365,11 @@ export const categoryView = z.object({
   id: z.number(),
   name: z.string(),
   group: z.string().nullable(),
-  isIncome: z.boolean(),
-  excludeFromTotals: z.boolean().describe('Transfers and card payments: left out of spending totals.'),
+  kind: z
+    .enum(CATEGORY_KINDS)
+    .describe('`expense`, `income`, or `transfer`: for a transfer between two of your accounts, never counted as spending or income, and refused on a transaction with no other account.'),
+  isIncome: z.boolean().describe('`kind` is `income`.'),
+  excludeFromTotals: z.boolean().describe('`kind` is `transfer`.'),
   labels: z.array(z.string()).describe('Your labels on it, such as Need or Want.'),
   archived: z.boolean(),
 })
@@ -367,6 +379,7 @@ export function viewCategory(c: Category, lk: Pick<Lookups, 'groupName' | 'label
     id: c.id,
     name: c.name,
     group: lk.groupName(c.groupId),
+    kind: c.kind,
     isIncome: c.isIncome,
     excludeFromTotals: c.excludeFromTotals,
     labels: lk.labelNames(c.labelIds),

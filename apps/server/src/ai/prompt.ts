@@ -21,15 +21,15 @@ export function userPrompt(req: LlmCategoryRequest): string {
     req.bankCategory ? `- The bank's category: ${req.bankCategory}` : null,
     '',
     'Categories (group › category):',
-    ...req.categories.map(
-      (c) =>
-        `- ${c.group ? `${c.group} › ` : ''}${c.name}${c.isIncome ? ' (income)' : ''}${c.excluded ? ' (not spending or income: money moving between your own accounts, e.g. paying a credit card)' : ''}`,
-    ),
+    ...req.categories.map((c) => `- ${c.group ? `${c.group} › ` : ''}${c.name}${c.isIncome ? ' (income)' : ''}`),
+    req.ownTransfer
+      ? `- ${req.ownTransfer} (not a category: answer this when the money only moves between the user's own accounts, e.g. paying their credit card or moving money to their savings. Money to or from another person or a business is spending or income)`
+      : null,
   ]
   if (req.examples.length) {
     lines.push('', "The user's past choices:")
     for (const e of req.examples) lines.push(`- "${e.payee}" → ${e.category}`)
   }
-  lines.push('', 'Answer with the category name exactly as written in the list.')
+  lines.push('', 'Answer with the name exactly as written in the list.')
   return lines.filter((l) => l !== null).join('\n')
 }

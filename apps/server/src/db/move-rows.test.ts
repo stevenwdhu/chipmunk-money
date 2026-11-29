@@ -173,6 +173,17 @@ describe('moveRows, with the write guards', () => {
     expect(personal.q.pluck('SELECT count(*) FROM transactions WHERE ledger_id = @ledger')).toBe(0)
   })
 
+  it('keeps a moved row’s Not counted switch, and takes off its “looks like a transfer” mark and its linked note', () => {
+    const w = sharedWorld()
+    const { personal, family, storage } = w
+    const tx = w.addTx(personal, '2026-09-10', -700)
+    personal.q.run('UPDATE transactions SET not_counted = 1, transfer_hint = 1, transfer_linked = 1 WHERE ledger_id = @ledger AND id = ?', tx)
+    moveRows(storage.sqlite, { from: personal.ledger.id, to: family.ledger.id, ids: [tx], fields: new Map([[tx, food(null)]]) })
+    expect(family.q.all('SELECT not_counted, transfer_hint, transfer_linked FROM transactions WHERE ledger_id = @ledger AND id = ?', tx)).toEqual([
+      { not_counted: 1, transfer_hint: 0, transfer_linked: 0 },
+    ])
+  })
+
   it('moves all the rows or none: one held elsewhere, or one with something attached, stops it', () => {
     const w = sharedWorld()
     const { personal, family, storage } = w

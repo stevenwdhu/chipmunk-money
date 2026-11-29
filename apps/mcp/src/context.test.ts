@@ -6,6 +6,7 @@ const cat = (id: number, name: string, extra: Partial<Category> = {}): Category 
   id,
   name,
   groupId: null,
+  kind: 'expense',
   isIncome: false,
   excludeFromTotals: false,
   labelIds: [],

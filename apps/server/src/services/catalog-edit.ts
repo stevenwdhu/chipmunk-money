@@ -1,5 +1,5 @@
 import { HTTPException } from 'hono/http-exception'
-import { unusedColor, type Category, type CategoryGroup, type CategoryList, type CategoryMergeResult, type Label } from '@chipmunk/shared'
+import { categoryKind, sentKindFlags, unusedColor, type Category, type CategoryKind, type CategoryGroup, type CategoryList, type CategoryMergeResult, type Label } from '@chipmunk/shared'
 import { badRequest, notFound } from '../lib/http'
 import type { Storage } from '../storage'
 import { onSharedList, readCatalog, usesSharedList, type Catalog, type SharedList } from './catalog'
@@ -17,12 +17,14 @@ import { refileSplitRows, refuseCountingSplitRows } from './splits'
 const bool = (v: number) => !!v
 
 function categoryDTO(catalog: Catalog, c: Catalog['categories'][number]): Category {
+  const kind = categoryKind(c)
   return {
     id: c.id,
     groupId: c.groupId,
     name: c.name,
-    isIncome: bool(c.isIncome),
-    excludeFromTotals: bool(c.excludeFromTotals),
+    kind,
+    isIncome: kind === 'income',
+    excludeFromTotals: kind === 'transfer',
     labelIds: catalog.links.filter((l) => l.categoryId === c.id).map((l) => l.labelId),
     archived: false,
     sort: c.sort,
@@ -183,8 +185,9 @@ export function deleteCatalogGroup(storage: Storage, id: number): Category[] {
 /** A new shared category: on in every ledger that uses the list. */
 export function createCatalogCategory(
   storage: Storage,
-  input: { name: string; groupId?: number | null; isIncome?: boolean; excludeFromTotals?: boolean; labelIds?: number[] },
+  given: { name: string; groupId?: number | null; kind?: CategoryKind; isIncome?: boolean; excludeFromTotals?: boolean; labelIds?: number[] },
 ): Category {
+  const input = { ...given, ...sentKindFlags(given) }
   return edit(storage, (db) => {
     const groupId = input.groupId ?? null
     if (groupId !== null) groupIn(db, groupId)
@@ -206,10 +209,11 @@ export function createCatalogCategory(
 export function updateCatalogCategory(
   storage: Storage,
   id: number,
-  input: { name?: string; groupId?: number | null; isIncome?: boolean; excludeFromTotals?: boolean; labelIds?: number[]; sort?: number },
+  given: { name?: string; groupId?: number | null; kind?: CategoryKind; isIncome?: boolean; excludeFromTotals?: boolean; labelIds?: number[]; sort?: number },
 ): Category {
   return edit(storage, (db) => {
     const c = categoryIn(db, id)
+    const input = { ...given, ...sentKindFlags(given, c) }
     if (input.groupId) groupIn(db, input.groupId)
     // Split rows stay in a category left out of totals, in every ledger on the list.
     if (input.excludeFromTotals === false && c.excludeFromTotals) for (const ctx of sharing(storage)) refuseCountingSplitRows(ctx, c)

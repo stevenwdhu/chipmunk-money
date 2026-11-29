@@ -113,7 +113,6 @@ it('shares a card, uses it in every ledger, syncs and imports, changes its home,
 
   // Split the card payment: Family $40.00, Cabin $10.00, and Personal keeps $50.00.
   const payment = byPayee(personal, 'Payment%')
-  await http('PATCH', `${base(personal)}/transactions/${payment}`, { categoryId: categoryId(personal, 'Credit card payment') })
   const shares = [
     { ledger: 'Family', amount: 40 },
     { ledger: 'cabin', amount: 10 },

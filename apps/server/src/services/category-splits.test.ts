@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { filterSchema, recurringCreateSchema, transactionCreateSchema, type ApiKeyCreated } from '@chipmunk/shared'
 import { createApp } from '../app'
 import { fakeBridge, fakeTx, TOKEN, type FakeCard } from '../test/fake-bridge'
-import { categoryId, makeAccount, testContext, testLedger, testStorage } from '../test/helpers'
+import { categoryId, fileLegacy, makeAccount, testContext, testLedger, testStorage } from '../test/helpers'
 import { expectNoCrossLedgerReferences, sharedWorld, TESTER } from '../test/shared-accounts'
 import { applySwitch } from './bank/switching'
 import { deleteCatalogCategory, mergeCatalogCategory } from './catalog-edit'
@@ -172,9 +172,13 @@ describe('splitting a transaction into categories', () => {
     expect(monthSummary(ctx, '2026-09').uncategorizedCount).toBe(1)
   })
 
-  it('leaves a part in a category left out of totals out of them', () => {
-    const { ctx, account, split } = costco()
-    split(['Groceries', -7_000], ['Transfer', -3_000])
+  it('refuses a part in a transfer category, and leaves one saved before out of totals', () => {
+    const { ctx, account, id, split } = costco()
+    expect(() => split(['Groceries', -7_000], ['Transfer', -3_000])).toThrow('Transfer is a transfer category, for a transfer between two of your accounts. Pick an expense or income category for each part.')
+    expect(getTransaction(ctx, id).parts).toBeNull()
+    // A split saved before the rule keeps its part, which still doesn't count.
+    split(['Groceries', -7_000], ['Dine out', -3_000])
+    ctx.q.run('UPDATE transaction_parts SET category_id = ? WHERE transaction_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND id = ?) AND amount_minor = -3000', categoryId(ctx, 'Transfer'), id)
     const period = periodSummary(ctx, '2026-09-01', '2026-09-30')
     expect(period.spentMinor).toBe(7_000)
     expect(period.excluded).toMatchObject({ amountMinor: -3_000, categories: [{ name: 'Transfer', count: 1 }] })
@@ -683,9 +687,10 @@ describe('splitting a transaction into categories', () => {
       createTransaction(ctx, transactionCreateSchema.parse({ accountId: account, date: '2026-09-16', amountMinor: -2_000, payee: 'To card', transferAccountId: card, parts: two(-1_000, -1_000) }), { useAi: false }),
     ).rejects.toThrow('A transfer can’t be split into categories.')
     expect(ctx.q.pluck("SELECT count(*) FROM transactions WHERE ledger_id = @ledger AND payee = 'To card'")).toBe(0)
-    // A card payment that isn't paired: money onto a credit card in a category left out of totals.
+    // A legacy row (money onto a credit card in a transfer category, with no other side) is income like any other: it can be split.
     const paid = add(ctx, card, '2026-09-17', 2_000, 'Payment - thank you', 'Credit card payment')
-    expect(() => setParts(ctx, paid, two(1_000, 1_000))).toThrow('A card payment can’t be split into categories.')
+    setParts(ctx, paid, two(1_000, 1_000))
+    expect(getTransaction(ctx, paid).parts).toHaveLength(2)
     // A refund onto the card isn't one.
     const cashBack = add(ctx, card, '2026-09-18', 2_000, 'Cash back', 'Groceries')
     setParts(ctx, cashBack, two(1_000, 1_000))
@@ -715,11 +720,13 @@ describe('splitting a transaction into categories', () => {
     // Another ledger's transaction isn't found.
     expect(() => setParts(w.family, paid!, two(1))).toThrow('Transaction not found')
     // The other way round: money onto the card that's split into categories isn't split between ledgers too.
+    // (A legacy row: it's a card payment by its transfer category, which a split's largest part could be before parts refused one.)
     const other = add(w.personal, w.visa, '2026-09-21', 10_000, 'Payment - thank you')
     setParts(w.personal, other, [
-      { categoryId: categoryId(w.personal, 'Credit card payment'), amountMinor: 6_000 },
+      { categoryId: categoryId(w.personal, 'Dine out'), amountMinor: 6_000 },
       { categoryId: categoryId(w.personal, 'Groceries'), amountMinor: 4_000 },
     ])
+    fileLegacy(w.personal, other)
     const give = () => setSplit(w.personal, w.ctxOf, other, { shares: [{ ledger: 'family', amountMinor: 4_000 }] }, { actor: TESTER, usable: null })
     expect(give).toThrow('It’s split into categories. Undo that split to split it between ledgers.')
     expect(getTransaction(w.personal, other)).toMatchObject({ split: null, parts: [{ amountMinor: 6_000 }, { amountMinor: 4_000 }] })

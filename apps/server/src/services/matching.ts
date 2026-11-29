@@ -1,4 +1,5 @@
 import { addDays, daysBetween, payeeSimilarity, type CategorySource } from '@chipmunk/shared'
+import { HELD_FOR_REVIEW } from './categorize'
 import { noParts } from './category-splits'
 import type { AppContext } from './context'
 import { releaseTransactionLinks } from './links'
@@ -35,13 +36,19 @@ interface Row {
   categoryId: number | null
   source: CategorySource | null
   needsReview: number
+  /** It has the "looks like a transfer" mark. */
+  hint: number
+  /** In a transfer category (a legacy row, with no other side). */
+  filed: number
+  /** You said it isn't a transfer. */
+  notTransfer: number
 }
 
 export interface MatchResult {
   refunds: number
   /** Transfers bonded: card payments with the withdrawal that paid them, and other transfers with their other side. */
   transfers: number
-  /** Card payments without a withdrawal (yet), put in the payment category. */
+  /** Card payments without a withdrawal (yet), marked as looking like a transfer. */
   payments: number
   /** Earlier payment calls that no longer hold (cash back, a merchant's credit): uncategorized again. */
   cleared: number[]
@@ -49,21 +56,24 @@ export interface MatchResult {
 
 /**
  * From a bank or a CSV file, not deleted, and not already a transfer, a refund or a payback, nor split
- * into categories. One that names its other account is the transfer rule's (matchTransfers).
+ * into categories. One that names its other account is the transfer rule's (matchTransfers), and one
+ * a review rule holds is the person's.
  */
 const LINKABLE = `t.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND t.transfer_account_id IS NULL AND t.origin IN ('sync', 'import')
-  AND NOT EXISTS (SELECT 1 FROM transaction_links l WHERE l.money_in_id = t.id) AND ${noParts('t')}`
+  AND NOT EXISTS (SELECT 1 FROM transaction_links l WHERE l.money_in_id = t.id) AND ${noParts('t')} AND NOT ${HELD_FOR_REVIEW('t')}`
 /**
  * Rows the rules may still change: uncategorized, an earlier rule's, or a suggestion still waiting
  * for review. A category you chose or accepted, or that your history is sure of, stays.
  */
 const OPEN = `${LINKABLE}
   AND (t.category_source IS NULL OR t.category_source = 'rule' OR (t.category_source IN ('history', 'ai') AND t.needs_review = 1))`
-/** In a category left out of totals: money moving between accounts, like a card payment or a transfer. */
+/** You said the row isn't a transfer ("It's not a transfer"): kept as a rejection of the row with itself, so no rule marks it again. */
+export const NOT_A_TRANSFER = (t: string) => `EXISTS (SELECT 1 FROM transfer_rejections x WHERE x.in_id = ${t}.id AND x.out_id = ${t}.id)`
+/** In a transfer category. That alone doesn't make a row a transfer (its pair or the account it names does): it's what a legacy row or a transfer's side is filed under. */
 const MOVES_MONEY = 't.category_id IN (SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1)'
 /**
- * Money onto a card that you or your history already call money moving between accounts: still
- * paired with the withdrawal that paid it, keeping its category.
+ * Money onto a card in a transfer category already (a legacy row): still paired with the
+ * withdrawal that paid it, keeping its category.
  */
 const PAID = `${LINKABLE} AND a.type = 'credit' AND ${MOVES_MONEY}`
 
@@ -74,27 +84,18 @@ const PAID = `${LINKABLE} AND a.type = 'credit' AND ${MOVES_MONEY}`
  */
 const SELECT = `SELECT t.id, t.account_id AS accountId, a.type AS accountType, t.date, t.amount_minor AS amount,
   t.payee, t.payee_key AS payeeKey, t.category_id AS categoryId, t.category_source AS source, t.needs_review AS needsReview,
-  (${OPEN}) AS open
+  (${OPEN}) AS open, t.transfer_hint AS hint, (${MOVES_MONEY}) AS filed, ${NOT_A_TRANSFER('t')} AS notTransfer
   FROM transactions t JOIN ledger_accounts a ON a.id = t.account_id AND a.ledger_id = t.ledger_id
   WHERE t.ledger_id = @ledger AND t.split_of IS NULL`
 
 /**
- * A withdrawal that could have paid a card: not already a transfer or split into categories, and
- * categorized by the app, or by you as money moving between accounts (a category left out of totals).
+ * A withdrawal that could have paid a card: not already a transfer or split into categories, not
+ * held by a review rule, and categorized by the app, or in a transfer category.
  */
 const APP_FILED = `(t.category_source IS NULL OR t.category_source IN ('history', 'ai', 'rule') OR ${MOVES_MONEY})`
-const COULD_PAY = `t.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND ${noParts('t')} AND ${APP_FILED}`
+const COULD_PAY = `t.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND ${noParts('t')} AND ${APP_FILED} AND NOT ${HELD_FOR_REVIEW('t')}`
 
 const sameMerchant = (a: string, b: string) => a === b || payeeSimilarity(a, b) >= SAME_MERCHANT
-
-/** The ledger's category for credit card payments: "Credit card payment", else "Transfer", else none. */
-export function cardPaymentCategory(ctx: AppContext): number | null {
-  for (const name of ['credit card payment', 'transfer']) {
-    const id = ctx.q.pluck<number>('SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND lower(name) = ? AND archived_at IS NULL', name)
-    if (id !== undefined) return id
-  }
-  return null
-}
 
 /**
  * Rules for what arrives from a bank or a CSV file, run after each sync and import:
@@ -108,19 +109,22 @@ export function cardPaymentCategory(ctx: AppContext): number | null {
  * 2. **Credit card payment.** Other money onto a credit card (but not cash back or rewards, or
  *    money from a merchant you bought from in the last year, in any ledger for a shared account)
  *    is a payment. It's paired as a transfer with the withdrawal from chequing or savings that paid
- *    it (the same amount, within 5 days); without one (yet) it goes in the ledger's "Credit card
- *    payment" category, or "Transfer", or stays uncategorized. Money back on a shared account whose
- *    purchase another ledger holds is neither: it stays an uncategorized credit where it is.
+ *    it (the same amount, within 5 days), and both take the ledger's "Credit card payment"
+ *    category (transferCategoryId). Without one (yet) it has no other side, so it gets no transfer
+ *    category: it's marked as looking like a transfer (transfer_hint), with no category, to review,
+ *    and doesn't count in totals meanwhile. Money back on a shared account whose purchase another
+ *    ledger holds is neither: it stays an uncategorized credit where it is.
  *
  * Only what's uncategorized or still waiting for review changes (see OPEN): never a category you
- * chose or accepted, or one your history is sure of (cash back, say). Money onto a card you or your
- * history already put in a category left out of totals is still paired, keeping its category. A
- * payment matched before its withdrawal arrived is paired by a later pass; a pair you said isn't
- * one, never.
+ * chose or accepted, or one your history is sure of (cash back, say). Money onto a card that's in
+ * a transfer category already (a legacy row) is still paired, keeping its category. A payment
+ * marked before its withdrawal arrived is paired by a later pass, and one that turns out to be cash
+ * back or a merchant's credit loses the mark. A pair you said isn't one never
+ * is, and a row you said isn't a transfer is left alone. So is a row a review rule holds.
  *
  * 3. **Transfer.** After those, transfers bond with their other side (matchTransfers): one that
  *    names its other account with the row that arrived there, and two rows from banks or files that
- *    are both in a category left out of totals.
+ *    each look like a transfer.
  *
  * It looks at the last 60 days, from `since` on instead when given, and from `earliest` on too: the
  * earliest date of what just arrived, however old (a CSV file of last year, a bank's first sync).
@@ -159,7 +163,7 @@ function matchCards(ctx: AppContext, since: string): MatchResult {
     ctx.q.run(`INSERT INTO transaction_links (kind, money_in_id, money_out_id, amount_minor) VALUES ('refund', @id, @purchase, @amount)`, values)
   const markRefund = (values: { id: number; categoryId: number | null }) =>
     ctx.q.run(
-      `UPDATE transactions SET category_id = @categoryId, category_source = 'linked',
+      `UPDATE transactions SET category_id = @categoryId, category_source = 'linked', transfer_hint = 0,
          category_confidence = NULL, needs_review = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = @id AND ledger_id = @ledger`,
       values,
     )
@@ -169,19 +173,27 @@ function matchCards(ctx: AppContext, since: string): MatchResult {
          AND t.date BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM transfer_rejections r WHERE r.in_id = ? AND r.out_id = t.id)`,
       ...params,
     )
-  const setPayment = (values: { id: number; pair: number | null; categoryId: number | null; source: string | null }) =>
+  const setPayment = (values: { id: number; pair: number; categoryId: number | null; source: string | null }) =>
     ctx.q.run(
       `UPDATE transactions SET transfer_pair_id = @pair, category_id = @categoryId, category_source = @source,
-         category_confidence = NULL, needs_review = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = @id AND ledger_id = @ledger`,
+         category_confidence = NULL, needs_review = 0, not_counted = 0, transfer_hint = 0, transfer_linked = 1,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = @id AND ledger_id = @ledger`,
       values,
     )
-  const clear = (id: number) =>
+  // No other side yet, so no transfer category: it looks like a transfer, to review.
+  const mark = (id: number) =>
     ctx.q.run(
-      `UPDATE transactions SET category_id = NULL, category_source = NULL, category_confidence = NULL, needs_review = 0,
+      `UPDATE transactions SET transfer_hint = 1, category_id = NULL, category_source = NULL, category_confidence = NULL, needs_review = 1,
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND ledger_id = @ledger`,
       id,
     )
-  const paymentCategory = cardPaymentCategory(ctx)
+  const clear = (id: number) =>
+    ctx.q.run(
+      `UPDATE transactions SET category_id = NULL, category_source = NULL, category_confidence = NULL, needs_review = 0, transfer_hint = 0,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND ledger_id = @ledger`,
+      id,
+    )
+  const paymentCategory = transferCategoryId(ctx, 'credit')
   const shared = new Map<number, boolean>()
   /**
    * A shared account's purchases from this merchant that other ledgers hold (one moved there), or
@@ -222,9 +234,10 @@ function matchCards(ctx: AppContext, since: string): MatchResult {
       // 2. Money onto a credit card: a payment. Cash back, rewards and other credits from a merchant
       // you buy from (on a shared account, in any ledger) aren't; an earlier pass that called them
       // payments is undone. One whose purchase another ledger holds stays an ordinary credit here.
-      if (c.accountType !== 'credit') continue
+      if (c.accountType !== 'credit' || c.notTransfer) continue
       if (isCardReward(c.payee) || fromMerchant.length || (c.open && !isPersonTransfer(c.payee) && boughtElsewhere(c))) {
-        if (c.source === 'rule' && !paired.has(c.id)) {
+        // Marked by an earlier pass too: the mark goes, and it's an ordinary credit for AI to look at.
+        if ((c.source === 'rule' || c.hint) && !paired.has(c.id)) {
           clear(c.id)
           result.cleared.push(c.id)
         }
@@ -233,16 +246,17 @@ function matchCards(ctx: AppContext, since: string): MatchResult {
       const withdrawal = withdrawals(-c.amount, c.accountId, ...PAYS_CARDS, addDays(c.date, -PAYMENT_DAYS), addDays(c.date, PAYMENT_DAYS), c.id)
         .filter((w) => !paired.has(w.id) && !isPersonTransfer(w.payee))
         .sort((a, b) => Math.abs(daysBetween(a.date, c.date)) - Math.abs(daysBetween(b.date, c.date)) || a.id - b.id)[0]
-      const category: { categoryId: number | null; source: string | null } = { categoryId: paymentCategory, source: paymentCategory ? 'rule' : null }
       if (withdrawal) {
-        // One you or your history already call a payment keeps its category.
-        setPayment({ id: c.id, pair: withdrawal.id, ...(c.open ? category : { categoryId: c.categoryId, source: c.source }) })
+        // Both sides in one transfer category: the one the credit is in already (a legacy row), else the ledger's.
+        const categoryId = c.filed ? c.categoryId : paymentCategory
+        const category = { categoryId, source: categoryId ? 'rule' : null }
+        setPayment({ id: c.id, pair: withdrawal.id, ...(c.open ? category : { categoryId, source: c.source }) })
         setPayment({ id: withdrawal.id, pair: c.id, ...category })
         paired.add(withdrawal.id)
         result.transfers++
-      } else if (c.open && (c.categoryId !== category.categoryId || c.source !== category.source || c.needsReview)) {
+      } else if (c.open && !c.hint && !c.filed) {
         // Not paired yet: a later pass pairs it once the withdrawal arrives.
-        setPayment({ id: c.id, pair: null, ...category })
+        mark(c.id)
         result.payments++
       }
     }
@@ -269,8 +283,8 @@ const NAMED_FOR = (t: string, o: string) => `(${t}.transfer_account_id IS NULL O
 const NEAREST = (t: string, o: string) => `abs(julianday(${t}.date) - julianday(${o}.date)), ${t}.id`
 
 /**
- * The ledger's category for money moving between accounts, left out of totals: "Credit card
- * payment" for a payment onto a credit card (`targetType` credit), else its first such category.
+ * The ledger's transfer category for a transfer: "Credit card payment" for a payment onto a credit
+ * card (`targetType` credit), else "Transfer", else its first transfer category.
  */
 export function transferCategoryId(ctx: AppContext, targetType?: string): number | null {
   const name = targetType === 'credit' ? 'Credit card payment' : 'Transfer'
@@ -286,11 +300,11 @@ export function transferCategoryId(ctx: AppContext, targetType?: string): number
  * for it there, and bonds with it. The row that fits: not deleted, not a transfer's side already,
  * the other direction, the same currency and transfer amount (its own fee and discount counted, or
  * `pair`'s when given, which it then takes), within 5 days, not split, linked or a recurring
- * item's payment, not named for another account, never said not to be this one's other side, and
- * not in a spending or income category you chose (COULD_PAY). The nearest date first, then the
+ * item's payment, not named for another account, never said not to be this one's other side, not
+ * held by a review rule, and not in a spending or income category you chose (COULD_PAY). The nearest date first, then the
  * lowest id. Both sides name each other's account, and take the ledger's transfer category as
- * yours ("Credit card payment" when a credit card receives) unless already in a category left out
- * of totals. Returns the other side's id, or null when nothing fits (or it isn't such a transfer).
+ * yours ("Credit card payment" when a credit card receives) unless one is in a transfer category
+ * already. Returns the other side's id, or null when nothing fits (or it isn't such a transfer).
  */
 export function bondNamed(ctx: AppContext, id: number, pair: { feeMinor?: number; discountMinor?: number } = {}): number | null {
   const fee = pair.feeMinor ?? null
@@ -348,7 +362,7 @@ export interface TransferCandidateQuery {
 export function transferCandidates(ctx: AppContext, q: TransferCandidateQuery, only?: number): Array<{ id: number; auto: boolean; current: boolean }> {
   const rows = ctx.q.all<{ id: number; fits: number; current: number }>(
     `SELECT t.id, t.transfer_pair_id IS NOT NULL AS current,
-       (${APP_FILED} AND julianday(t.date) BETWEEN julianday(@date) - ${PAYMENT_DAYS} AND julianday(@date) + ${PAYMENT_DAYS}
+       (${APP_FILED} AND NOT ${HELD_FOR_REVIEW('t')} AND julianday(t.date) BETWEEN julianday(@date) - ${PAYMENT_DAYS} AND julianday(@date) + ${PAYMENT_DAYS}
          AND ((SELECT r.transfer_account_id FROM transactions r WHERE r.ledger_id = @ledger AND r.id = @exceptId) IS NOT @accountId
            OR (NOT EXISTS (SELECT 1 FROM transfer_rejections x WHERE x.in_id = t.id AND x.out_id = @exceptId)
              AND NOT EXISTS (SELECT 1 FROM transfer_rejections x WHERE x.out_id = t.id AND x.in_id = @exceptId)))) AS fits
@@ -379,33 +393,42 @@ export function transferCandidates(ctx: AppContext, q: TransferCandidateQuery, o
 }
 
 /**
- * Bonds two rows of the ledger as a transfer's two sides. `named`: you named the other account, so
- * each side names the other's, and takes the ledger's transfer category as yours unless it's
- * already in a category left out of totals.
+ * Bonds two rows of the ledger as a transfer's two sides. Both take one transfer category: the one
+ * `id` is in, else the one `pairId` is in, else the ledger's (transferCategoryId). `named`: you
+ * named the other account, so each side names the other's, and the category is yours (else the
+ * rule's). Neither looks like a transfer any more: it is one (transfer_hint). `added`: the app made
+ * `pairId` for this transfer just now. Otherwise both rows were there already, and the pair is
+ * marked as linked (transfer_linked), which is what makes it a matched transfer and not an entered one.
  */
-export function bond(ctx: AppContext, id: number, pairId: number, opts: { named: boolean }) {
+export function bond(ctx: AppContext, id: number, pairId: number, opts: { named: boolean; added?: boolean }) {
   const receives = ctx.q.pluck<string>(
     `SELECT a.type FROM transactions t JOIN ledger_accounts a ON a.id = t.account_id AND a.ledger_id = t.ledger_id
      WHERE t.ledger_id = @ledger AND t.id IN (?, ?) ORDER BY t.amount_minor DESC LIMIT 1`,
     id,
     pairId,
   )
-  const categoryId = opts.named ? transferCategoryId(ctx, receives) : null
+  const own = (rowId: number) => ctx.q.pluck<number>(`SELECT t.category_id FROM transactions t WHERE t.ledger_id = @ledger AND t.id = ? AND ${MOVES_MONEY}`, rowId)
+  const categoryId = own(id) ?? own(pairId) ?? transferCategoryId(ctx, receives)
   for (const [a, b] of [
     [id, pairId],
     [pairId, id],
   ]) {
     ctx.q.run(
-      `UPDATE transactions SET transfer_pair_id = @b, needs_review = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      `UPDATE transactions SET transfer_pair_id = @b, transfer_linked = @linked, needs_review = 0, not_counted = 0, transfer_hint = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
          ${opts.named ? ', transfer_account_id = (SELECT p.account_id FROM transactions p WHERE p.id = @b AND p.ledger_id = @ledger)' : ''}
        WHERE id = @a AND ledger_id = @ledger`,
-      { a, b },
+      { a, b, linked: opts.added ? 0 : 1 },
     )
-    if (categoryId !== null) setTransferCategory(ctx, a!, categoryId)
+    if (categoryId !== null) {
+      ctx.q.run(
+        `UPDATE transactions SET category_id = @categoryId, category_source = @source, category_confidence = NULL WHERE id = @a AND ledger_id = @ledger AND category_id IS NOT @categoryId`,
+        { a, categoryId, source: opts.named ? 'user' : 'rule' },
+      )
+    }
   }
 }
 
-/** Puts a transfer in `categoryId` as yours, unless it's already in a category left out of totals. */
+/** Puts a transfer in `categoryId` as yours, unless it's already in a transfer category. */
 export function setTransferCategory(ctx: AppContext, id: number, categoryId: number) {
   ctx.q.run(
     `UPDATE transactions SET category_id = @categoryId, category_source = 'user', category_confidence = NULL, needs_review = 0
@@ -434,20 +457,25 @@ export function followBankSide(ctx: AppContext, id: number) {
   )
 }
 
-/** From a bank or a file, in a category left out of totals, and free to be a transfer's side. */
+/**
+ * From a bank or a file, looking like a transfer (the mark, or a legacy row in a transfer
+ * category), free to be a transfer's side, and not held by a review rule.
+ */
 const CALLED_TRANSFER = (t: string) =>
-  `${t}.deleted_at IS NULL AND ${t}.transfer_pair_id IS NULL AND ${t}.origin IN ('sync', 'import') AND ${FREE(t)} AND ${noParts(t)}
-   AND ${t}.category_id IN (SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1)`
+  `${t}.deleted_at IS NULL AND ${t}.transfer_pair_id IS NULL AND ${t}.origin IN ('sync', 'import') AND ${FREE(t)} AND ${noParts(t)} AND NOT ${HELD_FOR_REVIEW(t)}
+   AND (${t}.transfer_hint = 1 OR ${t}.category_id IN (SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1))`
 
 /**
  * Bonds transfers with their other side, after the card payment rule:
  * - **Named.** A transfer that names its other account and is still waiting bonds with the row
  *   that fits there (bondNamed).
- * - **Both called transfers.** Two rows from a bank or a file, both in a category left out of
- *   totals, in two accounts of the ledger: one money in and one money out, the same currency and
- *   transfer amount, within 5 days, never said not to be a transfer, and neither named for another
- *   account. The nearest date first, then the lowest id, and each row bonds once. They keep their
- *   categories. Money in dated from 5 days before `since` on is looked at.
+ * - **Both look like transfers.** Two rows from a bank or a file that each look like a transfer
+ *   (the "looks like a transfer" mark, or a legacy row in a transfer category), in two accounts of
+ *   the ledger: one money in and one money out, the same currency and transfer amount, within 5
+ *   days, never said not to be a transfer, and neither named for another account or held by a
+ *   review rule. The nearest date first, then the lowest id, and each row bonds once. They lose
+ *   the mark and take one transfer category (bond). Money in dated from 5 days before `since` on
+ *   is looked at.
  * Returns how many transfers it bonded.
  */
 export function matchTransfers(ctx: AppContext, since: string): number {
@@ -481,10 +509,14 @@ export function matchTransfers(ctx: AppContext, since: string): number {
 /**
  * Before transactions are deleted for good (`doomed` picks them, a condition on the ledger's
  * transactions with positional parameters), what points at them lets go: a transfer's other side
- * stops being a transfer, and refunds and paybacks stop following them.
+ * stops being a transfer (so it has no fee or discount, and keeps its category), and refunds and paybacks stop following them.
  */
 export function releaseLinks(ctx: AppContext, doomed: string, ...params: unknown[]) {
   const ids = `SELECT id FROM transactions WHERE ledger_id = @ledger AND (${doomed})`
-  ctx.q.run(`UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL WHERE ledger_id = @ledger AND transfer_pair_id IN (${ids})`, ...params)
+  ctx.q.run(
+    `UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL, transfer_linked = 0, transfer_fee_minor = 0, transfer_discount_minor = 0
+     WHERE ledger_id = @ledger AND transfer_pair_id IN (${ids})`,
+    ...params,
+  )
   releaseTransactionLinks(ctx, doomed, ...params)
 }

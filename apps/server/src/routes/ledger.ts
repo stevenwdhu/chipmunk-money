@@ -83,6 +83,8 @@ import {
   payeeRenameSchema,
   payeeChoiceUpdateSchema,
   payeeRuleSchema,
+  reviewRuleCreateSchema,
+  reviewRuleSchema,
   payeeTotalSchema,
   recurringLabel,
   periodSummarySchema,
@@ -139,6 +141,7 @@ import { ledgerAiUsage, retryRecord, type AiCaller } from '../services/ai-reques
 import * as names from '../services/payee-names'
 import { tidyNewPayees } from '../services/payee-tidy'
 import * as payees from '../services/payees'
+import * as reviewRules from '../services/review-rules'
 import { suggestCategory } from '../services/categorize'
 import type { AppContext } from '../services/context'
 import * as imports from '../services/import'
@@ -296,7 +299,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'read',
       summary: 'List the days with transactions',
       description:
-        'The days from `from` to `to` that GET /transactions has transactions on, by the same filters: how many it lists that day, their amounts added up (a transfer’s sides left out), and what they spent and brought in by the reports’ rules (transfers and what’s left out of totals are counted but add no money). A payback’s money is on its own day here, not its bill’s. Days with none are left out.',
+        'The days from `from` to `to` that GET /transactions has transactions on, by the same filters: how many it lists that day, their amounts added up (a transfer’s sides left out), and what they spent and brought in by the reports’ rules (transfers and what’s not counted are counted but add no money). A payback’s money is on its own day here, not its bill’s. Days with none are left out.',
       query: transactionDaysQuerySchema,
       response: transactionDaysSchema,
     },
@@ -355,7 +358,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Change many transactions',
       description:
-        'Set a category, add or remove tags, accept suggestions, or delete, for up to 1,000 transactions at once. The result lists each change. Try it with `dryRun=true` first. A transfer with another account keeps its category when the new one counts in totals: make it an expense or income again one at a time, with PATCH /transactions/{id}.',
+        'Set a category, mark Not counted or counted again, add or remove tags, accept suggestions, or delete, for up to 1,000 transactions at once. The result lists each change. Try it with `dryRun=true` first. A transfer keeps its category when the new one is an expense or income category: make it an expense or income again one at a time, with PATCH /transactions/{id}. A transfer category is only for transfers: it goes on both sides of each, and the request is refused (400, and nothing changes) when one of the transactions has no other side and isn’t in that category already.',
       body: bulkUpdateSchema,
       response: bulkResultSchema,
       dryRun: true,
@@ -398,12 +401,12 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Find refunds and card payments',
       description:
-        'Runs the rules that run after each sync and import over transactions from `since` on (all of them when left out): refunds take their purchase’s category, and money onto a credit card is paired with the withdrawal that paid it, or goes in the card payment category. Only uncategorized transactions and suggestions waiting for review change. Then transfers bond with their other side: one that names its other account with the record that arrived there, and two records from banks or files that are both in a category left out of totals (the other direction, the same transfer amount, within 5 days).',
+        'Runs the rules that run after each sync and import over transactions from `since` on (all of them when left out): refunds take their purchase’s category, and money onto a credit card is paired with the withdrawal that paid it, both in the card payment category. With no withdrawal yet it gets no category: it is marked as looking like a transfer (`transferHint`), to review, and isn’t counted meanwhile. Only uncategorized transactions and suggestions waiting for review change. Then transfers bond with their other side: one that names its other account with the record that arrived there, and two records from banks or files that each look like a transfer (the mark, or an older record in a transfer category with no other side), the other direction, the same transfer amount, within 5 days. Both lose the mark and take one transfer category. A record a review rule holds, and one you said isn’t a transfer, are left alone.',
       body: transactionMatchSchema,
       response: z.object({
         refunds: z.number().int(),
         transfers: z.number().int().describe('Transfers bonded: card payments with the withdrawal that paid them, and other transfers with their other side.'),
-        payments: z.number().int(),
+        payments: z.number().int().describe('Card payments with no withdrawal yet, marked as looking like a transfer.'),
         cleared: z.number().int().describe('Earlier card payment calls that no longer hold (cash back, say), uncategorized again for AI or you.'),
         dryRun: z.boolean(),
       }),
@@ -470,7 +473,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'read',
       summary: 'Find what a transaction could pay back, or be paid back by',
       description:
-        'In the same currency and any account, with something left to link, not money moving between accounts (a category left out of totals). For money in as a `refund`: purchases from the 6 months before it, of any amount (all of a refund refunds one, even more than it has left), the same or a similar payee first (the same amount first), then the most recent. As a `payback`: bills from 60 days before it to 7 days after, fitting amounts first (it’s a whole share of the bill, or what’s left of it), then the nearest. For money out (a bill): money in from 7 days before it to 60 days after, fitting amounts first, then e-Transfers, then the nearest. With `q` or `categoryId`, any that match, at any date, ranked the same way but the newest first instead of the nearest. Up to 50. Link them with PUT /transactions/{id}/links.',
+        'In the same currency and any account, with something left to link, not a transfer, nor in a transfer category. For money in as a `refund`: purchases from the 6 months before it, of any amount (all of a refund refunds one, even more than it has left), the same or a similar payee first (the same amount first), then the most recent. As a `payback`: bills from 60 days before it to 7 days after, fitting amounts first (it’s a whole share of the bill, or what’s left of it), then the nearest. For money out (a bill): money in from 7 days before it to 60 days after, fitting amounts first, then e-Transfers, then the nearest. With `q` or `categoryId`, any that match, at any date, ranked the same way but the newest first instead of the nearest. Up to 50. Link them with PUT /transactions/{id}/links.',
       query: linkCandidatesQuerySchema,
       response: z.array(linkCandidateSchema),
     },
@@ -533,7 +536,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Split a card payment between ledgers',
       description:
-        'For a payment onto a shared account that this ledger holds: gives each other ledger that has the account its share, so each ledger’s balance on the account goes down by what it paid. The payment itself stays as the bank sent it. Each share is a transaction in its ledger (`split.part` is `share`), and one beside the payment takes them off this ledger (`given`). They sum to zero, sit in each ledger’s category for card payments, and change with the split only (409 otherwise). `shares` replaces the split, and an empty list undoes it. Only a card payment can be split (400): money onto the account that’s a transfer or in a category left out of totals, not deleted and not linked. Every ledger in it needs a category for card payments (400). While it’s split, the payment can’t be deleted, moved or given another date by hand. Try it with `dryRun=true` first.' +
+        'For a payment onto a shared account that this ledger holds: gives each other ledger that has the account its share, so each ledger’s balance on the account goes down by what it paid. The payment itself stays as the bank sent it. Each share is a transaction in its ledger (`split.part` is `share`), and one beside the payment takes them off this ledger (`given`). They sum to zero, sit in each ledger’s category for card payments, and change with the split only (409 otherwise). `shares` replaces the split, and an empty list undoes it. Only a card payment can be split (400): money onto the account that’s a transfer, looks like one (`transferHint`), or is in a transfer category, not deleted and not linked. Every ledger in it needs a category for card payments (400). While it’s split, the payment can’t be deleted, moved or given another date by hand. Try it with `dryRun=true` first.' +
         ACROSS,
       body: transactionSplitSetSchema,
       response: splitResultSchema,
@@ -548,7 +551,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Split a transaction into categories',
       description:
-        'Gives it two or more parts, each with a category (or none), an amount and a note. The parts add up to its amount, each of its sign and not zero, and parts in the same category become one. It stays one transaction: the balance, bank sync, CSV duplicates, matching and moves see it whole. Reports, the overview and totals count each part in its own category, and a refund or payback linked to it comes off every part by its share of the amount, to the cent. Its own `categoryId` is its largest part’s. `parts` replaces the split, and an empty list undoes it. AI, your history, payee rules and recurring items leave a split transaction’s category alone, and nothing is learned from it. When its amount changes (a sync, an edit without `parts`), the largest part takes the difference, and the split is undone if that part would be left at zero. Not for a transfer, a card payment or money in that has the category of what it pays back (400), nor for part of a payment split between ledgers (409: PUT /transactions/{id}/split is that other split).',
+        'Gives it two or more parts, each with a category (or none), an amount and a note. The parts add up to its amount, each of its sign and not zero, and parts in the same category become one. It stays one transaction: the balance, bank sync, CSV duplicates, matching and moves see it whole. Reports, the overview and totals count each part in its own category, and a refund or payback linked to it comes off every part by its share of the amount, to the cent. Its own `categoryId` is its largest part’s. `parts` replaces the split, and an empty list undoes it. AI, your history, payee rules and recurring items leave a split transaction’s category alone, and nothing is learned from it. When its amount changes (a sync, an edit without `parts`), the largest part takes the difference, and the split is undone if that part would be left at zero. Not for a transfer or money in that has the category of what it pays back, and no part in a transfer category (400), nor for part of a payment split between ledgers (409: PUT /transactions/{id}/split is that other split).',
       body: transactionPartsSetSchema,
       response: transactionSchema,
     },
@@ -567,7 +570,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Update a transaction',
       description:
-        'Only the fields you send change. Setting `categoryId` also teaches the app for this payee, and on a transaction split into categories it undoes the split. `tags` replaces all tags. `parts` splits it into categories, as PUT /transactions/{id}/parts does. `recurringItemId` adds it to that recurring item as one payment, as POST /recurring/{id}/add-payment does: outside the item’s price variation too, and a second one in a period is an extra payment. Its payee isn’t added to the item’s, and no others like it are linked (POST /recurring/{id}/link-payment does that). It then has the item’s category, whatever `categoryId` says in the same request (one split into categories keeps its parts and its category): to change the category of an item and its payments, send `categoryId` for one of its payments on its own. All of it happens or none: when the item refuses the payment (400, with the reason), no other field you sent changes.',
+        'Only the fields you send change. Setting `categoryId` also teaches the app for this payee, and on a transaction split into categories it undoes the split. A transfer category is for a transfer: on a record with no other account it is refused (400), unless it is the one the record has already. `transferHint: false` says a record marked as looking like a transfer isn’t one. `tags` replaces all tags. `parts` splits it into categories, as PUT /transactions/{id}/parts does. `recurringItemId` adds it to that recurring item as one payment, as POST /recurring/{id}/add-payment does: outside the item’s price variation too, and a second one in a period is an extra payment. Its payee isn’t added to the item’s, and no others like it are linked (POST /recurring/{id}/link-payment does that). It then has the item’s category, whatever `categoryId` says in the same request (one split into categories keeps its parts and its category): to change the category of an item and its payments, send `categoryId` for one of its payments on its own. All of it happens or none: when the item refuses the payment (400, with the reason), no other field you sent changes.',
       body: transactionUpdateSchema,
       response: transactionSchema,
     },
@@ -575,12 +578,23 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       const before = txs.getTransaction(c.var.ctx, params.id)
       const after = txs.updateTransaction(c.var.ctx, params.id, body)
       logUpdate(c, 'transaction', after.id, `Edited ${describe(before)}`, before, after)
+      // "It's not a transfer", and your history had nothing for it: AI is asked, and not offered that answer.
+      if (body.transferHint === false && before.transferHint && after.categoryId === null && aiEnabled(c.var.ctx)) {
+        void imports.categorizeUncategorized(c.var.ctx, { ids: [after.id], noTransfer: true })
+      }
       return after
     },
   )
   r.delete(
     '/transactions/:id',
-    { ...tx, scope: 'write', summary: 'Delete a transaction', description: 'Deleted transactions can be restored for 30 days. Deleting one side of a transfer deletes both.', status: 204 },
+    {
+      ...tx,
+      scope: 'write',
+      summary: 'Delete a transaction',
+      description:
+        'Deleted transactions can be restored for 30 days. Deleting one side of an entered transfer (`transferEntered`) deletes both, and restoring one brings both back. Deleting one side of a matched transfer deletes that record only: the other is an expense or income again, with no category, unless the app added it for the transfer, in which case it is deleted too.',
+      status: 204,
+    },
     (c, { params }) => {
       const before = txs.getTransaction(c.var.ctx, params.id)
       txs.deleteTransaction(c.var.ctx, params.id)
@@ -1453,7 +1467,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       ...rep,
       scope: 'read',
       summary: 'Get a period summary',
-      description: `Income, spending by category group and category, and transfers left out of totals. Leave out \`from\` and \`to\` for all time.${FILTERED} \`filteredOut\` is then what it filters out.`,
+      description: `Income, spending by category group and category, and what’s left out of them, each line with why: transfers, what’s marked Not counted, and what looks like a transfer. Leave out \`from\` and \`to\` for all time.${FILTERED} \`filteredOut\` is then what it filters out.`,
       query: z.object({ from: isoDate.optional(), to: isoDate.optional() }).extend(filterQuery.shape),
       response: periodSummarySchema,
     },
@@ -1620,7 +1634,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Import transactions',
       description:
-        'Adds the rows that aren’t duplicates as one batch. Rows with an `externalId` the account already has are skipped, in any ledger that has a shared account. To take an import back, delete its transactions. Into a shared account, a new row that is a payment of an active recurring item in exactly one other ledger that has the account (not archived), and of none in this one, goes to that ledger, as after a bank sync: `routed` lists those, which are no longer here. A row this ledger’s matching linked to another (a purchase and its refund) stays here. With a key limited to some ledgers, a row goes only to a ledger the key can use, and otherwise stays here.',
+        'Adds the rows that aren’t duplicates as one batch. A row with no `categoryId` gets what your history says of its payee, to review. It is never a transfer category: a row that would get one is marked as looking like a transfer (`transferHint`), with no category, and isn’t counted until you decide. A row a review rule holds (GET /review-rules) gets nothing and is left for you. Rows with an `externalId` the account already has are skipped, in any ledger that has a shared account. To take an import back, delete its transactions. Into a shared account, a new row that is a payment of an active recurring item in exactly one other ledger that has the account (not archived), and of none in this one, goes to that ledger, as after a bank sync: `routed` lists those, which are no longer here. A row this ledger’s matching linked to another (a purchase and its refund) stays here. With a key limited to some ledgers, a row goes only to a ledger the key can use, and otherwise stays here.',
       body: importCommitSchema,
       response: importResultSchema,
       status: 201,
@@ -1658,12 +1672,12 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       ...ai,
       scope: 'read',
       summary: 'Suggest a category',
-      description: 'Uses your history first, then AI if it’s set up (`useAi: false` to skip it). Changes nothing.',
+      description: 'Uses your history first, then AI if it’s set up (`useAi: false` to skip it). Never a transfer category: when that would be the answer there is none, and the reason says it looks like a transfer. Changes nothing.',
       body: suggestCategorySchema,
       response: categorySuggestionSchema,
     },
     async (c, { body }) => {
-      const { autoApply: _autoApply, ...suggestion } = await suggestCategory(c.var.ctx, body)
+      const { autoApply: _autoApply, transferHint: _transferHint, ...suggestion } = await suggestCategory(c.var.ctx, body)
       return suggestion
     },
   )
@@ -1673,7 +1687,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       ...ai,
       scope: 'write',
       summary: 'Categorize uncategorized transactions with AI',
-      description: 'Starts in the background and returns at once; poll the status. Suggestions are flagged for review.',
+      description: 'Starts in the background and returns at once. Poll the status. Suggestions are flagged for review. AI is offered expense and income categories only. When it answers that the money moves between your own accounts, a record from a bank or a file is marked as looking like a transfer (`transferHint`) and gets no category. Records with that mark already, and ones a review rule holds, aren’t asked about.',
       response: aiJobStatusSchema,
       status: 202,
     },
@@ -1817,6 +1831,46 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
     },
   )
 
+  // Review rules: texts that keep a bank's or a file's record for you to file.
+  r.get(
+    '/review-rules',
+    {
+      ...ai,
+      scope: 'read',
+      summary: 'List review rules',
+      description:
+        'The ledger’s review rules, by their text. A new record from a bank or a file whose payee, as it was sent, has a rule’s text in it (whatever its case) is left for you: it gets no category, no suggestion and no “looks like a transfer” mark, AI isn’t asked about it, and it is never linked as a transfer or a refund by itself. It shows as uncategorized until you file it or link it by hand.',
+      response: z.array(reviewRuleSchema),
+    },
+    (c) => reviewRules.listReviewRules(c.var.ctx),
+  )
+  r.post(
+    '/review-rules',
+    {
+      ...ai,
+      scope: 'write',
+      summary: 'Add a review rule',
+      description:
+        'A text is in a ledger once, whatever its case (409). Records already there keep the category or the mark they have. Those with no category that fit the rule are left for you from then on.',
+      body: reviewRuleCreateSchema,
+      response: reviewRuleSchema,
+      status: 201,
+    },
+    (c, { body }) => {
+      const rule = reviewRules.addReviewRule(c.var.ctx, body)
+      log(c, { action: 'create', entity: 'review_rule', entityId: rule.id, summary: `Added the review rule “${rule.pattern}”`, after: rule })
+      return rule
+    },
+  )
+  r.delete(
+    '/review-rules/:id',
+    { ...ai, scope: 'write', summary: 'Delete a review rule', description: 'The records it held are categorized and linked like any other from the next sync or import on.', status: 204 },
+    (c, { params }) => {
+      const before = reviewRules.deleteReviewRule(c.var.ctx, params.id)
+      log(c, { action: 'delete', entity: 'review_rule', entityId: before.id, summary: `Deleted the review rule “${before.pattern}”`, before })
+    },
+  )
+
   // Activity -------------------------------------------------------------
   r.get(
     '/activity',
@@ -1889,9 +1943,9 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'read',
       summary: 'Export transactions as CSV',
       description:
-        'Oldest first, with pending ones last. A transaction split into categories has a row for each part, with the part’s amount and category (and its note, when it has one), so a spreadsheet sums by category. So does a refund or payback that has the category of a split purchase: a row for each part it comes off. With `filter` (a ReportFilter as JSON), the transactions it counts, as GET /transactions lists them: each whole, and transfers and what’s left out of totals stay in.',
+        'Oldest first, with pending ones last. A transaction split into categories has a row for each part, with the part’s amount and category (and its note, when it has one), so a spreadsheet sums by category. So does a refund or payback that has the category of a split purchase: a row for each part it comes off. With `filter` (a ReportFilter as JSON), the transactions it counts, as GET /transactions lists them: each whole, and transfers and what’s not counted stay in. `notCounted` is `yes` on one marked Not counted.',
       query: z.object({ from: isoDate.optional(), to: isoDate.optional() }).extend(filterQuery.shape),
-      file: { contentType: 'text/csv', description: 'date, account, payee, amount, currency, category, group, notes, status, tags' },
+      file: { contentType: 'text/csv', description: 'date, account, payee, amount, currency, category, group, notes, status, tags, notCounted (`yes` on one marked Not counted)' },
     },
     (c, { query }) => {
       const rows = reports.exportRows(c.var.ctx, query.from, query.to, query.filter).map(({ amountMinor, ...rest }) => ({

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { importCommitSchema, transactionCreateSchema } from '@chipmunk/shared'
 import type { LlmCategoryRequest } from '../ai/types'
+import { OWN_TRANSFER } from './categorize'
 import { categoryId, makeAccount, testContext } from '../test/helpers'
 import { addTx, twinAccounts, twinLedgers } from '../test/transaction-twins'
 import type { AppContext } from './context'
@@ -151,8 +152,9 @@ describe('matching refunds and card payments', () => {
     const salary = categoryId(ctx, 'Salary')
     const credit = synced(ctx, card, '2026-10-03', 50_000, 'PAYMENT - THANK YOU', { id: salary, source: 'ai' })
 
+    // No withdrawal yet: it has no other side, so no transfer category. It looks like a transfer, to review, and AI's guess goes.
     expect(matchTransactions(ctx)).toMatchObject({ payments: 1, transfers: 0 })
-    expect(getTransaction(ctx, credit)).toMatchObject({ categoryId: payment, categorySource: 'rule', needsReview: false, transferPairId: null })
+    expect(getTransaction(ctx, credit)).toMatchObject({ categoryId: null, categorySource: null, transferHint: true, needsReview: true, transferPairId: null })
     // Unchanged on the next pass.
     expect(matchTransactions(ctx)).toMatchObject({ payments: 0, transfers: 0 })
 
@@ -160,18 +162,24 @@ describe('matching refunds and card payments', () => {
     synced(ctx, chq, '2026-09-20', -50_000, 'Rent')
     const withdrawal = synced(ctx, chq, '2026-10-01', -50_000, 'SCOTIA VISA PYMT')
     expect(matchTransactions(ctx).transfers).toBe(1)
-    expect(getTransaction(ctx, credit)).toMatchObject({ transferPairId: withdrawal, categoryId: payment })
+    expect(getTransaction(ctx, credit)).toMatchObject({ transferPairId: withdrawal, categoryId: payment, categorySource: 'rule', transferHint: false, needsReview: false })
     expect(getTransaction(ctx, withdrawal)).toMatchObject({ transferPairId: credit, categoryId: payment, needsReview: false })
 
     // Editing one side doesn't change the other: they're two bank records.
     updateTransaction(ctx, withdrawal, { notes: 'October’s' })
     expect(getTransaction(ctx, credit).notes).toBeNull()
 
-    // "Not a transfer": both keep their categories as yours, and aren't paired again.
+    // A pair the rule made is a matched transfer: two records that were both there.
+    expect(getTransaction(ctx, credit)).toMatchObject({ transferMatched: true, transferEntered: false })
+    expect(ctx.q.column('SELECT transfer_linked FROM transactions WHERE ledger_id = @ledger AND id IN (?, ?)', credit, withdrawal)).toEqual([1, 1])
+    // "Not a transfer": both are records with no category again (neither can keep a transfer category), and aren't paired again.
     updateTransaction(ctx, credit, { transferPairId: null })
-    expect(getTransaction(ctx, credit)).toMatchObject({ transferPairId: null, categorySource: 'user' })
-    expect(getTransaction(ctx, withdrawal)).toMatchObject({ transferPairId: null, categorySource: 'user' })
+    expect(getTransaction(ctx, credit)).toMatchObject({ transferPairId: null, categoryId: null, categorySource: null })
+    expect(getTransaction(ctx, withdrawal)).toMatchObject({ transferPairId: null, categoryId: null, categorySource: null })
+    expect(ctx.q.column('SELECT transfer_linked FROM transactions WHERE ledger_id = @ledger AND id IN (?, ?)', credit, withdrawal)).toEqual([0, 0])
+    // You said it's no transfer: the credit isn't marked as looking like one again either.
     expect(matchTransactions(ctx)).toMatchObject({ transfers: 0, payments: 0 })
+    expect(getTransaction(ctx, credit)).toMatchObject({ transferPairId: null, transferHint: false, categoryId: null })
   })
 
   it('pairs a CSV file’s old card payments, and ones you or your history already call a payment', () => {
@@ -205,18 +213,21 @@ describe('matching refunds and card payments', () => {
     const [yours, rule] = ctx.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND import_batch_id = ? ORDER BY date DESC', batchId) as [number, number]
 
     expect(getTransaction(ctx, rule)).toMatchObject({ transferPairId: paid[0], categoryId: payment, categorySource: 'rule' })
-    // Your category and your history's sure one stay, paired.
-    expect(getTransaction(ctx, yours)).toMatchObject({ transferPairId: paid[1], categoryId: payment, categorySource: 'user' })
-    expect(getTransaction(ctx, sure)).toMatchObject({ transferPairId: paid[2], categorySource: 'history' })
+    // A file's row sent in a transfer category has no other side yet, so it only looks like a transfer: paired, it takes the category by rule.
+    expect(getTransaction(ctx, yours)).toMatchObject({ transferPairId: paid[1], categoryId: payment, categorySource: 'rule', transferHint: false })
+    // A legacy row in a transfer category keeps it, paired.
+    expect(getTransaction(ctx, sure)).toMatchObject({ transferPairId: paid[2], categoryId: payment, categorySource: 'history' })
+    expect(getTransaction(ctx, paid[2]!)).toMatchObject({ transferPairId: sure, categoryId: payment })
     expect(getTransaction(ctx, paid[1]!)).toMatchObject({ transferPairId: yours, categoryId: payment })
     // Money in your history calls income isn't a payment.
     expect(getTransaction(ctx, income)).toMatchObject({ transferPairId: null, categoryId: salary })
     expect(getTransaction(ctx, late)).toMatchObject({ transferPairId: null, links: [], categoryId: null })
 
-    // "Not a transfer" is remembered, even with its payment category.
+    // "Not a transfer" is remembered: the two are never paired again.
     updateTransaction(ctx, yours, { transferPairId: null })
-    expect(matchTransactions(ctx, { since: '0000-01-01' })).toMatchObject({ transfers: 0, payments: 0 })
-    expect(getTransaction(ctx, yours)).toMatchObject({ transferPairId: null, categoryId: payment, categorySource: 'user' })
+    expect(getTransaction(ctx, yours)).toMatchObject({ transferPairId: null, categoryId: null })
+    expect(matchTransactions(ctx, { since: '0000-01-01' }).transfers).toBe(0)
+    expect(getTransaction(ctx, yours).transferPairId).toBeNull()
   })
 
   it('leaves e-Transfers, cash back and tiny adjustments alone', async () => {
@@ -257,6 +268,15 @@ describe('matching refunds and card payments', () => {
     ctx.q.run("UPDATE transactions SET category_id = ?, category_source = 'rule' WHERE id = ? AND ledger_id = @ledger", payment, before)
     expect(matchTransactions(ctx).cleared).toEqual([before])
     expect(getTransaction(ctx, before)).toMatchObject({ categoryId: null, categorySource: null })
+
+    // So is a mark: a credit that looked like a payment, until a purchase from a file shows its payee is a merchant.
+    const credit = synced(ctx, card, '2026-10-05', 50_000, 'BEST BUY 123')
+    expect(matchTransactions(ctx)).toMatchObject({ payments: 1, cleared: [] })
+    expect(getTransaction(ctx, credit)).toMatchObject({ transferHint: true, needsReview: true })
+    synced(ctx, card, '2026-07-20', -10_000, 'BEST BUY 123', { id: rent, source: 'history', review: false })
+    expect(matchTransactions(ctx).cleared).toEqual([credit])
+    expect(getTransaction(ctx, credit)).toMatchObject({ transferHint: false, needsReview: false, categoryId: null, links: [] })
+    expect(matchTransactions(ctx).cleared).toEqual([])
   })
 
   it('deletes one side of a matched transfer without the other', () => {
@@ -270,7 +290,7 @@ describe('matching refunds and card payments', () => {
     expect(getTransaction(ctx, withdrawal)).toMatchObject({ transferPairId: null })
   })
 
-  it('falls back to Transfer, then uncategorized, and leaves your choices and sure history alone', async () => {
+  it('pairs into Transfer without a card payment category, never guesses a card credit with AI, and leaves your choices and sure history alone', async () => {
     const asked: LlmCategoryRequest[] = []
     const ctx = testContext({
       llm: async (req) => {
@@ -281,15 +301,18 @@ describe('matching refunds and card payments', () => {
     const card = makeAccount(ctx, 'Visa', 'credit')
     const transfer = categoryId(ctx, 'Transfer')
     turnOff(ctx, 'Credit card payment')
+    const chq = makeAccount(ctx, 'Chequing')
     const a = synced(ctx, card, '2026-10-01', 1_000, 'Payment A')
+    const paysA = synced(ctx, chq, '2026-10-01', -1_000, 'Visa payment')
     matchTransactions(ctx)
-    expect(getTransaction(ctx, a).categoryId).toBe(transfer)
+    expect(getTransaction(ctx, a)).toMatchObject({ transferPairId: paysA, categoryId: transfer })
+    expect(getTransaction(ctx, paysA).categoryId).toBe(transfer)
 
-    turnOff(ctx, 'Transfer')
+    // With no withdrawal it only looks like a transfer, whatever categories there are.
     const b = synced(ctx, card, '2026-10-02', 2_000, 'Payment B')
     matchTransactions(ctx)
-    expect(getTransaction(ctx, b)).toMatchObject({ categoryId: null, needsReview: false })
-    // Card credits aren't guessed by AI.
+    expect(getTransaction(ctx, b)).toMatchObject({ categoryId: null, transferHint: true, needsReview: true })
+    // Card credits aren't guessed by AI, and one that looks like a transfer waits for you.
     await categorizeUncategorized(ctx, { ids: [b] })
     expect(asked).toEqual([])
     expect(getTransaction(ctx, b).categoryId).toBeNull()
@@ -326,7 +349,9 @@ describe('the bank’s category as a second opinion', () => {
     setBank('Transportation › Gas', 1, sure)
     await categorizeUncategorized(ctx, { ids: [sure] })
     expect(asked[0]).toMatchObject({ bankCategory: 'Transportation › Gas' })
-    expect(asked[0]!.categories.find((c) => c.name === 'Credit card payment')).toMatchObject({ excluded: true })
+    // No transfer category is offered: the answer for money between your own accounts is offered in their place.
+    expect(asked[0]!.categories.map((c) => c.name)).not.toContain('Credit card payment')
+    expect(asked[0]!.ownTransfer).toBe(OWN_TRANSFER)
     expect(getTransaction(ctx, sure)).toMatchObject({ categoryId: fuel, categorySource: 'ai', needsReview: false, bankCategory: 'Transportation › Gas' })
 
     // The bank unsure, or the AI disagreeing: it's a suggestion to review.
@@ -353,10 +378,10 @@ describe('matching in two ledgers', () => {
     const refundA = synced(a, accA.card, '2026-09-25', 4_000, 'Westside Gas Bar')
     const paymentA = synced(a, accA.card, '2026-09-30', 50_000, 'Payment - thank you')
 
-    // With no purchase from the merchant in A, the credit is a card payment too.
+    // With no purchase from the merchant in A, the credit looks like a card payment too.
     expect(matchTransactions(a)).toMatchObject({ refunds: 0, transfers: 0, payments: 2 })
-    expect(getTransaction(a, refundA)).toMatchObject({ links: [], categorySource: 'rule' })
-    expect(getTransaction(a, paymentA)).toMatchObject({ transferPairId: null, categoryId: categoryId(a, 'Credit card payment'), categorySource: 'rule' })
+    expect(getTransaction(a, refundA)).toMatchObject({ links: [], transferHint: true, categoryId: null })
+    expect(getTransaction(a, paymentA)).toMatchObject({ transferPairId: null, transferHint: true, categoryId: null })
     expect(getTransaction(b, withdrawalB)).toMatchObject({ transferPairId: null, categoryId: null })
 
     // Its own withdrawal, once it arrives, pairs.
@@ -373,6 +398,8 @@ describe('matching in two ledgers', () => {
     turnOff(b, 'Credit card payment')
     const pa = synced(a, accA.card, '2026-09-30', 10_000, 'Payment')
     const pb = synced(b, accB.card, '2026-09-30', 10_000, 'Payment')
+    synced(a, accA.chequing, '2026-09-30', -10_000, 'Visa payment')
+    synced(b, accB.chequing, '2026-09-30', -10_000, 'Visa payment')
     matchTransactions(a)
     matchTransactions(b)
     expect(getTransaction(a, pa).categoryId).toBe(categoryId(a, 'Credit card payment'))

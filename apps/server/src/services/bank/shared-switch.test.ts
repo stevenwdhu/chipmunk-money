@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { accountBankSwitchSchema, transactionCreateSchema, transactionUpdateSchema, type ApiKeyCreated, type LinkPreview } from '@chipmunk/shared'
 import { createApp } from '../../app'
-import { categoryId, makeAccount } from '../../test/helpers'
+import { categoryId, fileLegacy, makeAccount } from '../../test/helpers'
 import { expectNoCrossLedgerReferences, expectPartsSumToAccount, sharedWorld, TESTER } from '../../test/shared-accounts'
 import type { AppContext } from '../context'
 import { matchTransactions } from '../matching'
@@ -226,9 +226,10 @@ describe('switching a shared account’s bank service', () => {
     // A card payment Personal entered by hand, a day after the bank's date, split $40 to Family.
     const paid = await createTransaction(
       w.personal,
-      transactionCreateSchema.parse({ accountId: w.visa, date: '2026-10-02', amountMinor: 10_000, payee: 'PAYMENT THANK YOU', categoryId: categoryId(w.personal, 'Credit card payment') }),
+      transactionCreateSchema.parse({ accountId: w.visa, date: '2026-10-02', amountMinor: 10_000, payee: 'PAYMENT THANK YOU' }),
       { useAi: false },
     )
+    fileLegacy(w.personal, paid.id)
     setSplit(w.personal, w.ctxOf, paid.id, { shares: [{ ledger: 'family', amountMinor: 4_000 }] }, { actor: TESTER, usable: null })
     const splitRows = () =>
       [w.personal, w.family].flatMap((c) =>

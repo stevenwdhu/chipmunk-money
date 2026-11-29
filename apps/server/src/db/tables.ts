@@ -99,6 +99,7 @@ export const TABLES: readonly TableDef[] = [
   { name: 'bank_payloads', kind: 'child', parents: [{ column: 'account_id', table: 'accounts' }] },
   { name: 'custom_reports', kind: 'ledger' },
   { name: 'payee_rules', kind: 'ledger' },
+  { name: 'review_rules', kind: 'ledger' },
   { name: 'payee_category_stats', kind: 'ledger' },
   { name: 'activity', kind: 'ledger' },
   // ledger_id is null for calls made for the whole app.

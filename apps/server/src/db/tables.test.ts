@@ -65,6 +65,8 @@ describe('deleteLedgerRows', () => {
     for (const [sort, category, amount] of [[0, opts.category, -6000], [1, null, -4000]]) {
       writer(a)('INSERT INTO transaction_parts (transaction_id, sort, category_id, amount_minor) VALUES (@purchase, @sort, @category, @amount)', { purchase: rowsA.purchase, sort, category, amount })
     }
+    // Each has a review rule (a table since migration 0008, so fillLedger doesn't write it).
+    for (const w of [writer(a), writer(b)]) w("INSERT INTO review_rules (ledger_id, pattern) VALUES (@ledger, 'e-transfer')")
     // A bank account linked to one of A's accounts.
     storage.sqlite.prepare("INSERT INTO bank_connections (id, provider, name, secret) VALUES ('c', 'simplefin', 'SimpleFIN', 's')").run()
     storage.sqlite

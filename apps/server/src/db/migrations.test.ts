@@ -182,9 +182,12 @@ function schemaNames(sqlite: SQLite): string[] {
   return sqlite.prepare("SELECT type || ' ' || name FROM sqlite_master WHERE type IN ('trigger', 'index', 'view') AND name NOT LIKE 'sqlite_%'").pluck().all() as string[]
 }
 
+/** The view's columns as the baseline has them: a later migration may add some at the end. */
+const LINE_COLUMNS = 'ledger_id, id, account_id, date, amount_minor, category_id, payee_key, deleted_at, transfer_pair_id, owner_id, link_kind'
+
 /** Every line reports add up (the transaction_lines view), in a fixed order, as JSON. */
 function reportLines(sqlite: SQLite): string {
-  return JSON.stringify(sqlite.prepare('SELECT * FROM transaction_lines ORDER BY ledger_id, id, owner_id, link_kind').all())
+  return JSON.stringify(sqlite.prepare(`SELECT ${LINE_COLUMNS} FROM transaction_lines ORDER BY ledger_id, id, owner_id, link_kind`).all())
 }
 
 /** Triggers, indexes and views of the baseline that a later migration drops on purpose, and why. */
@@ -274,6 +277,13 @@ function upgradeProblems(migrations: string): string[] {
   if (integrity !== 'ok') problems.push(`integrity: ${integrity}`)
   // Rows from before have no parts: reports add up the lines they did.
   if (reportLines(opened) !== linesBefore) problems.push('transaction_lines gives other lines')
+  // 0008: every row from before counts as it did (no switch, no mark, no link noted), and no ledger has a review rule.
+  const marked = opened.prepare('SELECT count(*) FROM transactions WHERE not_counted OR transfer_hint OR transfer_linked').pluck().get()
+  if (marked) problems.push(`${marked} transactions are marked not counted, as looking like a transfer or as linked`)
+  const uncounted = opened.prepare('SELECT count(*) FROM transaction_lines WHERE not_counted OR transfer_hint').pluck().get()
+  if (uncounted) problems.push(`${uncounted} report lines are left out`)
+  const rules = opened.prepare('SELECT count(*) FROM review_rules').pluck().get()
+  if (rules) problems.push(`${rules} review rules`)
   for (const ledger of ['A', 'B'] as const) {
     const ids = opened.prepare('SELECT id FROM ledger_accounts WHERE ledger_id = ? ORDER BY id').pluck().all(ledger)
     if (JSON.stringify(ids) !== JSON.stringify([rows[ledger].account, rows[ledger].savings])) problems.push(`ledger_accounts gives ${ledger} ${JSON.stringify(ids)}`)

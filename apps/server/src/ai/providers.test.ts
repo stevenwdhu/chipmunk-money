@@ -44,7 +44,7 @@ describe('AI providers', () => {
     expect(categoryNamed(names, 'Transportation › fuel ')).toBe('Fuel')
     expect(categoryNamed(names, 'clothing & SHOES')).toBe('Clothing & shoes')
     expect(categoryNamed([...names, 'Salary'], 'Income › Salary (income)')).toBe('Salary')
-    expect(categoryNamed([...names, 'Card payment'], 'Card payment (not spending or income: money moving between your own accounts)')).toBe('Card payment')
+    expect(categoryNamed([...names, 'Card payment'], 'Card payment (not a category: answer this when the money only moves between the user’s own accounts)')).toBe('Card payment')
     expect(categoryNamed([...names, 'Gifts (given)'], 'Gifts › Gifts (given)')).toBe('Gifts (given)')
     // Not in the list: left as it is, and refused later.
     expect(categoryNamed(names, 'Health › Dentist')).toBe('Health › Dentist')

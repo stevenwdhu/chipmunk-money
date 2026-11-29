@@ -4,7 +4,7 @@ import { makeAccount } from '../test/helpers'
 import { expectNoCrossLedgerReferences, expectPartsSumToAccount, sharedWorld, TESTER, type SharedWorld } from '../test/shared-accounts'
 import type { AppContext } from './context'
 import { commitImport, previewImport } from './import'
-import { cardPaymentCategory } from './matching'
+import { transferCategoryId } from './matching'
 import { moveTransactions } from './moves'
 import { setSharing } from './sharing'
 import { deleteTransaction } from './transactions'
@@ -156,11 +156,12 @@ describe('matching on a shared account', () => {
       { line: 3, date: '2026-09-25', payee: 'PAYMENT RECEIVED', amountMinor: 2_500 },
     ])
     const withdrawal = w.personal.q.pluck<number>("SELECT id FROM transactions WHERE ledger_id = @ledger AND payee = 'TD VISA PREAUTH'")!
-    const payment = cardPaymentCategory(w.personal)
-    // Paired with the withdrawal that paid it, and one without a withdrawal (yet) in the payment category.
+    const payment = transferCategoryId(w.personal, 'credit')
+    // Paired with the withdrawal that paid it, both in the payment category. One without a withdrawal (yet) has no category: it looks like a transfer.
     expect(filed(w.personal, w.idOf('PAYMENT - THANK YOU'))).toMatchObject({ categoryId: payment, source: payment ? 'rule' : null, pair: withdrawal })
-    expect(filed(w.personal, withdrawal)).toMatchObject({ pair: w.idOf('PAYMENT - THANK YOU') })
-    expect(filed(w.personal, w.idOf('PAYMENT RECEIVED'))).toMatchObject({ categoryId: payment, pair: null })
+    expect(filed(w.personal, withdrawal)).toMatchObject({ categoryId: payment, pair: w.idOf('PAYMENT - THANK YOU') })
+    expect(filed(w.personal, w.idOf('PAYMENT RECEIVED'))).toMatchObject({ categoryId: null, pair: null })
+    expect(w.personal.q.pluck('SELECT transfer_hint FROM transactions WHERE ledger_id = @ledger AND id = ?', w.idOf('PAYMENT RECEIVED'))).toBe(1)
     expect(payment).not.toBeNull()
     w.check()
   })

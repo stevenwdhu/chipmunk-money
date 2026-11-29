@@ -1,5 +1,5 @@
 import { addDays, daysBetween, payeeSimilarity, type BankPayload, type BankProviderKind, type ISODate } from '@chipmunk/shared'
-import { historySuggestion } from '../categorize'
+import { arrivalSuggestion } from '../categorize'
 import type { BankRow } from '../account-rows'
 import type { AppContext, CtxOf } from '../context'
 import type { ActivityActor } from '../activity'
@@ -8,8 +8,8 @@ import { matchRecurring, paidOff, recalculateRecurring } from '../recurring'
 import { isSplitIntoCategories, learnOwn } from '../category-splits'
 import { followBankPayee } from '../payee-names'
 import { payeeKeyOf } from '../payee-namer'
-import { followPayment, splitLedgers, undoSplit } from '../splits'
-import { insertTransaction } from '../transactions'
+import { followPayment, splitLedgers, splitPartOf, undoSplit } from '../splits'
+import { insertTransaction, NO_TRANSFER_CATEGORY, unpairTransfer } from '../transactions'
 import type { RemoteTransaction } from './types'
 
 /** Who the activity log says a sync's changes were made by. */
@@ -350,7 +350,7 @@ export function applyRemoteTransactions(
           transferAccountId: null,
           externalId: r.remoteId,
         },
-        { origin: 'sync', suggestion: historySuggestion(ctx, r.payee, r.amountMinor) },
+        { origin: 'sync', suggestion: arrivalSuggestion(ctx, r.payee, r.amountMinor, r.category) },
       )
       if (r.category) setBankCategory(id, r)
       counted(home, 'added')
@@ -378,6 +378,12 @@ export function applyRemoteTransactions(
       if (p.splitPayment) {
         for (const ledgerId of splitLedgers(at, p.id)) result.ledgers.add(ledgerId)
         undoSplit(at, ctxOf, p.id, syncActor(provider))
+      }
+      // A transfer's side: the transfer ends as when a person deletes one side. The other side is an expense or income
+      // again with no category, or goes too when the app added it (unless it's a split payment, which stays).
+      if (p.transferPairId !== null) {
+        unpairTransfer(at, p.id, { reject: true, deleteEntered: !splitPartOf(at, p.transferPairId) })
+        at.q.run(`UPDATE transactions SET transfer_fee_minor = 0, transfer_discount_minor = 0, ${NO_TRANSFER_CATEGORY} WHERE id = ? AND ledger_id = @ledger`, p.id)
       }
       one(at.q.run('UPDATE transactions SET deleted_at = @now, removed_at = @now WHERE id = @id AND ledger_id = @ledger AND deleted_at IS NULL', { now, id: p.id }), 'removal', p.id)
       counted(p.ledgerId, 'removed')

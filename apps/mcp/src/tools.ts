@@ -3,6 +3,7 @@ import {
   ACCOUNT_TYPE_VALUES,
   addRule,
   CADENCE_VALUES,
+  CATEGORY_KINDS,
   comparePeriods,
   comparisonRange,
   completeMonthAverage,
@@ -28,6 +29,7 @@ import {
   type PeriodSummary,
   type ReportFilter,
   type ReportPurchases,
+  type ReviewRule,
   type ReportRange,
   type ReportSpec,
   type TransactionSpan,
@@ -117,7 +119,7 @@ const categoryRef = z
   .describe('Category name (e.g. "Groceries") or id. null or "none" leaves it uncategorized.')
 const fee = z.number().min(0).optional()
 const transferFields = {
-  transferFee: fee.describe('In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer between accounts with the same currency. Not counted in reports.'),
+  transferFee: fee.describe('In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer between accounts with the same currency. Not counted in reports. The two sides must balance: what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount.'),
   transferDiscount: fee.describe('In dollars: this side’s discount. See `transferFee`.'),
   pairFee: fee.describe('In dollars: the other side’s fee, when `transferAccount` names its account.'),
   pairDiscount: fee.describe('In dollars: the other side’s discount.'),
@@ -503,7 +505,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'read',
     title: 'List the review queue',
     description:
-      'Transactions waiting for a decision: those with a suggested category to accept or change, and uncategorized ones. Also lists the categories you can choose from. Work through it with set_categories and accept_suggestions.',
+      'Transactions waiting for a decision: those with a suggested category to accept or change, those that look like a transfer (`transferHint`: no category, not counted until decided), and uncategorized ones. Also lists the expense and income categories you can choose from. Work through it with set_categories and accept_suggestions. One that looks like a transfer is decided with update_transaction: `transferAccount` links it to the other account, `category` makes it an expense or income, and `transferHint: false` says it isn’t a transfer.',
     input: z.object({ ledger, limit: z.number().int().min(1).max(200).default(50) }),
     output: z.object({
       ledger: z.string(),
@@ -522,7 +524,10 @@ export const TOOLS: ToolDef[] = [
       ])
       const s = suggested.items.map((t) => viewTransaction(t, lk))
       const u = uncategorized.items.map((t) => viewTransaction(t, lk))
-      const categories = categoryTree(lk, false).map((g) => ({ group: g.group, categories: g.categories.map((c) => c.name) }))
+      // A transfer category is for a transfer: it's refused on a transaction with no other account.
+      const categories = categoryTree(lk, false)
+        .map((g) => ({ group: g.group, categories: g.categories.filter((c) => c.kind !== 'transfer').map((c) => c.name) }))
+        .filter((g) => g.categories.length)
       const text = [
         s.length ? `${plural(s.length, 'suggested category', 'suggested categories')} to review in ${l.name}:` : `No suggested categories to review in ${l.name}.`,
         ...s.map(transactionLine),
@@ -540,7 +545,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Add transactions',
     description:
-      'Adds up to 100 transactions. Give each an `externalId` (for example the bank’s id) to make retries safe: one that the account already has is not added again. Leave out `category` and the app suggests one from your history (or AI), flagged for review.',
+      'Adds up to 100 transactions. Give each an `externalId` (for example the bank’s id) to make retries safe: one that the account already has is not added again. Leave out `category` and the app suggests one from your history (or AI), flagged for review. A transfer is always between two accounts of the ledger (`transferAccount`). Money to or from anyone else is an expense or an income, and a transfer category on one is refused.',
     input: z.object({
       ledger,
       transactions: z
@@ -557,6 +562,7 @@ export const TOOLS: ToolDef[] = [
             tags: z.array(z.string()).max(20).optional(),
             externalId: z.string().min(1).max(200).optional(),
             pending: z.boolean().optional(),
+            notCounted: z.boolean().optional().describe('true: an expense or income kept out of spending and income. Left aside on a transfer, which never counts.'),
             transferAccount: nameOrId
               .optional()
               .describe(
@@ -596,6 +602,7 @@ export const TOOLS: ToolDef[] = [
             tags: t.tags ?? [],
             externalId: t.externalId,
             status: t.pending ? 'pending' : 'cleared',
+            notCounted: t.notCounted,
             transferAccountId: t.transferAccount === undefined ? undefined : lk.account(t.transferAccount).id,
             ...transferBody(t),
           }
@@ -620,7 +627,8 @@ export const TOOLS: ToolDef[] = [
     name: 'update_transaction',
     scope: 'write',
     title: 'Update a transaction',
-    description: 'Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags.',
+    description:
+      'Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused.',
     input: z.object({
       ledger,
       id: z.number().int(),
@@ -634,11 +642,16 @@ export const TOOLS: ToolDef[] = [
       notes: z.string().max(1000).nullable().optional(),
       tags: z.array(z.string()).max(20).optional(),
       pending: z.boolean().optional(),
+      notCounted: z.boolean().optional().describe('true: keep this expense or income out of spending and income. false: count it again. Left aside on a transfer.'),
+      transferHint: z
+        .literal(false)
+        .optional()
+        .describe('false: “It’s not a transfer”, for one the app marked as looking like a transfer (`transferHint`). The mark goes for good, it counts again, and a category is suggested from your history.'),
       transferAccount: nameOrId
         .nullable()
         .optional()
         .describe(
-          'Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: a transfer to or from outside the app. The old other side is deleted when it was entered in the app, and one from a bank or a file stays. A `category` that counts in totals makes a transfer an expense or income again, the same way.',
+          'Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: not a transfer any more. It is an expense or income again, with no category, and so is its other side. The other side is deleted only when the app added it for this transfer, and a record that was there on its own stays. An expense or income `category` on a transfer ends it the same way, in that category.',
         ),
       ...transferFields,
     }),
@@ -659,6 +672,8 @@ export const TOOLS: ToolDef[] = [
         notes: args.notes,
         tags: args.tags,
         status: args.pending === undefined ? undefined : args.pending ? 'pending' : 'cleared',
+        notCounted: args.notCounted,
+        transferHint: args.transferHint,
         transferAccountId: args.transferAccount == null ? args.transferAccount : lk.account(args.transferAccount).id,
         ...transferBody(args),
       })
@@ -702,7 +717,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Set categories',
     description:
-      'Sets the category of many transactions at once, each to its own category. This is how to work through the review queue: it also teaches the app, so the same payee is categorized automatically next time. A transfer with another account keeps its category when the new one counts in totals: use update_transaction to make it an expense or income again. Try `dryRun: true` first for big changes.',
+      'Sets the category of many transactions at once, each to its own category. This is how to work through the review queue: it also teaches the app, so the same payee is categorized automatically next time. A transfer keeps its category when the new one is an expense or income category: use update_transaction to make it an expense or income again. A transfer category goes on both sides of a transfer, and the whole request is refused when any of the transactions has no other account and isn’t in that category already. Try `dryRun: true` first for big changes.',
     input: z.object({
       ledger,
       assignments: z
@@ -753,7 +768,7 @@ export const TOOLS: ToolDef[] = [
     name: 'accept_suggestions',
     scope: 'write',
     title: 'Accept suggested categories',
-    description: 'Accepts the suggested category on the given transactions (or on every one with `all: true`). Accepting teaches the app your habits.',
+    description: 'Accepts the suggested category on the given transactions (or on every one with `all: true`). Accepting teaches the app your habits. One that looks like a transfer (`transferHint`) has no suggestion and is left waiting.',
     input: z.object({ ledger, ids: z.array(z.number().int()).max(1000).optional(), all: z.boolean().optional(), dryRun }),
     output: z.object({ ledger: z.string(), dryRun: z.boolean(), accepted: z.number() }),
     annotations: { ...WRITE, idempotentHint: true },
@@ -778,7 +793,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Choose what happens to a payee',
     description:
-      'For a payee (as it appears on its transactions): `always` sets one category on its transactions waiting for review or uncategorized, and on new ones without review. `review` never sets one on its own: for payees that can be several things, like e-transfers and transfers. `ask` (the default) suggests one to review each time.',
+      'For a payee (as it appears on its transactions): `always` sets one category on its transactions waiting for review or uncategorized, and on new ones without review. `review` never sets one on its own: for payees that can be several things, like e-transfers and transfers. `ask` (the default) suggests one to review each time. With a transfer category, `always` files nothing: the payee’s new records from a bank or a file are marked as looking like a transfer instead. To keep every record whose payee has some text in it for yourself, use add_review_rule.',
     input: z.object({
       ledger,
       payee: z.string().min(1).describe('The payee, e.g. "A&W RESTAURANTS #123"; store numbers and card noise don’t matter.'),
@@ -811,10 +826,55 @@ export const TOOLS: ToolDef[] = [
     },
   }),
   tool({
+    name: 'list_review_rules',
+    scope: 'read',
+    title: 'List review rules',
+    description:
+      'The ledger’s review rules. A new record from a bank or a file whose payee, as it was sent, has a rule’s text in it (whatever its case) is left for the user: no category, no suggestion, no “looks like a transfer” mark, AI isn’t asked, and it is never linked as a transfer or a refund by itself.',
+    input: z.object({ ledger }),
+    output: z.object({ ledger: z.string(), rules: z.array(z.object({ id: z.number(), pattern: z.string() })) }),
+    annotations: READ,
+    run: async (args, ctx) => {
+      const l = await ctx.ledger(args.ledger)
+      const rules = (await ctx.api.get<ReviewRule[]>(`/ledgers/${l.slug}/review-rules`)).map((r) => ({ id: r.id, pattern: r.pattern }))
+      return { text: rules.length ? rules.map((r) => `#${r.id} “${r.pattern}”`).join(', ') : `No review rules in ${l.name}.`, data: { ledger: l.slug, rules } }
+    },
+  }),
+  tool({
+    name: 'add_review_rule',
+    scope: 'write',
+    title: 'Add a review rule',
+    description:
+      'Adds a text, like "e-transfer": new records from a bank or a file with it in their payee stay uncategorized for the user to file or link (see list_review_rules). Records already there keep the category or the mark they have.',
+    input: z.object({ ledger, pattern: z.string().min(1).max(100).describe('The text to look for in the payee as sent, whatever its case.') }),
+    output: z.object({ ledger: z.string(), rule: z.object({ id: z.number(), pattern: z.string() }) }),
+    annotations: WRITE,
+    run: async (args, ctx) => {
+      const l = await ctx.ledger(args.ledger)
+      const r = await ctx.api.post<ReviewRule>(`/ledgers/${l.slug}/review-rules`, { pattern: args.pattern })
+      return { text: `Added the review rule #${r.id} “${r.pattern}” in ${l.name}.`, data: { ledger: l.slug, rule: { id: r.id, pattern: r.pattern } } }
+    },
+  }),
+  tool({
+    name: 'delete_review_rule',
+    scope: 'write',
+    title: 'Delete a review rule',
+    description: 'Deletes a review rule by its id (list_review_rules). The records it held are categorized and linked like any other from the next sync or import on.',
+    input: z.object({ ledger, id: z.number().int() }),
+    output: z.object({ ledger: z.string(), id: z.number() }),
+    annotations: { ...WRITE, destructiveHint: true, idempotentHint: true },
+    run: async (args, ctx) => {
+      const l = await ctx.ledger(args.ledger)
+      await ctx.api.del(`/ledgers/${l.slug}/review-rules/${args.id}`)
+      return { text: `Deleted the review rule #${args.id} in ${l.name}.`, data: { ledger: l.slug, id: args.id } }
+    },
+  }),
+  tool({
     name: 'delete_transactions',
     scope: 'write',
     title: 'Delete transactions',
-    description: 'Deletes transactions (both sides of a transfer). They can be restored in the app for 30 days. Use `dryRun: true` to check first.',
+    description:
+      'Deletes transactions. They can be restored in the app for 30 days. A transfer entered in the app is one thing: both sides go. Of a transfer matched from records that were there, only the side you name goes, and the other is an expense or income again with no category. Use `dryRun: true` to check first.',
     input: z.object({ ledger, ids: z.array(z.number().int()).min(1).max(1000), dryRun }),
     output: z.object({
       ledger: z.string(),
@@ -883,7 +943,7 @@ export const TOOLS: ToolDef[] = [
       const found = [
         r.matched.refunds ? plural(r.matched.refunds, 'refund') : '',
         r.matched.transfers ? plural(r.matched.transfers, 'transfer') : '',
-        r.matched.payments ? plural(r.matched.payments, 'recurring payment') : '',
+        r.matched.payments ? `${r.matched.payments} marked as looking like a transfer` : '',
         r.matched.cleared ? `${r.matched.cleared} cleared` : '',
       ].filter(Boolean)
       const text = [
@@ -931,7 +991,7 @@ export const TOOLS: ToolDef[] = [
       'Splits a card payment on a shared account between the ledgers that have it: give one amount for each ledger other than the account’s home, and the home keeps the rest. Each ledger counts its share as a card payment, not as spending or income. Sending the shares again changes the split, and an empty `shares` undoes it. Needs a key that can use the ledger that holds the payment and every ledger with a share.',
     input: z.object({
       ledger,
-      id: z.number().int().describe('The payment: money in on a shared account, in a category left out of totals, held by this ledger.'),
+      id: z.number().int().describe('The payment: money in on a shared account that is a transfer, looks like one (`transferHint`), or is in a transfer category, held by this ledger.'),
       shares: z
         .array(
           z.object({
@@ -1204,7 +1264,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'read',
     title: 'List categories',
     description:
-      'Categories by group, with your labels on them (such as Need or Want). Categories marked excludeFromTotals (transfers, card payments) don’t count as spending.',
+      'Categories by group, with your labels on them (such as Need or Want), each with its `kind`: `expense`, `income` or `transfer`. A transfer category is for a transfer between two of your accounts: it never counts as spending or income, and is refused on a transaction with no other account.',
     input: z.object({ ledger, includeArchived: z.boolean().default(false) }),
     output: z.object({ ledger: z.string(), groups: z.array(z.object({ group: z.string(), categories: z.array(categoryView) })) }),
     annotations: READ,
@@ -1241,7 +1301,8 @@ export const TOOLS: ToolDef[] = [
       ledger,
       name: z.string().min(1).max(40),
       group: z.string().min(1).max(40).optional(),
-      isIncome: z.boolean().default(false),
+      kind: z.enum(CATEGORY_KINDS).optional().describe('`expense` (the default), `income`, or `transfer` (for transfers between two of your accounts, never counted).'),
+      isIncome: z.boolean().default(false).describe('The older way to say `kind: "income"`. Left aside when `kind` is given.'),
       labels: z.array(z.string().min(1).max(40)).optional().describe('Labels to put on it (created if new), such as "Need".'),
     }),
     output: z.object({ ledger: z.string(), category: categoryView }),
@@ -1259,6 +1320,7 @@ export const TOOLS: ToolDef[] = [
       const c = await ctx.api.post<Category>(`${lk.categoryBase(l)}/categories`, {
         name: args.name,
         groupId,
+        kind: args.kind,
         isIncome: args.isIncome,
         labelIds: args.labels ? await labelIds(ctx, l, lk, args.labels) : undefined,
       })
@@ -1277,7 +1339,8 @@ export const TOOLS: ToolDef[] = [
       category: nameOrId,
       name: z.string().min(1).max(40).optional(),
       group: z.string().nullable().optional().describe('Group name; null to remove it from its group.'),
-      isIncome: z.boolean().optional(),
+      kind: z.enum(CATEGORY_KINDS).optional().describe('`expense`, `income` or `transfer`.'),
+      isIncome: z.boolean().optional().describe('The older way to change `kind`. Left aside when `kind` is given.'),
       labels: z.array(z.string().min(1).max(40)).optional().describe('Its labels, replacing the ones it has (new ones are created). [] removes them all.'),
       archived: z.boolean().optional(),
       moveTo: nameOrId.nullable().optional().describe('Shared list, turning a category off: where its transactions go (null: uncategorized).'),
@@ -1292,6 +1355,7 @@ export const TOOLS: ToolDef[] = [
       const changes = {
         name: args.name,
         groupId: args.group === undefined ? undefined : args.group === null ? null : lk.group(args.group).id,
+        kind: args.kind,
         isIncome: args.isIncome,
         labelIds: args.labels ? await labelIds(ctx, l, lk, args.labels) : undefined,
       }

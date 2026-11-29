@@ -517,10 +517,19 @@ export const transactions = sqliteTable(
     transferDiscountMinor: integer('transfer_discount_minor').notNull().default(0),
     /**
      * The other account of a transfer, when you named one of the ledger's: set on a bonded side and
-     * on one still waiting for its other side to arrive from a bank. Null for a transfer to outside
-     * the app, for sides the matching bonded by itself, and for anything that isn't a transfer.
+     * on one still waiting for its other side to arrive from a bank. Null for sides the matching
+     * bonded by itself, and for anything that isn't a transfer.
      */
     transferAccountId: integer('transfer_account_id').references(() => accounts.id, { onDelete: 'set null' }),
+    /** Your switch on an expense or income: it's kept out of spending and income. A transfer has no use for it (always 0 on one). */
+    notCounted: integer('not_counted', { mode: 'boolean' }).notNull().default(false),
+    /**
+     * The app's mark on a bank or file row with no other side that is probably half of a transfer.
+     * While it has the mark it doesn't count in totals and waits for review.
+     */
+    transferHint: integer('transfer_hint', { mode: 'boolean' }).notNull().default(false),
+    /** On both sides of a transfer made by linking a row that was there already. 0 when the app added the other side. */
+    transferLinked: integer('transfer_linked', { mode: 'boolean' }).notNull().default(false),
     /**
      * Money in: how much of it is linked to purchases or bills it pays back (not deleted ones), kept by
      * triggers so the transaction_lines view reads it straight from the row.
@@ -654,7 +663,11 @@ export const transactionTags = sqliteTable(
   (t) => [primaryKey({ columns: [t.transactionId, t.tagId] }), index('transaction_tags_tag').on(t.tagId)],
 )
 
-/** Money in and money out you said aren't a transfer ("Not a transfer"): never paired again. */
+/**
+ * Money in and money out you said aren't a transfer ("Not a transfer"): never paired again. A row
+ * with itself (in_id = out_id) says that one record from a bank or a file is no transfer at all
+ * ("It's not a transfer"): no rule marks it as looking like one again (matching.ts NOT_A_TRANSFER).
+ */
 export const transferRejections = sqliteTable(
   'transfer_rejections',
   {
@@ -772,6 +785,21 @@ export const payeeRules = sqliteTable(
     ...timestamps,
   },
   (t) => [primaryKey({ columns: [t.ledgerId, t.payeeKey] }), index('payee_rules_category').on(t.categoryId)],
+)
+
+/**
+ * A ledger's review rules: a new bank or file row whose payee, as the bank sent it, contains one of
+ * these texts (whatever its case) is left uncategorized for you to file or link by hand.
+ */
+export const reviewRules = sqliteTable(
+  'review_rules',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    ledgerId: ledgerId(),
+    pattern: text('pattern').notNull(),
+    createdAt: text('created_at').notNull().default(now),
+  },
+  (t) => [uniqueIndex('review_rules_pattern').on(t.ledgerId, sql`lower(${t.pattern})`)],
 )
 
 /**

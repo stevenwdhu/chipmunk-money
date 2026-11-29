@@ -59,19 +59,17 @@ const largest = (parts: TransactionPart[]) => parts.reduce((a, b) => (Math.abs(b
 
 /**
  * Checks a split of a transaction into `input`, for its amount now or the one it's about to have,
- * and returns the parts to save. 400 or 409, in plain words, for what can't be split (a transfer, a
- * card payment, money in that has the category of what it pays back, a row of a split between
- * ledgers) and for parts that don't hold: fewer than two categories, one that's zero or of the other
- * sign, a sum that isn't the amount, a category the ledger doesn't use, an income category for money
- * out. 404 for a deleted transaction. An empty list (undo) is always fine.
+ * and returns the parts to save. 400 or 409, in plain words, for what can't be split (a transfer,
+ * money in that has the category of what it pays back, a row of a split between ledgers) and for
+ * parts that don't hold: fewer than two categories, one that's zero or of the other sign, a sum
+ * that isn't the amount, a category the ledger doesn't use, an income category for money out, a
+ * transfer category. 404 for a deleted transaction. An empty list (undo) is always fine.
  */
 export function checkParts(ctx: AppContext, id: number, input: Array<{ categoryId: number | null; amountMinor: number; note?: string | null }>, amountMinor?: number): TransactionPart[] {
-  const t = ctx.q.get<{ amount: number; currency: string; pairId: number | null; source: string | null; betweenLedgers: number; cardPayment: number }>(
+  const t = ctx.q.get<{ amount: number; currency: string; pairId: number | null; source: string | null; betweenLedgers: number }>(
     `SELECT t.amount_minor AS amount, t.currency, coalesce(t.transfer_pair_id, t.transfer_account_id) AS pairId, t.category_source AS source,
-       (t.split_of IS NOT NULL OR EXISTS (SELECT 1 FROM transactions g WHERE g.ledger_id = t.ledger_id AND g.split_of = t.id)) AS betweenLedgers,
-       (a.type = 'credit' AND t.amount_minor > 0 AND coalesce(c.exclude_from_totals, 0) = 1) AS cardPayment
-     FROM transactions t JOIN ledger_accounts a ON a.id = t.account_id AND a.ledger_id = t.ledger_id
-       LEFT JOIN ledger_categories c ON c.id = t.category_id AND c.ledger_id = t.ledger_id
+       (t.split_of IS NOT NULL OR EXISTS (SELECT 1 FROM transactions g WHERE g.ledger_id = t.ledger_id AND g.split_of = t.id)) AS betweenLedgers
+     FROM transactions t
      WHERE t.ledger_id = @ledger AND t.id = ? AND t.deleted_at IS NULL AND t.bank_id_only = 0`,
     id,
   )
@@ -79,15 +77,18 @@ export function checkParts(ctx: AppContext, id: number, input: Array<{ categoryI
   if (!input.length) return []
   if (t.betweenLedgers) throw new HTTPException(409, { message: 'It’s part of a payment split between ledgers, so it can’t be split into categories.' })
   if (t.pairId) badRequest('A transfer can’t be split into categories. Say it’s not a transfer first.')
-  if (t.cardPayment) badRequest('A card payment can’t be split into categories.')
   if (t.source === 'linked') badRequest('It has the category of what it pays back. Unlink it to split it into categories.')
 
   const amount = amountMinor ?? t.amount
   const parts = merged(input.map((p) => ({ categoryId: p.categoryId, amountMinor: p.amountMinor, note: p.note?.trim() || null })))
   for (const p of parts) {
     if (p.categoryId === null) continue
-    const c = ctx.q.get<{ name: string; isIncome: number }>('SELECT name, is_income AS isIncome FROM ledger_categories WHERE ledger_id = @ledger AND id = ?', p.categoryId)
+    const c = ctx.q.get<{ name: string; isIncome: number; transfer: number }>(
+      'SELECT name, is_income AS isIncome, exclude_from_totals AS transfer FROM ledger_categories WHERE ledger_id = @ledger AND id = ?',
+      p.categoryId,
+    )
     if (!c) badRequest('One of the parts is in a category that doesn’t exist.')
+    if (c.transfer) badRequest(`${c.name} is a transfer category, for a transfer between two of your accounts. Pick an expense or income category for each part.`)
     if (c.isIncome && amount < 0) badRequest(`${c.name} is an income category, so it can’t take part of money out.`)
   }
   if (input.some((p) => !p.amountMinor || p.amountMinor > 0 !== amount > 0)) {

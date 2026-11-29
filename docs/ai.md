@@ -4,6 +4,10 @@
 
 the app suggests categories from the ones you've picked before, for money in and money out separately. When you set one, choose what happens to that payee: always that category (its other transactions waiting for review are done too, and new ones need no review), ask each time, or always review it yourself (for e-transfers and transfers that can be several things). Ledger settings → Payees lists your choices. New payees can go to an LLM of your choice (a primary provider and a fallback, both optional), and its suggestions wait for your review.
 
+A suggestion is always an expense or income category. Transfer categories are for transfers between two of your accounts, so neither your history nor AI ever files a record with no other side under one. AI is offered the expense and income categories that fit the money's direction, plus one more answer: that the money only moves between your own accounts. When that is the answer, or when your history says a transfer category for the payee, a record from a bank or a file is marked as **looking like a transfer**. It has no category, waits for your review, and isn't counted as spending or income until you link it to its other account, give it a category, or say it isn't a transfer. After you say that, AI is asked again without that answer.
+
+AI isn't asked about a record that already looks like a transfer, or about one a review rule holds (a ledger's texts, like "e-transfer", that keep a bank's record uncategorized for you). [Features](features.md) says more about both.
+
 ## AI providers
 
 AI is off until you add a provider in **App settings → AI** (or through the env vars above):

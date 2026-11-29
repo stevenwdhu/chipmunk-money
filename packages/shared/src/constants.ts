@@ -177,6 +177,33 @@ export const CADENCE_VALUES = CADENCES.map((c) => c.value) as [Cadence, ...Caden
 export const CATEGORY_SOURCES = ['user', 'history', 'ai', 'recurring', 'import', 'linked', 'rule'] as const
 export type CategorySource = (typeof CATEGORY_SOURCES)[number]
 
+/**
+ * What a category is for. A transfer category is for money moving between two of your accounts, and
+ * never counts as spending or income. Worked out from the two flags a category row has.
+ */
+export const CATEGORY_KINDS = ['expense', 'income', 'transfer'] as const
+export type CategoryKind = (typeof CATEGORY_KINDS)[number]
+export const categoryKind = (c: { isIncome: unknown; excludeFromTotals: unknown }): CategoryKind =>
+  c.excludeFromTotals ? 'transfer' : c.isIncome ? 'income' : 'expense'
+/** The two flags a kind stands for. Nothing when no kind is given, so the flags sent stay as they are. */
+export const kindFlags = (kind: CategoryKind | undefined) => (kind === undefined ? {} : { isIncome: kind === 'income', excludeFromTotals: kind === 'transfer' })
+/**
+ * The two flags to write for what a request sends: its kind's. With no kind, the kind its old flags
+ * make with the ones the category has (`before`, none for a new one), so the two are never both
+ * set. Nothing when it sends neither.
+ */
+export const sentKindFlags = (
+  sent: { kind?: CategoryKind; isIncome?: boolean; excludeFromTotals?: boolean },
+  before: { isIncome: boolean; excludeFromTotals: boolean } = { isIncome: false, excludeFromTotals: false },
+) =>
+  sent.kind === undefined && sent.isIncome === undefined && sent.excludeFromTotals === undefined
+    ? {}
+    : kindFlags(sent.kind ?? categoryKind({ isIncome: sent.isIncome ?? before.isIncome, excludeFromTotals: sent.excludeFromTotals ?? before.excludeFromTotals }))
+
+/** Why a line is in a report's list of what's left out. */
+export const LEFT_OUT_REASONS = ['transfer', 'notCounted', 'transferHint'] as const
+export type LeftOutReason = (typeof LEFT_OUT_REASONS)[number]
+
 /** How money in pays back money out: `refund`, from the merchant; `payback`, someone's share of a bill you paid. */
 export const LINK_KINDS = ['refund', 'payback'] as const
 export type LinkKind = (typeof LINK_KINDS)[number]

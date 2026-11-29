@@ -6,7 +6,7 @@ import { keepTransactions } from './services/bank/store'
 import type { AppContext } from './services/context'
 import { createRecurring } from './services/recurring'
 import { fakeBridge, fakeTx, TOKEN, type FakeCard } from './test/fake-bridge'
-import { categoryId, makeAccount, testLedger, testStorage } from './test/helpers'
+import { categoryId, fileLegacy, makeAccount, testLedger, testStorage } from './test/helpers'
 import { expectNoCrossLedgerReferences, expectPartsSumToAccount } from './test/shared-accounts'
 import { ledgerRows } from './test/world'
 
@@ -59,8 +59,12 @@ function setup(opts: { fetch?: typeof fetch } = {}) {
     expect(res.status, res.message).toBe(201)
     return res.body.id as number
   }
-  /** A card payment onto Visa, in the ledger's category for card payments. */
-  const payment = (ctx: AppContext, date: string, amountMinor: number) => spend(ctx, date, amountMinor, 'PAYMENT THANK YOU', { categoryId: categoryId(ctx, 'Credit card payment') })
+  /** A card payment onto Visa with no other side, in the ledger's category for card payments (a legacy row). */
+  const payment = async (ctx: AppContext, date: string, amountMinor: number) => {
+    const id = await spend(ctx, date, amountMinor, 'PAYMENT THANK YOU', { categoryId: null })
+    fileLegacy(ctx, id)
+    return id
+  }
   const move = (from: AppContext, ids: number[], to: string, o: { dryRun?: boolean; headers?: Headers } = {}) =>
     call('POST', `${base(from)}/transactions/move${o.dryRun ? '?dryRun=true' : ''}`, { ids, to }, o.headers)
   const split = (ctx: AppContext, id: number, shares: Array<{ ledger: string; amountMinor: number }>, o: { dryRun?: boolean; headers?: Headers } = {}) =>

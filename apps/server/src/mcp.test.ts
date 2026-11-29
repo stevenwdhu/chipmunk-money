@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { ApiKeyCreated } from '@chipmunk/shared'
 import { createApp } from './app'
 import { startDemo } from './services/setup'
-import { categoryId, testStorage } from './test/helpers'
+import { categoryId, fileLegacy, testStorage } from './test/helpers'
 
 type Json = any // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -239,6 +239,45 @@ describe('MCP server', () => {
     expect((await call(agent, 'update_transaction', { id: out.id, transferPair: wrong.id, transferNew: true })).isError).toBe(true)
   })
 
+  it('speaks of a category’s kind, the Not counted switch, “not a transfer any more” and the review rules', async () => {
+    const { key, connect, call } = await setup()
+    const agent = await connect(await key('Agent', ['write']))
+    // Kinds, on the tools that list, add and change categories.
+    const listed = (await call(agent, 'list_categories', {})).data.groups.flatMap((g: Json) => g.categories) as Json[]
+    expect(listed.find((c) => c.name === 'Transfer')).toMatchObject({ kind: 'transfer', excludeFromTotals: true, isIncome: false })
+    expect(listed.find((c) => c.name === 'Salary')).toMatchObject({ kind: 'income', isIncome: true })
+    const made = (await call(agent, 'create_category', { name: 'Loan repayment', kind: 'transfer' })).data.category
+    expect(made).toMatchObject({ kind: 'transfer', excludeFromTotals: true })
+    expect((await call(agent, 'update_category', { category: made.id, kind: 'expense' })).data.category).toMatchObject({ kind: 'expense', excludeFromTotals: false, isIncome: false })
+
+    // Not counted, when adding and changing. A transfer category on a record with no other account is refused.
+    const added = await call(agent, 'add_transactions', { transactions: [{ account: 'TD Chequing', date: '2026-10-02', amount: -900, payee: 'Sofa for mum', notCounted: true }] })
+    const gift = added.data.added[0]
+    expect(gift).toMatchObject({ notCounted: true, transferHint: false })
+    expect(added.text).toContain('not counted')
+    expect((await call(agent, 'update_transaction', { id: gift.id, notCounted: false })).data.transaction).toMatchObject({ notCounted: false })
+    const refused = await call(agent, 'update_transaction', { id: gift.id, category: 'Transfer' })
+    expect(refused.isError).toBe(true)
+    expect(refused.text).toContain('A transfer category is for a transfer between two of your accounts.')
+
+    // `transferAccount: null`: not a transfer any more. The side the app added goes, and this one is an expense with no category.
+    const sent = (await call(agent, 'add_transactions', { transactions: [{ account: 'TD Chequing', date: '2026-10-02', amount: -300, payee: 'To TFSA', transferAccount: 'Wealthsimple TFSA' }] })).data.added[0]
+    expect(sent).toMatchObject({ isTransfer: true, category: 'Transfer' })
+    expect((await call(agent, 'update_transaction', { id: sent.id, transferAccount: null })).data.transaction).toMatchObject({ isTransfer: false, transferAccount: null, category: null, amountMinor: -30_000 })
+
+    // Review rules.
+    const rule = (await call(agent, 'add_review_rule', { pattern: 'e-transfer' })).data.rule
+    expect((await call(agent, 'list_review_rules', {})).data.rules).toEqual([{ id: rule.id, pattern: 'e-transfer' }])
+    expect((await call(agent, 'add_review_rule', { pattern: 'E-Transfer' })).isError).toBe(true)
+    expect((await call(agent, 'delete_review_rule', { id: rule.id })).isError).toBe(false)
+    expect((await call(agent, 'list_review_rules', {})).data.rules).toEqual([])
+    // A key that only reads can list them, not change them.
+    const reader = await connect(await key('Reader', ['read']))
+    const tools = (await reader.listTools()).tools.map((t) => t.name)
+    expect(tools).toContain('list_review_rules')
+    expect(tools).not.toContain('add_review_rule')
+  })
+
   it('answers questions with summaries and reports', async () => {
     const { key, connect, call } = await setup()
     const agent = await connect(await key('Reader', ['read']))
@@ -418,8 +457,8 @@ describe('MCP server', () => {
     // Nor stop sharing or list the whole account, and it sees its part beside the total.
     // A move or a split with Family never reaches the server: the tool can't name a ledger the key
     // can't use (the server's own 403s are tested over HTTP).
-    const cardPayment = categoryId(storage.registry.context('personal'), 'Credit card payment')
-    const payment = await api('POST', '/ledgers/personal/transactions', { accountId: visa.id, date: '2026-10-01', amountMinor: 10_000, payee: 'PAYMENT THANK YOU', categoryId: cardPayment })
+    const payment = await api('POST', '/ledgers/personal/transactions', { accountId: visa.id, date: '2026-10-01', amountMinor: 10_000, payee: 'PAYMENT THANK YOU' })
+    fileLegacy(storage.registry.context('personal'), payment.id)
     const unknown = 'There\'s no ledger called “family”. Ledgers: Personal (personal).'
     expect((await call(limited, 'move_transactions', { ids: [payment.id], to: 'family' })).text).toBe(unknown)
     expect((await call(limited, 'split_transaction', { id: payment.id, shares: [{ ledger: 'family', amount: 1 }] })).text).toBe(unknown)

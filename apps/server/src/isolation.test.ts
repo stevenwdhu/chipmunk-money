@@ -200,6 +200,7 @@ const READS: Case[] = [
   { route: 'GET /ledgers/:ledger/categorize/status' },
   { route: 'GET /ledgers/:ledger/ai/usage' },
   { route: 'GET /ledgers/:ledger/payees' },
+  { route: 'GET /ledgers/:ledger/review-rules' },
   { route: 'GET /ledgers/:ledger/payees/search', query: () => ({ q: 'co', limit: 200 }) },
   { route: 'GET /ledgers/:ledger/payees/search', query: (c) => ({ keys: JSON.stringify([payeeKey(c, ids(c).purchase), 'new grocer']) }) },
   { route: 'GET /ledgers/:ledger/payees/choice', query: () => ({ payeeKey: 'new grocer' }) },
@@ -380,6 +381,8 @@ function writeCases(ownLists: boolean): Case[] {
     { route: 'POST /ledgers/:ledger/ai/usage/:id/retry', params: (c) => ({ id: ids(c).aiRequest }), status: () => 409 },
     { route: 'PUT /ledgers/:ledger/payees/choice', query: () => ({ dryRun: true }), body: (c) => ({ payee: 'HYDRO ONE', mode: 'always', categoryId: live.category(c) }) },
     { route: 'PUT /ledgers/:ledger/payees/choice', body: () => ({ payee: 'HYDRO ONE', mode: 'review' }) },
+    { route: 'POST /ledgers/:ledger/review-rules', body: () => ({ pattern: 'twin text' }) },
+    { route: 'DELETE /ledgers/:ledger/review-rules/:id', params: (c) => ({ id: ids(c).reviewRule }) },
     // Payee names are the app's: renaming one renames it in every ledger.
     { route: 'POST /ledgers/:ledger/payees/rename', body: () => ({ payee: 'COSTCO WHOLESALE #535', name: 'Costco' }), appWide: true },
     { route: 'POST /ledgers/:ledger/setup/start' },
@@ -442,6 +445,7 @@ const MCP_READS: ToolCase[] = [
   { tool: 'list_ledgers', args: () => ({}) },
   { tool: 'get_month_summary', args: (c) => ({ ...L(c), month: '2026-09' }) },
   { tool: 'get_net_worth', args: (c) => ({ ...L(c), months: 24 }) },
+  { tool: 'list_review_rules', args: (c) => L(c) },
   { tool: 'search_transactions', args: (c) => ({ ...L(c), query: 'costco' }) },
   { tool: 'search_transactions', args: (c) => ({ ...L(c), account: ids(c).card, category: ids(c).category, from: '2026-01-01', to: '2026-09-30' }) },
   { tool: 'search_transactions', args: (c) => ({ ...L(c), tag: tagName(c) }) },
@@ -472,6 +476,8 @@ const MCP_WRITES: ToolCase[] = [
   { tool: 'set_categories', args: (c) => ({ ...L(c), assignments: [{ id: ids(c).purchase, category: live.otherCategory(c) }] }) },
   { tool: 'accept_suggestions', args: (c) => ({ ...L(c), all: true }) },
   { tool: 'set_payee_choice', args: (c) => ({ ...L(c), payee: 'HYDRO ONE', mode: 'ask' }) },
+  { tool: 'add_review_rule', args: (c) => ({ ...L(c), pattern: 'mcp text' }) },
+  { tool: 'delete_review_rule', args: (c) => ({ ...L(c), id: find(c, "SELECT id FROM review_rules WHERE ledger_id = @ledger AND pattern = 'mcp text'") }) },
   { tool: 'delete_transactions', args: (c) => ({ ...L(c), ids: [tx(c, 'MCP SHOP')] }) },
   // Between the twins nothing is shared, and a key limited to this ledger can't name the other: each is an error. With the card shared, each still is.
   {
@@ -556,6 +562,7 @@ const segmentKind: Record<string, NumberKind> = {
   tags: 'tag',
   recurring: 'recurring',
   'custom-reports': 'report',
+  'review-rules': 'reviewRule',
   usage: 'aiRequest',
 }
 /** Kinds whose ids are the same in both ledgers on the shared list. */
@@ -824,8 +831,10 @@ for (const world of WORLDS) {
         const theirs = { accountId: ids(c).card, date: '2026-10-01', amountMinor: -4_321, payee: 'THEIRS ON OURS', notes: `note ${c.other.canary}` }
         await ok({ method: 'POST', path: `/ledgers/${c.other.slug}/transactions`, body: theirs })
         c.other.ctx.q.run("UPDATE transactions SET notes = 'note ' || @canary WHERE ledger_id = @ledger AND id = @id", { canary: c.other.canary, id: ids(c).suggestion })
+        // A legacy card payment: filed under the transfer category with no other side, which only SQL does now.
         const cardPayment = find(c, "SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND name LIKE 'Credit card payment%'")
-        await ok({ method: 'POST', path: `${base}/transactions`, body: { accountId: ids(c).card, date: '2026-10-01', amountMinor: 50_000, payee: PAYMENT, categoryId: cardPayment } })
+        const paid = (await ok({ method: 'POST', path: `${base}/transactions`, body: { accountId: ids(c).card, date: '2026-10-01', amountMinor: 50_000, payee: PAYMENT } })) as { id: number }
+        c.me.ctx.q.run("UPDATE transactions SET category_id = ?, category_source = 'user', needs_review = 0 WHERE ledger_id = @ledger AND id = ?", cardPayment, paid.id)
         await settle()
         // The app sees the whole account, the other ledger's rows too.
         const whole = await ok({ method: 'GET', path: `${base}/accounts/${ids(c).card}/transactions`, query: { limit: 500 } })

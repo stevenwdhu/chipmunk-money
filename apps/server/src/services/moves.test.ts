@@ -850,7 +850,7 @@ describe('moving transactions: a recurring item goes with its payments', () => {
 })
 
 describe('moving a transfer', () => {
-  it('takes the other account off a row that moves and off the side that stays, with a fee only where it’s a transfer still', async () => {
+  it('takes the other account off a row that moves and off the side that stays, and the fee off both: neither is a transfer any more', async () => {
     const w = world()
     const chequing = makeAccount(w.personal, 'Chequing')
     const out = await createTransaction(
@@ -867,9 +867,10 @@ describe('moving a transfer', () => {
 
     w.move(w.personal, [paid, waiting], w.family)
     // Family doesn't have Chequing: neither row names it there.
-    expect(getTransaction(w.family, paid)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 50, amountMinor: 9_950 })
+    expect(getTransaction(w.family, paid)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 0, amountMinor: 9_950 })
     expect(getTransaction(w.family, waiting)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 0, amountMinor: 2_000 })
-    expect(getTransaction(w.personal, out.id)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 100 })
+    // The side that stays keeps its category (nobody said it isn't a transfer), and is an expense now.
+    expect(getTransaction(w.personal, out.id)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 0, categoryId: categoryId(w.personal, 'Credit card payment') })
     w.check()
   })
 })

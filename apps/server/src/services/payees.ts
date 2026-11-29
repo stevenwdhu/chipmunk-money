@@ -24,10 +24,13 @@ export function listPayeeRules(ctx: AppContext): PayeeRule[] {
 /**
  * The payee's transactions `always` would set: waiting for review or uncategorized, and not a
  * transfer or linked money in (a refund or payback follows what it pays back), nor a split row or
- * a transaction split into categories. An income category only takes money in.
+ * a transaction split into categories. An income category only takes money in. None for a transfer
+ * category: a record with no other side isn't filed under one, so the choice only makes the
+ * payee's new rows from a bank or a file look like a transfer.
  */
 function pendingIds(ctx: AppContext, payeeKey: string, categoryId: number): number[] {
-  const { isIncome } = getCategory(ctx, categoryId)
+  const { isIncome, kind } = getCategory(ctx, categoryId)
+  if (kind === 'transfer') return []
   return ctx.q.column<number>(
     `SELECT id FROM transactions
      WHERE ledger_id = @ledger AND payee_key = ? AND deleted_at IS NULL AND transfer_pair_id IS NULL AND category_source IS NOT 'linked'

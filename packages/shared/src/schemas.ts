@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import {
+  CATEGORY_KINDS,
   ACCOUNT_TYPE_VALUES,
   AI_KINDS,
   BANK_PROVIDERS,
@@ -147,8 +148,12 @@ export const groupUpdateSchema = z.object({ name: name(40).optional(), color: co
 export const categoryCreateSchema = z.object({
   name: name(40),
   groupId: id.nullable().default(null),
-  isIncome: z.boolean().default(false),
-  excludeFromTotals: z.boolean().default(false),
+  kind: z
+    .enum(CATEGORY_KINDS)
+    .optional()
+    .describe('What it is for: `expense`, `income`, or `transfer` (money moving between two of your accounts, never counted as spending or income). Left out: `isIncome` and `excludeFromTotals` say it.'),
+  isIncome: z.boolean().default(false).describe('The older way to say `kind` is `income`. Left aside when `kind` is sent.'),
+  excludeFromTotals: z.boolean().default(false).describe('The older way to say `kind` is `transfer`. Left aside when `kind` is sent.'),
   labelIds: z.array(id).max(50).optional().describe('Labels to put on it.'),
 })
 export type CategoryCreate = z.input<typeof categoryCreateSchema>
@@ -156,8 +161,9 @@ export type CategoryCreate = z.input<typeof categoryCreateSchema>
 export const categoryUpdateSchema = z.object({
   name: name(40).optional(),
   groupId: id.nullable().optional(),
-  isIncome: z.boolean().optional(),
-  excludeFromTotals: z.boolean().optional(),
+  kind: z.enum(CATEGORY_KINDS).optional().describe('`expense`, `income` or `transfer`. Left out: `isIncome` and `excludeFromTotals` change it, as before.'),
+  isIncome: z.boolean().optional().describe('Left aside when `kind` is sent.'),
+  excludeFromTotals: z.boolean().optional().describe('Left aside when `kind` is sent.'),
   labelIds: z.array(id).max(50).optional().describe('Its labels, replacing the ones it has.'),
   sort: z.number().int().optional(),
 })
@@ -246,7 +252,7 @@ const partsInput = z
   )
   .max(50)
   .describe(
-    'Splits it into categories: two or more parts that add up to its amount. Parts in the same category become one. Empty: the split is undone, and it keeps its category (its largest part’s). Not for a transfer, a card payment, money in that has the category of what it pays back, or part of a payment split between ledgers.',
+    'Splits it into categories: two or more parts that add up to its amount. Parts in the same category become one. Empty: the split is undone, and it keeps its category (its largest part’s). Not for a transfer, money in that has the category of what it pays back, or part of a payment split between ledgers. No part can be in a transfer category.',
   )
 
 export const transactionPartsSetSchema = z.object({ parts: partsInput })
@@ -260,10 +266,13 @@ export const transactionCreateSchema = z.object({
   payee: name(200),
   name: z.string().trim().max(200).nullish().describe('What it is, like “Suitcase”. A recurring item’s payments go by the item’s name instead.'),
   /** Omit (or null) to let the app categorize from history / AI. */
-  categoryId: id.nullish().describe('Leave out to let the app suggest one from your history (or AI).'),
+  categoryId: id
+    .nullish()
+    .describe('Leave out to let the app suggest one from your history (or AI). A transfer category is only for a transfer: with no `transferAccountId` or `transferPairId` it is refused (400). On a transfer it is the category of both sides.'),
   notes: optionalText,
   tags: tagNames.default([]),
   status: z.enum(['cleared', 'pending']).default('cleared'),
+  notCounted: z.boolean().optional().describe('true: an expense or income that is kept out of spending and income. Left aside on a transfer, which never counts.'),
   transferAccountId: id
     .nullish()
     .describe(
@@ -291,7 +300,11 @@ export const transactionUpdateSchema = z.object({
   accountId: id.optional(),
   date: isoDate.optional(),
   datetime: localDateTime.nullable().optional().describe('When it happened: local time on its date (null: the day only). Moving the date keeps the time.'),
-  amountMinor: minor.optional(),
+  amountMinor: minor
+    .optional()
+    .describe(
+      'Its total. On a transfer: for an entered one (`transferEntered`) the other side follows. On a matched one, a side from a bank or a file keeps its amount (400 naming the side), a hand-entered side’s can change, and the two sides must balance afterwards (400 saying by how much). With both sides from a bank or a file, no amount can change: set a fee or a discount.',
+    ),
   payee: name(200)
     .optional()
     .describe('Only for one you entered: a synced or imported one’s payee is what the bank or file sent. Give the payee an alias instead (PUT /payees/aliases).'),
@@ -306,11 +319,21 @@ export const transactionUpdateSchema = z.object({
     .nullable()
     .optional()
     .describe(
-      'Setting one category on a transaction split into categories undoes the split. On a transfer, a category that counts in totals (or null) makes it an expense or income again: it loses its fee, discount and other side, as `transferPairId: null` does.',
+      'Setting one category on a transaction split into categories undoes the split. A transfer category is for a transfer: on a record with no other side it is refused (400), unless it is the category the record already has. On a transfer, a transfer category is set on both sides, and an expense or income category (or null) makes it an expense or income again: it loses its fee, discount and other side, as `transferPairId: null` does.',
     ),
   notes: optionalText.optional(),
   tags: tagNames.optional(),
   status: z.enum(['cleared', 'pending']).optional(),
+  notCounted: z
+    .boolean()
+    .optional()
+    .describe('true: keep this expense or income out of spending and income. false: count it again. Changing its category never changes this. Left aside on a transfer, which never counts and has it off.'),
+  transferHint: z
+    .literal(false)
+    .optional()
+    .describe(
+      '“It’s not a transfer”, for a record the app marked as looking like one (`transferHint`): the mark goes for good, the record counts again, and what your history says of its payee is suggested, transfer categories passed over (AI is asked after, when it’s set up and nothing was found). Nothing happens on a record without the mark. A category, or another account, takes the mark off too.',
+    ),
   recurringItemId: id
     .nullable()
     .optional()
@@ -322,21 +345,25 @@ export const transactionUpdateSchema = z.object({
     .nullable()
     .optional()
     .describe(
-      'An id: the record that is its other side, chosen from GET /transactions/transfer-candidates, whatever the app picked before. Refused (400, and nothing changes) when the record isn’t one of the candidates. The other side it had is deleted when it was entered in the app, and one from a bank or a file stays. null: it isn’t bonded to its other side any more, and the matching never bonds the two again (naming its account again with `transferAccountId` does). The other side is deleted when it was entered in the app. One from a bank or a file stays as it is.',
+      'An id: the record that is its other side, chosen from GET /transactions/transfer-candidates, whatever the app picked before. Refused (400, and nothing changes) when the record isn’t one of the candidates. The other side it had is deleted when the app added it for the transfer, and any other record stays, with no category. null: it isn’t a transfer any more, and the matching never bonds the two again (naming its account again with `transferAccountId` does). Both records are expenses or income again, with no category. An entered transfer (`transferEntered`) is one thing, so its other side is deleted. So is a hand-entered other side the app added for a matched transfer. Any other record stays.',
     ),
   transferNew: z
     .boolean()
     .optional()
-    .describe('true, with `transferAccountId`: none of the records in that account is its other side, and the matching never bonds it with one that’s there now. A bank’s or file’s record it was bonded with stays, no longer bonded. It then waits for the bank’s record when the account is synced, and otherwise the record is added. Not with `transferPairId`.'),
+    .describe('true, with `transferAccountId`: none of the records in that account is its other side, and the matching never bonds it with one that’s there now. A record it was linked with that the app didn’t add stays, no longer linked. It then waits for the bank’s record when the account is synced, and otherwise the record is added. Not with `transferPairId`.'),
   transferAccountId: id
     .nullable()
     .optional()
     .describe(
-      'An account of the ledger: makes it a transfer with that account, or changes the account, as when one is created. null: a transfer to or from outside the app, with no other side. When the other side changes, the old one is deleted when it was entered in the app, and one from a bank or a file stays. Refused (400 or 409, and nothing changes) for a refund or payback that’s linked, a payment of a recurring item, or part of a payment split between ledgers. A split into categories is undone. To make a transfer an expense or income again, set `categoryId` to a category that counts in totals (or null).',
+      'An account of the ledger: makes it a transfer with that account, or changes the account, as when one is created. null: the same as `transferPairId: null`, no other account any more. When the other side changes, the old one is deleted when the app added it for the transfer, and any other record stays. Refused (400 or 409, and nothing changes) for a refund or payback that’s linked, a payment of a recurring item, or part of a payment split between ledgers. A split into categories is undone.',
     ),
-  transferFeeMinor: feeMinor.optional().describe('This side’s fee, 0 or more. Only for a transfer. `amountMinor` stays this side’s total.'),
+  transferFeeMinor: feeMinor
+    .optional()
+    .describe(
+      'This side’s fee, 0 or more. Only for a transfer. `amountMinor` stays this side’s total. A hand-entered other side follows: its total is worked out again. With a bank’s or file’s other side, this side follows when it was entered by hand and `amountMinor` isn’t sent. The two sides must balance afterwards (400 saying by how much): what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount.',
+    ),
   transferDiscountMinor: feeMinor.optional().describe('This side’s discount, 0 or more. Only for a transfer.'),
-  pairFeeMinor: feeMinor.optional().describe('The other side’s fee. A side entered in the app then follows: its total is worked out again from the transfer’s amount.'),
+  pairFeeMinor: feeMinor.optional().describe('The other side’s fee, on any transfer in one currency. A hand-entered side then follows as for `transferFeeMinor`, and the two sides must balance.'),
   pairDiscountMinor: feeMinor.optional().describe('The other side’s discount. See `pairFeeMinor`.'),
   corrected: z
     .boolean()
@@ -422,18 +449,19 @@ export const transactionQuerySchema = z.object({
   recurringItemId: z.coerce.number().int().positive().optional(),
   q: z.string().trim().max(100).optional(),
   needsReview: boolish.optional(),
+  notCounted: boolish.optional().describe('Only the ones marked Not counted.'),
   labelId: z
     .union([z.literal('none'), z.coerce.number().int().positive()])
     .optional()
     .describe('Transactions in categories with this label; `none` for spending in categories without a label (or uncategorized).'),
   filter: filterParam
     .optional()
-    .describe('A report’s filter (ReportFilter, as JSON): transactions with something it counts, a refund or payback judged by its purchase. Transfers and what’s left out of totals stay listed, as without one.'),
+    .describe('A report’s filter (ReportFilter, as JSON): transactions with something it counts, a refund or payback judged by its purchase. Transfers and what’s not counted stay listed, as without one.'),
   filteredOut: boolish.optional().describe('Instead, the transactions `filter` filters out of totals.'),
   side: z
     .enum(FILTER_SIDES)
     .optional()
-    .describe('Only what reports count as spending (purchases and bills, with their refunds and paybacks) or as income: no transfers, nor what’s left out of totals.'),
+    .describe('Only what reports count as spending (purchases and bills, with their refunds and paybacks) or as income: no transfers, nor what’s not counted.'),
   limit: z.coerce.number().int().min(1).max(500).default(100),
   cursor: z.string().optional(),
 })
@@ -464,6 +492,7 @@ export const payeeSearchQuerySchema = z.object({
 export const bulkUpdateSchema = z.object({
   ids: z.array(id).min(1).max(1000),
   categoryId: id.nullable().optional(),
+  notCounted: z.boolean().optional().describe('Marks them Not counted (true) or counted again (false). A transfer is skipped.'),
   addTags: tagNames.optional(),
   removeTags: tagNames.optional(),
   delete: z.boolean().optional(),
@@ -535,6 +564,11 @@ const payeeChoiceMode = z
   .describe(
     '`always`: always set this category, without review (it’s set now on the payee’s transactions waiting for review or uncategorized, too). `ask`: suggest one each time to review. `review`: never set one on its own, even when the bank and AI agree.',
   )
+
+export const reviewRuleCreateSchema = z.object({
+  pattern: z.string().trim().min(1, 'Required').max(100).describe('The text to look for in a payee as the bank or the file sent it, whatever its case. Like “e-transfer”.'),
+})
+export type ReviewRuleCreate = z.input<typeof reviewRuleCreateSchema>
 
 export const payeeChoiceUpdateSchema = z
   .object({
@@ -833,7 +867,7 @@ const importRow = z.object({
     .trim()
     .max(120)
     .nullish()
-    .describe('The category the bank or another app gave it: kept as its bank category, which AI goes by (like Plaid’s), not set as its category.'),
+    .describe('The category the bank or another app gave it: kept as its bank category, which AI goes by (like Plaid’s), not set as its category. One that says transfer or credit card payment marks the row as looking like a transfer (`transferHint`), unless you always set its payee to a category.'),
   externalId: externalId.nullish(),
 })
 
@@ -850,7 +884,9 @@ export const importCommitSchema = z.object({
   rows: z
     .array(
       importRow.extend({
-        categoryId: id.nullish(),
+        categoryId: id
+          .nullish()
+          .describe('Its category. A transfer category isn’t set, as a row has no other side yet: the row is marked as looking like a transfer instead (`transferHint`), to review.'),
         tags: tagNames.optional(),
       }),
     )

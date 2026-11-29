@@ -8,8 +8,9 @@ export interface LlmCategoryRequest {
   notes: string | null
   /** The bank's own category for it (Plaid's), as a second opinion. */
   bankCategory?: string | null
-  /** `excluded`: left out of spending and income (transfers, card payments). */
-  categories: Array<{ name: string; group: string | null; isIncome: boolean; excluded?: boolean }>
+  categories: Array<{ name: string; group: string | null; isIncome: boolean }>
+  /** The answer to give, in place of a category, for money moving between the person's own accounts. Left out when that answer isn't wanted. */
+  ownTransfer?: string
   /** The user's past choices for similar payees, used as few-shot hints. */
   examples: Array<{ payee: string; category: string }>
 }

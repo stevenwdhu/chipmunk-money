@@ -315,9 +315,11 @@ export function deleteAccount(ctx: AppContext, ctxOf: CtxOf, id: number, usable:
   }
   return ctx.q.transaction(() => {
     const bankIds = leaveSplitOffBankIds(ctx, ctxOf, id)
-    // Transfers with it lose their other side: each is one to or from outside the app from now on. The ones that named it stop (the foreign key).
+    // Transfers with it lose their other side: each is an expense or income from now on, in the category it had, with no fee
+    // or discount (those are a transfer's). The ones that named it stop (the foreign key).
     ctx.q.run(
-      `UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL WHERE ledger_id = @ledger AND account_id <> @id
+      `UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL, transfer_linked = 0, transfer_fee_minor = 0, transfer_discount_minor = 0
+       WHERE ledger_id = @ledger AND account_id <> @id
          AND transfer_pair_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = @id)`,
       { id },
     )

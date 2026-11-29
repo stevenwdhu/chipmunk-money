@@ -3,7 +3,7 @@ import type { accountBankSwitchSchema } from '@chipmunk/shared'
 import { HTTPException } from 'hono/http-exception'
 import type { z } from 'zod'
 import { badRequest } from '../../lib/http'
-import { historySuggestion } from '../categorize'
+import { arrivalSuggestion } from '../categorize'
 import type { SwitchRow } from '../account-rows'
 import { isSplitIntoCategories, learnOwn } from '../category-splits'
 import type { AppContext, CtxOf } from '../context'
@@ -282,7 +282,7 @@ export function applySwitch(
           transferAccountId: null,
           externalId: r.remoteId,
         },
-        { origin: 'sync', skipRecurring: skipped, suggestion: skipped ? null : historySuggestion(ctx, r.payee, r.amountMinor) },
+        { origin: 'sync', skipRecurring: skipped, suggestion: skipped ? null : arrivalSuggestion(ctx, r.payee, r.amountMinor, r.category) },
       )
       if (r.category) setBankCategory(id, r.category)
       if (skipped) {

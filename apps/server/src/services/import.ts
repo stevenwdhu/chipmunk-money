@@ -13,14 +13,14 @@ import { ASKED_AGAIN_ABOUT, categorizeKey } from '../ai/records'
 import { aiEnabled } from '../ai/runner'
 import { badRequest } from '../lib/http'
 import { requireHome, saveImportMapping } from './accounts'
-import { aiSuggestion, directionOf, historySuggestion, learn, payeeRule, type SuggestionResult } from './categorize'
+import { aiSuggestion, arrivalSuggestion, directionOf, HELD_FOR_REVIEW, heldForReview, historySuggestion, learn, payeeRule, type SuggestionResult } from './categorize'
 import { noParts } from './category-splits'
 import type { AppContext } from './context'
 import { payeeKeyOf } from './payee-namer'
-import { isCardReward, matchTransactions } from './matching'
+import { isCardReward, matchTransactions, NOT_A_TRANSFER } from './matching'
 import { detectRecurring } from './recurring'
 import { applyPayeeChoices } from './payees'
-import { insertTransaction } from './transactions'
+import { insertTransaction, isTransferCategory } from './transactions'
 
 type PreviewInput = z.output<typeof importPreviewSchema>
 type CommitInput = z.output<typeof importCommitSchema>
@@ -96,8 +96,9 @@ export function previewImport(ctx: AppContext, input: PreviewInput): ImportPrevi
   const dupes = findDuplicates(ctx, input.accountId, input.rows)
   const cache = new Map<string, SuggestionResult | null>()
   return input.rows.map((row, i) => {
-    const key = `${payeeKeyOf(ctx, row.payee)}|${Math.sign(row.amountMinor)}`
-    if (!cache.has(key)) cache.set(key, historySuggestion(ctx, row.payee, row.amountMinor))
+    // By the payee as sent, which a review rule goes by, and the file's own category, which may say transfer.
+    const key = JSON.stringify([row.payee, Math.sign(row.amountMinor), row.category ?? null])
+    if (!cache.has(key)) cache.set(key, arrivalSuggestion(ctx, row.payee, row.amountMinor, row.category ? { name: row.category, confident: true } : null))
     const s = cache.get(key)
     const dupe = dupes[i]
     return {
@@ -153,9 +154,14 @@ export function commitImport(
       ctx.q.run('UPDATE transactions SET bank_category = ?, bank_category_confident = 1 WHERE id = ? AND ledger_id = @ledger', category, id)
     for (const row of fresh) {
       let suggestion: SuggestionResult | null = null
-      if (!row.categoryId) {
-        const key = `${payeeKeyOf(ctx, row.payee)}|${Math.sign(row.amountMinor)}`
-        if (!cache.has(key)) cache.set(key, historySuggestion(ctx, row.payee, row.amountMinor))
+      // A transfer category is for a transfer, and a file's row has no other side yet: it looks like one instead, unless a review rule holds it.
+      const transfer = !!row.categoryId && isTransferCategory(ctx, row.categoryId)
+      const categoryId = transfer ? null : (row.categoryId ?? null)
+      if (transfer) {
+        suggestion = heldForReview(ctx, row.payee) ? null : { categoryId: null, source: 'none', confidence: 0, reason: 'The file puts it in a transfer category', autoApply: false, transferHint: true }
+      } else if (!categoryId) {
+        const key = JSON.stringify([row.payee, Math.sign(row.amountMinor), row.category ?? null])
+        if (!cache.has(key)) cache.set(key, arrivalSuggestion(ctx, row.payee, row.amountMinor, row.category ? { name: row.category, confident: true } : null))
         suggestion = cache.get(key) ?? null
       }
       const id = insertTransaction(
@@ -165,7 +171,7 @@ export function commitImport(
           date: row.date,
           amountMinor: row.amountMinor,
           payee: row.payee,
-          categoryId: row.categoryId ?? null,
+          categoryId,
           notes: row.notes ?? null,
           tags: row.tags ?? [],
           status: 'cleared',
@@ -176,8 +182,8 @@ export function commitImport(
       )
       ids.push(id)
       if (row.category) setBankCategory(row.category, id)
-      if (row.categoryId || suggestion?.categoryId) categorized++
-      if (!row.categoryId && suggestion?.categoryId && !suggestion.autoApply) needsReview++
+      if (categoryId || suggestion?.categoryId) categorized++
+      if (!categoryId && (suggestion?.transferHint || (suggestion?.categoryId && !suggestion.autoApply))) needsReview++
     }
     return {
       batchId,
@@ -243,8 +249,9 @@ interface Uncategorized {
 
 /**
  * The transactions without a category that AI may be asked about, newest first: not a transfer,
- * money in that follows what it pays back, a split row, or one split into categories. Money onto a credit card is a payment
- * (or a refund), never a guess for AI, but cash back and rewards are.
+ * one that looks like a transfer (it waits for review), one a review rule holds, money in that
+ * follows what it pays back, a split row, or one split into categories. Money onto a credit card
+ * is a payment (or a refund), never a guess for AI, but cash back and rewards are.
  */
 function uncategorized(ctx: AppContext, opts: { batchId?: number; ids?: number[] } = {}): Uncategorized[] {
   const candidates = ctx.q.all<Uncategorized>(
@@ -252,7 +259,7 @@ function uncategorized(ctx: AppContext, opts: { batchId?: number; ids?: number[]
        bank_category AS bankCategory, bank_category_confident AS bankConfident
      FROM transactions
      WHERE ledger_id = @ledger AND category_id IS NULL AND deleted_at IS NULL AND transfer_pair_id IS NULL AND category_source IS NOT 'linked'
-       AND split_of IS NULL AND ${noParts('transactions')}
+       AND split_of IS NULL AND ${noParts('transactions')} AND transfer_hint = 0 AND NOT ${HELD_FOR_REVIEW('transactions')}
        ${opts.batchId ? 'AND import_batch_id = ?' : ''}
        ${opts.ids ? 'AND id IN (SELECT value FROM json_each(?))' : ''}
      ORDER BY date DESC`,
@@ -272,9 +279,12 @@ export function payeesWaiting(ctx: AppContext): Set<string> {
  * Asks the configured LLM about uncategorized transactions, one request per distinct payee, and
  * applies the answer to every transaction from that payee (flagged for review). Never a split row
  * (a share of a split payment, or what its holder gave): its category is the split's. With `payees`
- * (as categorizeKey names them), only theirs, however many.
+ * (as categorizeKey names them), only theirs, however many. An answer that it's money moving between
+ * your own accounts (from your history or from AI) marks a bank or file row as looking like a
+ * transfer, with no category, unless you said that row isn't one. With `noTransfer`, that answer
+ * isn't given: for a row you just said isn't a transfer.
  */
-export async function categorizeUncategorized(ctx: AppContext, opts: { batchId?: number; ids?: number[]; limit?: number; payees?: string[] } = {}) {
+export async function categorizeUncategorized(ctx: AppContext, opts: { batchId?: number; ids?: number[]; limit?: number; payees?: string[]; noTransfer?: boolean } = {}) {
   const aiJob = aiJobStatus(ctx)
   if (aiJob.running) return aiJob
   const only = opts.payees && new Set(opts.payees)
@@ -295,6 +305,13 @@ export async function categorizeUncategorized(ctx: AppContext, opts: { batchId?:
        WHERE id = ? AND ledger_id = @ledger AND category_id IS NULL AND split_of IS NULL AND ${noParts('transactions')}`,
       ...params,
     )
+  const mark = (id: number) =>
+    ctx.q.run(
+      `UPDATE transactions SET transfer_hint = 1, needs_review = 1
+       WHERE id = ? AND ledger_id = @ledger AND category_id IS NULL AND transfer_pair_id IS NULL AND transfer_account_id IS NULL AND origin IN ('sync', 'import')
+         AND split_of IS NULL AND ${noParts('transactions')} AND NOT ${NOT_A_TRANSFER('transactions')}`,
+      id,
+    )
   try {
     const queue = [...work]
     const worker = async () => {
@@ -303,8 +320,9 @@ export async function categorizeUncategorized(ctx: AppContext, opts: { batchId?:
         try {
           // History may have learned this payee while the job was running.
           const s =
-            historySuggestion(ctx, first.payee, first.amount) ??
+            historySuggestion(ctx, first.payee, first.amount, { noTransfer: opts.noTransfer }) ??
             (await aiSuggestion(ctx, {
+              noTransfer: opts.noTransfer,
               payee: first.payee,
               payeeKey: first.payeeKey,
               amountMinor: first.amount,
@@ -314,7 +332,11 @@ export async function categorizeUncategorized(ctx: AppContext, opts: { batchId?:
               bankCategory: first.bankCategory,
               bankConfident: !!first.bankConfident,
             }))
-          if (s?.categoryId) {
+          if (s?.transferHint) {
+            ctx.q.transaction(() => {
+              for (const r of list) mark(r.id)
+            })
+          } else if (s?.categoryId) {
             ctx.q.transaction(() => {
               for (const r of list) update(s.categoryId, s.source === 'ai' ? 'ai' : 'history', s.confidence, s.autoApply ? 0 : 1, r.id)
             })

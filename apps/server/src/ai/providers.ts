@@ -264,13 +264,13 @@ export function categoryNamed(names: readonly string[], answer: string): string 
   const same = (x: string) => names.find((n) => n.toLowerCase() === x.trim().toLowerCase())
   const tail = answer.split('›').pop() ?? ''
   // The list's notes after a name, taken off last, so a name that ends in brackets still matches as it is.
-  const unnoted = (x: string) => x.replace(/\s*\((?:income|not spending or income[^)]*)\)\s*$/i, '')
+  const unnoted = (x: string) => x.replace(/\s*\((?:income|not a category[^)]*)\)\s*$/i, '')
   return same(answer) ?? same(tail) ?? same(unnoted(tail)) ?? answer
 }
 
 /** A transaction's category, from one configured provider. */
 export async function callProvider(cfg: StoredAiConfig, req: LlmCategoryRequest, meta: MetaStore): Promise<ProviderCallResult> {
-  const names = req.categories.map((c) => c.name)
+  const names = [...req.categories.map((c) => c.name), ...(req.ownTransfer ? [req.ownTransfer] : [])]
   const res = await callStructured(
     cfg,
     {

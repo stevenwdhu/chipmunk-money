@@ -10,6 +10,7 @@ import {
   type FilterSide,
   type FilteredOut,
   type ISODate,
+  type LeftOutReason,
   type MonthKey,
   type MonthSummary,
   type NetWorthReport,
@@ -49,6 +50,9 @@ const PIN = 't.ledger_id = @ledger'
 
 /** Uncategorized money, and categories without a group (which have no colour). */
 const UNCATEGORIZED = { name: 'Uncategorized', color: UNGROUPED_COLOR }
+
+/** What a left-out line with no category is called, by why it's left out. */
+const LEFT_OUT_NAMES: Record<LeftOutReason, string> = { transfer: 'Transfer', notCounted: 'Uncategorized', transferHint: 'Looks like a transfer' }
 
 /** A report's filter: left out, everything counts (see services/filters.ts). */
 type Filter = ReportFilter | null | undefined
@@ -139,17 +143,20 @@ export function periodSummary(ctx: AppContext, from?: ISODate, to?: ISODate, fil
   }
   const rank = (id: number | null) => (id === null ? Number.MAX_SAFE_INTEGER : (groupOrder.get(id) ?? 0))
 
+  // Everything COUNTABLE leaves out but deleted rows, with the first reason that holds: a transfer
+  // (or a transfer category), your Not counted switch, then the app's "looks like a transfer" mark.
   const excluded = ctx.q
-    .all<CategoryAmount & { name: string | null; color: string | null }>(
+    .all<CategoryAmount & { name: string | null; color: string | null; reason: LeftOutReason }>(
       `SELECT t.category_id AS categoryId, c.name, g.color, c.group_id AS groupId, g.name AS groupName,
-         sum(t.amount_minor) AS amountMinor, count(DISTINCT t.id) AS count
-       ${FROM} WHERE ${PIN} AND t.deleted_at IS NULL AND (t.transfer_pair_id IS NOT NULL OR c.exclude_from_totals = 1)
+         sum(t.amount_minor) AS amountMinor, count(DISTINCT t.id) AS count,
+         CASE WHEN t.transfer_pair_id IS NOT NULL OR c.exclude_from_totals = 1 THEN 'transfer' WHEN t.not_counted THEN 'notCounted' ELSE 'transferHint' END AS reason
+       ${FROM} WHERE ${PIN} AND t.deleted_at IS NULL AND (t.transfer_pair_id IS NOT NULL OR c.exclude_from_totals = 1 OR t.not_counted OR t.transfer_hint)
          AND t.date BETWEEN ? AND ?
-       GROUP BY t.category_id ORDER BY abs(sum(t.amount_minor)) DESC`,
+       GROUP BY reason, t.category_id ORDER BY abs(sum(t.amount_minor)) DESC`,
       start,
       end,
     )
-    .map((r) => ({ ...r, name: r.name ?? 'Transfer', color: r.color ?? '#9ca3af' }))
+    .map((r) => ({ ...r, name: r.name ?? LEFT_OUT_NAMES[r.reason], color: r.color ?? '#9ca3af' }))
 
   // The same money by your category labels (a category with several labels counts under each).
   const byLabel = ctx.q.all<{ labelId: number; spentMinor: number; incomeMinor: number }>(
@@ -430,7 +437,8 @@ export function incomeVsExpense(ctx: AppContext, endMonth: MonthKey, count: numb
  * category and its note (the transaction's notes for a part without one), so a spreadsheet sums by
  * category. So does a refund or payback that has the category of the one purchase it pays back, when
  * that purchase is split: a row for each of the purchase's parts it comes off, as reports count it.
- * With a filter, the transactions it counts, each whole, as the list has them.
+ * With a filter, the transactions it counts, each whole, as the list has them. `notCounted` is
+ * `yes` on one you marked Not counted.
  */
 export function exportRows(ctx: AppContext, from?: ISODate, to?: ISODate, filter?: Filter) {
   const scope = listScope(filter, {})
@@ -438,7 +446,7 @@ export function exportRows(ctx: AppContext, from?: ISODate, to?: ISODate, filter
     `SELECT t.date, a.name AS account, t.payee, coalesce(p.amount_minor, x.amount_minor, t.amount_minor) AS amountMinor, t.currency, c.name AS category,
        g.name AS categoryGroup, coalesce(p.note, t.notes) AS notes, t.status,
        (SELECT group_concat(tg.name, ' ' ORDER BY tt.tag_id) FROM transaction_tags tt JOIN tags tg ON tg.id = tt.tag_id AND tg.ledger_id = @ledger
-        WHERE tt.transaction_id = t.id) AS tags
+        WHERE tt.transaction_id = t.id) AS tags, CASE WHEN t.not_counted THEN 'yes' ELSE '' END AS notCounted
      FROM transactions t
      JOIN ledger_accounts a ON a.id = t.account_id AND a.ledger_id = t.ledger_id
      LEFT JOIN transaction_parts p ON p.transaction_id = t.id

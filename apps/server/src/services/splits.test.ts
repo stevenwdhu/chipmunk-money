@@ -705,40 +705,38 @@ describe('split rows left out of matching', () => {
     for (const c of w.ledgers) matchTransactions(c)
     return result
   }
-  const synced = (w: ReturnType<typeof world>, externalId: string) => w.personal.q.get<{ id: number; categoryId: number | null; source: string | null }>(
-    'SELECT id, category_id AS categoryId, category_source AS source FROM transactions WHERE ledger_id = @ledger AND external_id = ?',
+  const synced = (w: ReturnType<typeof world>, externalId: string) => w.personal.q.get<{ id: number; categoryId: number | null; hint: number }>(
+    'SELECT id, category_id AS categoryId, transfer_hint AS hint FROM transactions WHERE ledger_id = @ledger AND external_id = ?',
     externalId,
   )!
 
-  it('files the next payment as a card payment after a split and after a detach', () => {
+  it('marks the next payment as looking like a transfer after a split and after a detach', () => {
     const w = world({ shareWith: ['family', 'trip'] })
-    const card = categoryId(w.personal, 'Credit card payment')
     plaid(w, [remote('c1', '2026-09-01', -5_000, 'Corner Cafe'), remote('p1', '2026-09-10', 3_000, PAYEE)])
-    expect(synced(w, 'p1')).toMatchObject({ categoryId: card, source: 'rule' })
+    expect(synced(w, 'p1')).toMatchObject({ categoryId: null, hint: 1 })
     w.split(w.personal, synced(w, 'p1').id, { family: 1_000, trip: 500 })
     plaid(w, [remote('p2', '2026-09-20', 4_000, PAYEE)])
-    expect(synced(w, 'p2')).toMatchObject({ categoryId: card, source: 'rule' })
+    expect(synced(w, 'p2')).toMatchObject({ categoryId: null, hint: 1 })
     // A credit with the given row's payee is no refund of it.
     plaid(w, [remote('p3', '2026-09-21', 400, GIVEN_PAYEE)])
-    expect(synced(w, 'p3')).toMatchObject({ categoryId: card, source: 'rule' })
+    expect(synced(w, 'p3')).toMatchObject({ categoryId: null, hint: 1 })
     expect(w.personal.q.pluck('SELECT count(*) FROM transaction_links l JOIN transactions t ON t.id = l.money_in_id WHERE t.ledger_id = @ledger')).toBe(0)
     detachShare(w.personal, w.ctxOf, synced(w, 'p1').id, w.trip.ledger.id, TESTER)
     detachShare(w.personal, w.ctxOf, synced(w, 'p1').id, w.family.ledger.id, TESTER)
     plaid(w, [remote('p4', '2026-09-28', 2_000, PAYEE)])
-    expect(synced(w, 'p4')).toMatchObject({ categoryId: card, source: 'rule' })
+    expect(synced(w, 'p4')).toMatchObject({ categoryId: null, hint: 1 })
     w.check()
   })
 
   it('leaves a member’s given row out of the home’s merchant check', () => {
     const w = world()
-    const card = categoryId(w.personal, 'Credit card payment')
     const paid = w.payment(w.personal, '2026-09-10', 3_000)
     w.move(w.personal, [paid], w.family)
     w.split(w.family, paid, { family: 1_000 })
     expect(w.personal.accountWide.purchasePayees(w.visa, '2026-01-01', '2026-12-31')).toEqual([])
     // Money back "from" the given row's payee, in the home: a payment still, not money back from a purchase elsewhere.
     plaid(w, [remote('p2', '2026-09-20', 700, GIVEN_PAYEE)])
-    expect(synced(w, 'p2')).toMatchObject({ categoryId: card, source: 'rule' })
+    expect(synced(w, 'p2')).toMatchObject({ categoryId: null, hint: 1 })
     w.check()
   })
 

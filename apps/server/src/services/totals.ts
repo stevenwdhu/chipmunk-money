@@ -1,8 +1,12 @@
 import type { ISODate } from '@chipmunk/shared'
 import type { AppContext } from './context'
 
-/** Transactions that count toward totals: not transfers, and not in a category marked "exclude from totals". */
-export const COUNTABLE = `t.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND COALESCE(c.exclude_from_totals, 0) = 0`
+/**
+ * What counts toward totals, of `transactions t` or `transaction_lines t` with its category `c`: not
+ * deleted, not a transfer's side, not in a transfer category, not marked Not counted, and not
+ * waiting as something that looks like a transfer.
+ */
+export const COUNTABLE = `t.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND COALESCE(c.exclude_from_totals, 0) = 0 AND t.not_counted = 0 AND t.transfer_hint = 0`
 
 /** A `transaction_lines` line (t, with its category c) that's spending, or income (see reports.ts). */
 export const IS_SPENDING = `(c.is_income = 0 OR (c.id IS NULL AND (t.amount_minor < 0 OR t.link_kind IS NOT NULL)))`

@@ -56,6 +56,9 @@ How the tools work:
 - Each result has a readable summary and structured data.
 - Bulk tools accept `dryRun: true` to preview. `import_transactions` previews until you pass `confirm: true`.
 - Give each transaction for `add_transactions` an `externalId` (a bank's id, a receipt number), and retrying never adds it twice.
+- A transfer is between two accounts of the ledger (`transferAccount`), and `transferAccount: null` in `update_transaction` means it isn't a transfer any more. Money to or from anyone else is an expense or an income. Categories have a `kind` (`expense`, `income`, `transfer`), and a transfer category is refused on a transaction with no other account.
+- Spending and income leave out transfers, what's marked `notCounted`, and what looks like a transfer (`transferHint`: the app's mark on a bank's record that is probably half of a transfer, with no category until it's linked, given a category, or said not to be one with `transferHint: false`).
+- A ledger's review rules (`list_review_rules`, `add_review_rule`, `delete_review_rule`) are texts, like "e-transfer", that keep a bank's or a file's new record uncategorized for the user.
 - A credit card can be shared between ledgers (see [Shared accounts](features.md#shared-accounts)). `list_accounts` gives a shared account's balance in the ledger, the whole account's total, its home and the ledgers that have it. `list_account_transactions` lists its transactions in every ledger, `move_transactions` moves some to another ledger that has it, and `split_transaction` splits a card payment between them. `share_account` (*Full access*) sets which ledgers have it and which is its home, and what happens to a ledger's transactions when it's taken out. `import_transactions` says "already in another ledger" for a row another ledger has.
 - A key limited to some ledgers needs every ledger one of these calls touches: both for a move, every ledger with a share for a split, every ledger that has the account for the list. [Security](security.md) has the rules.
 - `archive_ledger` on a ledger that is a shared account's home archives nothing at first. It answers with `questions` (which ledger becomes the home), and you call it again with `answers`. When it answers `blockers`, it can't be archived.
@@ -126,12 +129,20 @@ No arguments.
 
 #### `list_review_queue`
 
-**List the review queue.** Transactions waiting for a decision: those with a suggested category to accept or change, and uncategorized ones. Also lists the categories you can choose from. Work through it with set_categories and accept_suggestions.
+**List the review queue.** Transactions waiting for a decision: those with a suggested category to accept or change, those that look like a transfer (`transferHint`: no category, not counted until decided), and uncategorized ones. Also lists the expense and income categories you can choose from. Work through it with set_categories and accept_suggestions. One that looks like a transfer is decided with update_transaction: `transferAccount` links it to the other account, `category` makes it an expense or income, and `transferHint: false` says it isn’t a transfer.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
 | `ledger` | string | optional | Ledger slug or name, e.g. "personal". Leave out to use your default ledger. |
 | `limit` | number | optional | Default: `50`. |
+
+#### `list_review_rules`
+
+**List review rules.** The ledger’s review rules. A new record from a bank or a file whose payee, as it was sent, has a rule’s text in it (whatever its case) is left for the user: no category, no suggestion, no “looks like a transfer” mark, AI isn’t asked, and it is never linked as a transfer or a refund by itself.
+
+| Argument | Type | | What it is |
+|---|---|---|---|
+| `ledger` | string | optional | Ledger slug or name, e.g. "personal". Leave out to use your default ledger. |
 
 #### `list_accounts`
 
@@ -157,7 +168,7 @@ No arguments.
 
 #### `list_categories`
 
-**List categories.** Categories by group, with your labels on them (such as Need or Want). Categories marked excludeFromTotals (transfers, card payments) don’t count as spending.
+**List categories.** Categories by group, with your labels on them (such as Need or Want), each with its `kind`: `expense`, `income` or `transfer`. A transfer category is for a transfer between two of your accounts: it never counts as spending or income, and is refused on a transaction with no other account.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -280,7 +291,7 @@ No arguments.
 
 #### `add_transactions`
 
-**Add transactions.** Adds up to 100 transactions. Give each an `externalId` (for example the bank’s id) to make retries safe: one that the account already has is not added again. Leave out `category` and the app suggests one from your history (or AI), flagged for review.
+**Add transactions.** Adds up to 100 transactions. Give each an `externalId` (for example the bank’s id) to make retries safe: one that the account already has is not added again. Leave out `category` and the app suggests one from your history (or AI), flagged for review. A transfer is always between two accounts of the ledger (`transferAccount`). Money to or from anyone else is an expense or an income, and a transfer category on one is refused.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -289,7 +300,7 @@ No arguments.
 
 #### `update_transaction`
 
-**Update a transaction.** Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags.
+**Update a transaction.** Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -305,8 +316,10 @@ No arguments.
 | `notes` | string or null | optional |  |
 | `tags` | string[] | optional |  |
 | `pending` | boolean | optional |  |
-| `transferAccount` | string or number or null | optional | Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: a transfer to or from outside the app. The old other side is deleted when it was entered in the app, and one from a bank or a file stays. A `category` that counts in totals makes a transfer an expense or income again, the same way. |
-| `transferFee` | number | optional | In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer between accounts with the same currency. Not counted in reports. |
+| `notCounted` | boolean | optional | true: keep this expense or income out of spending and income. false: count it again. Left aside on a transfer. |
+| `transferHint` | false | optional | false: “It’s not a transfer”, for one the app marked as looking like a transfer (`transferHint`). The mark goes for good, it counts again, and a category is suggested from your history. |
+| `transferAccount` | string or number or null | optional | Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: not a transfer any more. It is an expense or income again, with no category, and so is its other side. The other side is deleted only when the app added it for this transfer, and a record that was there on its own stays. An expense or income `category` on a transfer ends it the same way, in that category. |
+| `transferFee` | number | optional | In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer between accounts with the same currency. Not counted in reports. The two sides must balance: what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount. |
 | `transferDiscount` | number | optional | In dollars: this side’s discount. See `transferFee`. |
 | `pairFee` | number | optional | In dollars: the other side’s fee, when `transferAccount` names its account. |
 | `pairDiscount` | number | optional | In dollars: the other side’s discount. |
@@ -325,7 +338,7 @@ No arguments.
 
 #### `set_categories`
 
-**Set categories.** Sets the category of many transactions at once, each to its own category. This is how to work through the review queue: it also teaches the app, so the same payee is categorized automatically next time. A transfer with another account keeps its category when the new one counts in totals: use update_transaction to make it an expense or income again. Try `dryRun: true` first for big changes.
+**Set categories.** Sets the category of many transactions at once, each to its own category. This is how to work through the review queue: it also teaches the app, so the same payee is categorized automatically next time. A transfer keeps its category when the new one is an expense or income category: use update_transaction to make it an expense or income again. A transfer category goes on both sides of a transfer, and the whole request is refused when any of the transactions has no other account and isn’t in that category already. Try `dryRun: true` first for big changes.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -335,7 +348,7 @@ No arguments.
 
 #### `accept_suggestions`
 
-**Accept suggested categories.** Accepts the suggested category on the given transactions (or on every one with `all: true`). Accepting teaches the app your habits.
+**Accept suggested categories.** Accepts the suggested category on the given transactions (or on every one with `all: true`). Accepting teaches the app your habits. One that looks like a transfer (`transferHint`) has no suggestion and is left waiting.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -346,7 +359,7 @@ No arguments.
 
 #### `set_payee_choice`
 
-**Choose what happens to a payee.** For a payee (as it appears on its transactions): `always` sets one category on its transactions waiting for review or uncategorized, and on new ones without review. `review` never sets one on its own: for payees that can be several things, like e-transfers and transfers. `ask` (the default) suggests one to review each time.
+**Choose what happens to a payee.** For a payee (as it appears on its transactions): `always` sets one category on its transactions waiting for review or uncategorized, and on new ones without review. `review` never sets one on its own: for payees that can be several things, like e-transfers and transfers. `ask` (the default) suggests one to review each time. With a transfer category, `always` files nothing: the payee’s new records from a bank or a file are marked as looking like a transfer instead. To keep every record whose payee has some text in it for yourself, use add_review_rule.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -356,9 +369,27 @@ No arguments.
 | `category` | string or number | optional | For `always`: the category, by name or id. |
 | `dryRun` | boolean | optional | Report what would change without changing anything. Default: `false`. |
 
+#### `add_review_rule`
+
+**Add a review rule.** Adds a text, like "e-transfer": new records from a bank or a file with it in their payee stay uncategorized for the user to file or link (see list_review_rules). Records already there keep the category or the mark they have.
+
+| Argument | Type | | What it is |
+|---|---|---|---|
+| `ledger` | string | optional | Ledger slug or name, e.g. "personal". Leave out to use your default ledger. |
+| `pattern` | string | required | The text to look for in the payee as sent, whatever its case. |
+
+#### `delete_review_rule`
+
+**Delete a review rule.** Deletes a review rule by its id (list_review_rules). The records it held are categorized and linked like any other from the next sync or import on.
+
+| Argument | Type | | What it is |
+|---|---|---|---|
+| `ledger` | string | optional | Ledger slug or name, e.g. "personal". Leave out to use your default ledger. |
+| `id` | number | required |  |
+
 #### `delete_transactions`
 
-**Delete transactions.** Deletes transactions (both sides of a transfer). They can be restored in the app for 30 days. Use `dryRun: true` to check first.
+**Delete transactions.** Deletes transactions. They can be restored in the app for 30 days. A transfer entered in the app is one thing: both sides go. Of a transfer matched from records that were there, only the side you name goes, and the other is an expense or income again with no category. Use `dryRun: true` to check first.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -384,7 +415,7 @@ No arguments.
 | Argument | Type | | What it is |
 |---|---|---|---|
 | `ledger` | string | optional | Ledger slug or name, e.g. "personal". Leave out to use your default ledger. |
-| `id` | number | required | The payment: money in on a shared account, in a category left out of totals, held by this ledger. |
+| `id` | number | required | The payment: money in on a shared account that is a transfer, looks like one (`transferHint`), or is in a transfer category, held by this ledger. |
 | `shares` | object[] | required | One `{ ledger, amount }` for each ledger other than the home that gets part of it: the ledger by slug or name, the amount in dollars, above zero. Together they can’t be more than the payment. When the ledger that holds the payment isn’t the home, its own amount is what it keeps. Empty: the split is undone. |
 | `dryRun` | boolean | optional | Report what would change without changing anything. Default: `false`. |
 
@@ -455,7 +486,8 @@ No arguments.
 | `ledger` | string | optional | Ledger slug or name, e.g. "personal". Leave out to use your default ledger. |
 | `name` | string | required |  |
 | `group` | string | optional |  |
-| `isIncome` | boolean | optional | Default: `false`. |
+| `kind` | "expense" \\| "income" \\| "transfer" | optional | `expense` (the default), `income`, or `transfer` (for transfers between two of your accounts, never counted). |
+| `isIncome` | boolean | optional | The older way to say `kind: "income"`. Left aside when `kind` is given. Default: `false`. |
 | `labels` | string[] | optional | Labels to put on it (created if new), such as "Need". |
 
 #### `update_category`
@@ -468,7 +500,8 @@ No arguments.
 | `category` | string or number | required |  |
 | `name` | string | optional |  |
 | `group` | string or null | optional | Group name; null to remove it from its group. |
-| `isIncome` | boolean | optional |  |
+| `kind` | "expense" \\| "income" \\| "transfer" | optional | `expense`, `income` or `transfer`. |
+| `isIncome` | boolean | optional | The older way to change `kind`. Left aside when `kind` is given. |
 | `labels` | string[] | optional | Its labels, replacing the ones it has (new ones are created). [] removes them all. |
 | `archived` | boolean | optional |  |
 | `moveTo` | string or number or null | optional | Shared list, turning a category off: where its transactions go (null: uncategorized). |

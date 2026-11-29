@@ -28,6 +28,14 @@ export function categoryId(ctx: AppContext, name: string): number {
   return id
 }
 
+/**
+ * Makes a legacy row: a record with no other side filed under a transfer category, as one could be
+ * saved before transfer categories were only for transfers. Nothing but SQL makes one now.
+ */
+export function fileLegacy(ctx: AppContext, id: number, name = 'Credit card payment'): void {
+  ctx.q.run("UPDATE transactions SET category_id = ?, category_source = 'user', needs_review = 0 WHERE ledger_id = @ledger AND id = ?", categoryId(ctx, name), id)
+}
+
 /** An institution of the ledger by name, added when it has none. */
 function institutionId(ctx: AppContext, name: string): number {
   const id = ctx.q.pluck<number>('SELECT id FROM institutions WHERE ledger_id = @ledger AND name = @name', { name })

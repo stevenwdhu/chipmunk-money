@@ -311,6 +311,11 @@ describe('guard triggers', () => {
   it('keep rows in their ledger', () => {
     const w = world()
     expect(() => w.run("UPDATE tags SET ledger_id = 'B' WHERE id = ?", w.a.tag)).toThrow('rows stay in their ledger')
+    w.run("INSERT INTO review_rules (ledger_id, pattern) VALUES ('A', 'e-Transfer')")
+    expect(() => w.run("UPDATE review_rules SET ledger_id = 'B'")).toThrow('rows stay in their ledger')
+    // A ledger has a text once, whatever its case. Another ledger may have it too.
+    expect(() => w.run("INSERT INTO review_rules (ledger_id, pattern) VALUES ('A', 'E-TRANSFER')")).toThrow(/UNIQUE constraint/)
+    w.run("INSERT INTO review_rules (ledger_id, pattern) VALUES ('B', 'E-TRANSFER')")
     // A transaction moves only to a ledger that has its account (move-rows.test.ts has the rest).
     expect(() => w.run("UPDATE transactions SET ledger_id = 'B' WHERE id = ?", w.a.purchase)).toThrow('a transaction moves only to a ledger that has its account')
   })
