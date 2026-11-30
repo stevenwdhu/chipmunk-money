@@ -6,7 +6,8 @@ import CategoryPicker from '@/components/CategoryPicker.vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { useCategorySharingPreview, useLedgerCategorySettings } from '@/composables/queries'
+import { useCategories, useCategorySharingPreview, useLedgerCategorySettings } from '@/composables/queries'
+import { kindsLike } from '@/lib/categories'
 import { errorMessage } from '@/lib/api'
 
 /**
@@ -17,6 +18,9 @@ const props = defineProps<{ ledgerName: string }>()
 const open = defineModel<boolean>('open', { default: false })
 const preview = useCategorySharingPreview(open)
 const m = useLedgerCategorySettings()
+// A category's records go to one of its kind: a transfer category's to a transfer one, the others' to any but those.
+const { byId } = useCategories()
+const kindsOf = (id: number) => (byId.value.has(id) ? kindsLike(byId.value.get(id)!) : undefined)
 
 type Action = 'match' | 'add' | 'move' | 'uncategorize'
 const ACTIONS: Array<{ value: Action; label: string }> = [
@@ -93,6 +97,7 @@ async function join() {
               v-if="needsTarget(choices.get(d.id)?.action ?? 'add')"
               :model-value="choices.get(d.id)?.to ?? null"
               scope="shared"
+              :kinds="kindsOf(d.id)"
               :allow-none="false"
               placeholder="Choose a shared category"
               class="w-full"

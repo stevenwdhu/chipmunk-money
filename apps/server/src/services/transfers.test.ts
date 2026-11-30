@@ -106,7 +106,7 @@ describe('making a transfer with another account', () => {
   it('adds the record in an account that isn’t synced: cleared, entered here, with no notes', async () => {
     const w = world()
     const out = await w.create({ accountId: w.chequing, amountMinor: -6_000, payee: 'ATM', notes: 'for the trip', status: 'pending', transferAccountId: w.cash, datetime: '2026-09-20T09:30' })
-    expect(out).toMatchObject({ transferWaiting: false, transferAccountId: w.cash, transferMatched: false, notes: 'for the trip' })
+    expect(out).toMatchObject({ transferWaiting: false, transferAccountId: w.cash, transferMatched: false, transferPairAdded: true, notes: 'for the trip' })
     expect(w.get(out.transferPairId!)).toMatchObject({
       accountId: w.cash,
       amountMinor: 6_000,
@@ -190,7 +190,7 @@ describe('a transfer’s two sides', () => {
     const arrived = w.bank(w.savings, '2026-09-21', 20_000)
     const out = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings })
     // Two records that were both there, linked: a matched transfer.
-    expect(out).toMatchObject({ transferPairId: arrived, transferMatched: true, transferEntered: false })
+    expect(out).toMatchObject({ transferPairId: arrived, transferMatched: true, transferEntered: false, transferPairAdded: false })
     expect(linked(w, out.id, arrived)).toEqual([1, 1])
     // Each record keeps its own date, status and name.
     updateTransaction(w.ctx, out.id, { date: '2026-09-19', status: 'pending', name: 'Saving' })
@@ -375,7 +375,7 @@ describe('a transfer’s two sides', () => {
     const charge = w.bank(w.chequing, '2026-09-12', -3_000)
     const toCash = updateTransaction(w.ctx, charge, { transferAccountId: w.cash })
     const cashSide = toCash.transferPairId!
-    expect(toCash).toMatchObject({ transferMatched: true, transferEntered: false })
+    expect(toCash).toMatchObject({ transferMatched: true, transferEntered: false, transferPairAdded: true })
     expect(linked(w, charge, cashSide)).toEqual([0, 0])
     expect(updateTransaction(w.ctx, charge, { transferPairId: null })).toMatchObject({ transferPairId: null, categoryId: null })
     expect(() => w.get(cashSide)).toThrow('Transaction not found')

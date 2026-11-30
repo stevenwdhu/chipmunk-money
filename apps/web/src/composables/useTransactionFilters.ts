@@ -7,7 +7,7 @@ import type { TransactionFilters } from '@/composables/queries'
 import { useQueryState } from '@/composables/useQueryState'
 
 /**
- * The transaction filters you set in a filter bar: search, categories, tag, "needs review" and the
+ * The transaction filters you set in a filter bar: search, categories, tag, "needs review", "not counted" and the
  * account, plus a report's filter (from Reports, or built in the filter panel). They live in the URL,
  * so they survive reloads and can be linked to.
  */
@@ -30,6 +30,8 @@ export function useTransactionFilters() {
   })
   const tagId = computed(() => (q('tagId') ? Number(q('tagId')) : undefined))
   const needsReview = computed(() => q('needsReview') === '1')
+  /** Only records marked Not counted: a list parameter, as a report's filter judges only what counts. */
+  const notCounted = computed(() => q('notCounted') === '1')
   /** A category label's id, or 'none' for spending in categories without a label. */
   const labelId = computed<number | 'none' | undefined>(() => {
     const v = q('labelId')
@@ -82,6 +84,7 @@ export function useTransactionFilters() {
     categoryId: categoryIds.value.length ? categoryIds.value.join(',') : undefined,
     tagId: tagId.value,
     needsReview: needsReview.value || undefined,
+    notCounted: notCounted.value || undefined,
     labelId: labelId.value,
     q: q('q'),
     filter: filterToParam(reportFilter.value),
@@ -96,6 +99,7 @@ export function useTransactionFilters() {
     accountId: accountId.value ?? undefined,
     q: q('q'),
     needsReview: needsReview.value,
+    notCounted: notCounted.value,
   }))
   /** How many filters are on, not counting the account. A report's filter counts as one. */
   const activeCount = computed(
@@ -104,6 +108,7 @@ export function useTransactionFilters() {
         categoryIds.value.length || undefined,
         tagId.value,
         needsReview.value || undefined,
+        notCounted.value || undefined,
         labelId.value,
         q('q'),
         reportFilter.value,
@@ -125,6 +130,7 @@ export function useTransactionFilters() {
     categoryIds,
     tagId,
     needsReview,
+    notCounted,
     labelId,
     reportFilter,
     filteredOut,

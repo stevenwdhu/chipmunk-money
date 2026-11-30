@@ -107,7 +107,8 @@ describe('MCP server', () => {
     expect(queue.isError).toBe(false)
     expect(queue.data.suggested.length).toBeGreaterThan(0)
     expect(queue.data.categories.flatMap((g: Json) => g.categories)).toContain('Groceries')
-    const [first, ...rest] = queue.data.suggested as Json[]
+    // The demo's record that looks like a transfer waits in the queue with no suggestion to accept.
+    const [first, ...rest] = (queue.data.suggested as Json[]).filter((t) => !t.transferHint)
 
     // Recategorize one suggestion by name, dry run first.
     const dry = await call(agent, 'set_categories', { assignments: [{ id: first.id, category: 'groceries' }], dryRun: true })
@@ -121,7 +122,7 @@ describe('MCP server', () => {
       const accepted = await call(agent, 'accept_suggestions', { ids: rest.map((t) => t.id) })
       expect(accepted.data.accepted).toBe(rest.length)
     }
-    expect((await call(agent, 'list_review_queue')).data.suggested).toHaveLength(0)
+    expect((await call(agent, 'list_review_queue')).data.suggested.map((t: Json) => t.transferHint)).toEqual([true])
 
     // Add transactions by account name, with dollars; the externalId makes a retry harmless.
     const accounts = (await call(agent, 'list_accounts')).data.accounts as Json[]

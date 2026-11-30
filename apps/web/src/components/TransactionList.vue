@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
  * list has Date · Payee · Category · Account · Amount, each as wide as its longest entry, with the
  * payee taking the rest (and the first to be cut short). In a narrow one, each row shows the
  * category under the payee, and on a phone the account under the amount, and a transfer with both
- * sides listed on one day is one row. What a split payment gave the other ledgers shows
+ * sides listed on one day is one row. On a computer only a transfer you entered is, as in the table. What a split payment gave the other ledgers shows
  * under the payment when both are listed, not as a row of its own. A row of a shared account's All
  * ledgers list says the ledger that holds it where the category would be.
  */
@@ -37,8 +37,8 @@ const emit = defineEmits<{ open: [Transaction]; accept: [Transaction]; toggle: [
 
 const folded = computed(() => foldGiven(props.items))
 const isDesktop = useIsDesktop()
-/** Phone: a transfer's two sides on one day are one row. Not in select mode, where each side is selected by itself as in the table. */
-const transfers = computed(() => (isDesktop.value || props.selected ? null : foldTransfers(folded.value.items)))
+/** A transfer's two sides are one row: on a phone when they're on one day, on a computer when you entered it. Not in the phone's select mode, as before. */
+const transfers = computed(() => (props.selected ? null : foldTransfers(folded.value.items, isDesktop.value)))
 const shown = computed(() => transfers.value?.items ?? folded.value.items)
 /** A split payment with its given row folded under it, here or before. */
 const givenUnder = (tx: T) => folded.value.under.has(tx.id) || !!props.under?.has(tx.id)

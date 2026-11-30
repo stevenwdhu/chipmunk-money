@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Ban, ChevronDown } from '@lucide/vue'
-import { formatMonthShort, UNGROUPED_COLOR, type CategoryAmount } from '@chipmunk/shared'
+import { formatMonthShort, UNGROUPED_COLOR, type CategoryAmount, type LeftOutReason } from '@chipmunk/shared'
 import MoneyText from '@/components/MoneyText.vue'
 import { Card } from '@/components/ui/card'
 import { useCategories, usePeriodSummary } from '@/composables/queries'
@@ -11,7 +11,8 @@ import { cn } from '@/lib/utils'
 import { useIsDesktop } from '@/composables/useBreakpoint'
 
 /**
- * Income, spending by group and category, and what's left out of totals for a period, like
+ * Income, spending by group and category, and what isn't counted (transfers, records marked Not
+ * counted, and ones that look like a transfer) for a period, like
  * Lunch Money's monthly summary. Without `from`/`to` it covers all time and adds monthly averages.
  * Choosing a category filters the list by it (choosing it again clears the filter), and so does
  * choosing one of your category labels.
@@ -75,6 +76,8 @@ const labelRows = computed(() => {
   return { ofIncome, rows }
 })
 const key = (c: CategoryAmount) => c.categoryId ?? 'none'
+/** Why an amount isn't counted, said small after its name. A transfer's category, and "Looks like a transfer", say it already. */
+const LEFT_OUT: Record<LeftOutReason, string | null> = { transfer: null, notCounted: 'Not counted', transferHint: null }
 const isActive = (c: CategoryAmount) => !!props.activeCategories?.includes(key(c))
 </script>
 
@@ -197,19 +200,19 @@ const isActive = (c: CategoryAmount) => !!props.activeCategories?.includes(key(c
           </div>
         </section>
 
-        <!-- Transfers and other money left out of the totals -->
-        <section v-if="s.excluded.categories.length" class="border-t px-2 py-2" aria-label="Left out of totals">
-          <div class="px-2 py-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">Left out of totals</div>
+        <!-- What isn't counted: transfers, records marked Not counted, and ones that look like a transfer. The same category can be under more than one. -->
+        <section v-if="s.excluded.categories.length" class="border-t px-2 py-2" aria-label="Transfers and what’s not counted">
+          <div class="px-2 py-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">Transfers and what’s not counted</div>
           <component
             :is="c.categoryId ? 'button' : 'div'"
             v-for="c in s.excluded.categories"
-            :key="key(c)"
+            :key="`${c.reason}:${key(c)}`"
             :type="c.categoryId ? 'button' : undefined"
             :class="cn('flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm', c.categoryId && 'hover:bg-muted/60', isActive(c) && 'bg-muted')"
             @click="c.categoryId && emit('filter', c.categoryId)"
           >
             <Ban class="size-3.5 shrink-0 text-muted-foreground" />
-            <span class="min-w-0 flex-1 truncate">{{ c.name }}</span>
+            <span class="min-w-0 flex-1 truncate">{{ c.name }}<span v-if="LEFT_OUT[c.reason]" class="text-muted-foreground"> · {{ LEFT_OUT[c.reason] }}</span></span>
             <MoneyText :amount="c.amountMinor" :colored="false" class="text-muted-foreground" />
           </component>
         </section>

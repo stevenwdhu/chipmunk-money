@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Check, ChevronsUpDown, Sparkles } from '@lucide/vue'
-import { UNGROUPED_COLOR } from '@chipmunk/shared'
+import { UNGROUPED_COLOR, type CategoryKind } from '@chipmunk/shared'
 import { Button } from '@/components/ui/button'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useCategories, type CategoryScope } from '@/composables/queries'
+import { offered } from '@/lib/categories'
 import { cn } from '@/lib/utils'
 
 const props = withDefaults(
@@ -18,8 +19,12 @@ const props = withDefaults(
     /** "badge" renders the current category as a compact pill (for tables). */
     variant?: 'field' | 'badge'
     needsReview?: boolean
+    /** Badge: a record that looks like a transfer says so where its category would be. */
+    hint?: boolean
     /** Categories not to offer (say, the one being merged away). */
     exclude?: number[]
+    /** Only categories of these kinds (all, without). The one picked shows whatever its kind. */
+    kinds?: CategoryKind[]
     /** Which list to pick from: this ledger's (default) or the shared one. */
     scope?: CategoryScope
     /** Shown but not changeable (a refund's, which is always its purchase's). */
@@ -31,11 +36,7 @@ const props = withDefaults(
 const model = defineModel<number | null>({ default: null })
 const open = ref(false)
 const { grouped: allGrouped, byId, colorOf } = useCategories(props.scope)
-const grouped = computed(() =>
-  props.exclude?.length
-    ? allGrouped.value.map((g) => ({ ...g, categories: g.categories.filter((c) => !props.exclude!.includes(c.id)) })).filter((g) => g.categories.length)
-    : allGrouped.value,
-)
+const grouped = computed(() => offered(allGrouped.value, props.kinds, props.exclude))
 const selected = computed(() => (model.value ? byId.value.get(model.value) : undefined))
 
 function choose(id: number | null) {
@@ -50,7 +51,7 @@ function choose(id: number | null) {
       <button
         :id="id"
         type="button"
-        :aria-label="`Category: ${selected?.name ?? 'Uncategorized'}. Change category`"
+        :aria-label="`Category: ${selected?.name ?? (hint ? 'Looks like a transfer' : 'Uncategorized')}. Change category`"
         :class="
           cn(
             'inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap transition-colors hover:bg-muted',
@@ -65,7 +66,7 @@ function choose(id: number | null) {
           class="size-2 shrink-0 rounded-full"
           :style="{ background: colorOf(selected) ?? 'transparent', border: selected ? undefined : '1px dashed currentColor' }"
         />
-        <span class="truncate">{{ selected?.name ?? 'Uncategorized' }}</span>
+        <span class="truncate">{{ selected?.name ?? (hint ? 'Looks like a transfer' : 'Uncategorized') }}</span>
         <Sparkles v-if="needsReview" class="size-3 shrink-0 text-ai" />
       </button>
     </PopoverTrigger>

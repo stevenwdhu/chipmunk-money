@@ -89,6 +89,8 @@ import type {
   TransactionLinksSetTogether,
   RecurringStatus,
   RecurringUpdate,
+  ReviewRule,
+  ReviewRuleCreate,
   Settings,
   SettingsUpdate,
   SetupStatus,
@@ -121,6 +123,7 @@ import type {
 import { api } from '@/lib/api'
 import { currentLedger, lapi, ledgerPath } from '@/lib/ledger'
 import { toListRow, type ListRow } from '@/lib/sharing'
+import { hintCategory } from '@/lib/transfer'
 
 /** Query keys. Ledger data is keyed by the ledger's slug so caches for different ledgers never mix. */
 const lk = (...parts: string[]) => ['l', currentLedger.value, ...parts]
@@ -139,6 +142,7 @@ export const keys = {
   sharedCategories: ['shared-categories'] as const,
   tags: () => lk('tags'),
   payees: () => lk('payees'),
+  reviewRules: () => lk('review-rules'),
   transactions: () => lk('transactions'),
   summary: () => lk('summary'),
   reports: () => lk('reports'),
@@ -732,6 +736,21 @@ export function useTagMutations() {
       onSuccess: invalidate,
     }),
     remove: useMutation({ mutationFn: (id: number) => lapi.del(`/tags/${id}`), onSuccess: invalidate }),
+  }
+}
+
+/** The ledger's review rules: bank and file records whose payee has one of these texts are left for you to file. */
+export function useReviewRules() {
+  return useQuery({ queryKey: computed(() => keys.reviewRules()), queryFn: () => lapi.get<ReviewRule[]>('/review-rules') })
+}
+
+/** Records already there keep what they have, so only the list refreshes. */
+export function useReviewRuleMutations() {
+  const qc = useQueryClient()
+  const onSuccess = () => qc.invalidateQueries({ queryKey: keys.reviewRules() })
+  return {
+    create: useMutation({ mutationFn: (input: ReviewRuleCreate) => lapi.post<ReviewRule>('/review-rules', input), onSuccess }),
+    remove: useMutation({ mutationFn: (id: number) => lapi.del(`/review-rules/${id}`), onSuccess }),
   }
 }
 
@@ -1417,4 +1436,12 @@ export function useAccountBankMutations() {
       onSuccess: () => qc.invalidateQueries(),
     }),
   }
+}
+
+/** The category a record is shown under: its own, or for one that looks like a transfer the transfer category suggested for it (lib/transfer hintCategory). */
+export function useShownCategory() {
+  const { byId: accounts } = useAccounts()
+  const { categories } = useCategories()
+  return (tx: Pick<Transaction, 'transferHint' | 'categoryId' | 'amountMinor' | 'bankCategory' | 'accountId'>) =>
+    tx.transferHint ? hintCategory(tx, categories.value, accounts.value.get(tx.accountId)?.type) : tx.categoryId
 }

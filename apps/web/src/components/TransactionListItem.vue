@@ -15,7 +15,7 @@ import TransferSum from '@/components/TransferSum.vue'
 import { categoryAcross, sharesAcross, sharesFor, SHARES_OVER, splitTitle, type ListRow } from '@/lib/sharing'
 import MoneyText from '@/components/MoneyText.vue'
 import { Checkbox } from '@/components/ui/checkbox'
-import { useAccounts, useLedgers } from '@/composables/queries'
+import { useAccounts, useLedgers, useShownCategory } from '@/composables/queries'
 import { shortDate } from '@/lib/format'
 import { useUiStore } from '@/stores/ui'
 
@@ -31,7 +31,7 @@ const props = withDefaults(
     balance?: number | null
     /** A split payment whose given row is folded under it: what it gave shows as an amount too. */
     givenUnder?: boolean
-    /** Phone: the side that receives, when this row stands for both sides of a transfer. */
+    /** The side that receives, when this row stands for both sides of a transfer. */
     into?: Transaction
     /** Phone, select mode: a checkbox by the title, and a tap selects the row instead of opening it. */
     selecting?: boolean
@@ -48,6 +48,7 @@ const tap = () =>
   !props.selecting ? emit('open', props.tx) : canSelect.value ? emit('toggle', props.tx) : toast(NOT_SELECTABLE, { id: 'not-selectable' })
 
 const { byId: accounts } = useAccounts()
+const shownCategory = useShownCategory()
 const ledgers = useLedgers()
 /** All ledgers: the row as that list has it, and the ledger that holds it. */
 const across = computed(() => props.tx.across)
@@ -66,11 +67,12 @@ const sums = computed(() => [props.tx, ...(props.into ? [props.into] : [])].filt
 const sent = computed(() => (props.into && props.tx.payee === TRANSFER_PAYEE ? null : sentPayeeUnder(props.tx)))
 const date = computed(() => shortDate(props.tx.date, props.today))
 const badge = computed(() => ({
-  categoryId: props.tx.categoryId,
+  categoryId: shownCategory(props.tx),
   needsReview: props.tx.needsReview,
   source: props.tx.categorySource,
   confidence: props.tx.categoryConfidence,
   transfer: namesAccount(props.tx),
+  hint: props.tx.transferHint,
   bills: billCount(props.tx),
   acceptable: true,
   // Looked at in the phone's overview: the ✓ there asks about its payee, not the one under the Drawer.
@@ -114,6 +116,7 @@ const meta = computed(() => {
           <span :class="['truncate text-sm font-medium', tx.split?.part === 'given' && 'text-muted-foreground']">{{ title }}</span>
           <span v-if="tx.split?.part === 'payment'" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">Split between ledgers</span>
           <span v-if="tx.status === 'pending'" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">Pending</span>
+          <span v-if="tx.notCounted" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">Not counted</span>
           <LinkBadge :tx="tx" />
           <Repeat v-if="tx.recurringItemId" class="size-3 shrink-0 text-muted-foreground" aria-label="Recurring" />
         </div>

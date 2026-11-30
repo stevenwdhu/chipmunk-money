@@ -446,6 +446,9 @@ export const transactionSchema = z
       .describe(
         'A transfer that is two records and a link: a side came from a bank or a file, or two records that were both there got linked. A side from a bank or a file keeps its amount, the two must balance, and unlinking leaves both records as expenses or income with no category. Only a hand-entered side the app added for it is deleted with the link.',
       ),
+    transferPairAdded: z
+      .boolean()
+      .describe('Its other side is a hand-entered record the app added for this transfer. That record is deleted when the transfer ends or this record is deleted. Any other other side stays, with no category.'),
     transferAccountId: id
       .nullable()
       .describe('The other account of a transfer: its other side’s account when it has one, else the account you named. Null for anything that isn’t a transfer.'),

@@ -5,12 +5,14 @@ import { toast } from 'vue-sonner'
 import { Loader2 } from '@lucide/vue'
 import { UNGROUPED_COLOR, type Category, type CategoryGroup } from '@chipmunk/shared'
 import CategoryPicker from '@/components/CategoryPicker.vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
 import { useCategories, useLedgerCategorySettings, useLedgers } from '@/composables/queries'
 import { errorMessage } from '@/lib/api'
+import { KIND_LABELS, kindsLike } from '@/lib/categories'
 import { cn } from '@/lib/utils'
 import CategorySettings from './CategorySettings.vue'
 import JoinSharedCategoriesDialog from './JoinSharedCategoriesDialog.vue'
@@ -118,6 +120,7 @@ async function useOwnList() {
               <span class="size-1.5 rounded-full" :style="{ background: l!.color }" />{{ l!.name }}
             </span>
           </div>
+          <Badge v-if="c.kind !== 'expense'" variant="secondary">{{ KIND_LABELS[c.kind] }}</Badge>
           <span v-if="c.transactionCount" class="shrink-0 text-xs text-muted-foreground tabular">{{ c.transactionCount }}</span>
           <Switch
             :model-value="!c.archived"
@@ -169,6 +172,7 @@ async function useOwnList() {
           v-model="moveTo"
           :allow-none="false"
           :exclude="turningOff ? [turningOff.id] : []"
+          :kinds="turningOff ? kindsLike(turningOff) : undefined"
           placeholder="Choose a category"
           class="w-full"
         />

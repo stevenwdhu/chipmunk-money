@@ -211,6 +211,7 @@ function toDTO(r: TxRow, tags: Tag[], links: TransactionLink[], payee: PayeeNami
     transferPairId: r.transfer_pair_id,
     transferEntered: isEnteredTransfer(r),
     transferMatched: !!r.transfer_pair_id && !isEnteredTransfer(r),
+    transferPairAdded: pairAdded(r),
     transferAccountId: (r.transfer_pair_id ? r.pair_account_id : null) ?? r.transfer_account_id,
     transferWaiting: !r.transfer_pair_id && r.transfer_account_id !== null,
     transferFeeMinor: r.transfer_fee_minor,
@@ -705,7 +706,7 @@ function textSearch(text: string): [string, ...unknown[]] {
  */
 function runningBalances(ctx: AppContext, q: QueryInput, page: TxRow[]): number[] | null {
   const first = page[0]
-  if (!q.accountId || !first || q.categoryId || q.tagId || q.recurringItemId || q.needsReview || q.labelId || q.q || !isEmptyFilter(q.filter) || q.filteredOut || q.side) return null
+  if (!q.accountId || !first || q.categoryId || q.tagId || q.recurringItemId || q.needsReview || q.labelId || q.q || !isEmptyFilter(q.filter) || q.filteredOut || q.side || q.notCounted) return null
   const account = getAccount(ctx, q.accountId)
   if (accountTypeInfo(account.type).revalued) return null
   // Everything listed above a row: newer, later the same day, or pending (see SORT_KEY).

@@ -57,6 +57,10 @@ describe('what counts', () => {
     expect(listTransactions(ctx, transactionQuerySchema.parse({ labelId: 'none' })).items).toEqual([])
     // The filter for the switch.
     expect(listTransactions(ctx, transactionQuerySchema.parse({ notCounted: 'true' })).items.map((t) => t.id)).toEqual([pay, gift])
+    // A filtered list skips records, so it has no running balances. The account's whole list has.
+    const balances = (query: Record<string, unknown>) => listTransactions(ctx, transactionQuerySchema.parse({ accountId: String(chequing), ...query })).items.map((t) => t.balanceAfterMinor)
+    expect(balances({ notCounted: 'true' })).toEqual([null, null])
+    expect(balances({}).every((b) => typeof b === 'number')).toBe(true)
 
     // Counted again.
     updateTransaction(ctx, gift, { notCounted: false })

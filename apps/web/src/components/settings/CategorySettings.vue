@@ -23,6 +23,7 @@ import { useCategories, useCategoryMutations, useLabelMutations, type CategorySc
 import { useReportsUsing } from '@/composables/useReportsUsing'
 import { useCustomColors } from '@/composables/useCustomColors'
 import { errorMessage } from '@/lib/api'
+import { KIND_LABELS, kindsLike } from '@/lib/categories'
 import { cn } from '@/lib/utils'
 import CategoryDialog from './CategoryDialog.vue'
 import LabelDialog from './LabelDialog.vue'
@@ -184,8 +185,7 @@ const mergeNote = computed(() => {
   const from = merging.value
   const to = mergeTarget.value
   if (!from || !to) return null
-  if (to.excludeFromTotals && !from.excludeFromTotals) return `${to.name} is left out of totals, so these transactions will stop counting as spending or income.`
-  if (to.isIncome !== from.isIncome) return `${to.name} is ${to.isIncome ? 'an income' : 'a spending'} category, so these transactions will count as ${to.isIncome ? 'income' : 'spending'}.`
+  if (to.kind !== from.kind) return `${to.name} is ${to.kind === 'income' ? 'an income' : 'an expense'} category, so these transactions will count as ${to.kind === 'income' ? 'income' : 'spending'}.`
   return null
 })
 async function confirmMerge() {
@@ -395,8 +395,7 @@ function labelSaved(l: Label) {
               <span class="size-1.5 rounded-full" :style="{ background: l.color }" />{{ l.name }}
             </span>
           </div>
-          <Badge v-if="c.isIncome" variant="secondary">Income</Badge>
-          <Badge v-if="c.excludeFromTotals" variant="outline">Not in totals</Badge>
+          <Badge v-if="c.kind !== 'expense'" variant="secondary">{{ KIND_LABELS[c.kind] }}</Badge>
           <Badge v-if="!shared && c.archived" variant="outline">Archived</Badge>
           <DropdownMenu>
             <DropdownMenuTrigger as-child><Button variant="ghost" size="icon-xs" :aria-label="`Actions for ${c.name}`"><Ellipsis /></Button></DropdownMenuTrigger>
@@ -484,7 +483,7 @@ function labelSaved(l: Label) {
           </DialogDescription>
         </DialogHeader>
         <form class="grid gap-3" @submit.prevent="confirmMerge">
-          <CategoryPicker v-model="mergeInto" :scope="scope" :allow-none="false" :exclude="merging ? [merging.id] : []" placeholder="Choose a category" class="w-full" />
+          <CategoryPicker v-model="mergeInto" :scope="scope" :allow-none="false" :exclude="merging ? [merging.id] : []" :kinds="merging ? kindsLike(merging) : undefined" placeholder="Choose a category" class="w-full" />
           <p v-if="mergeNote" class="rounded-md bg-amber-500/10 px-3 py-2 text-sm">{{ mergeNote }}</p>
           <DialogFooter>
             <Button type="button" variant="outline" @click="merging = null">Cancel</Button>

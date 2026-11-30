@@ -86,6 +86,7 @@ function openTx(tx: Transaction) {
   ui.openView(tx)
 }
 async function accept(tx: Transaction) {
+  if (tx.transferHint) return ui.openEdit(tx, true)
   try {
     const saved = await m.accept.mutateAsync(tx.id)
     ui.askAboutPayee(saved, saved.categoryId, true)

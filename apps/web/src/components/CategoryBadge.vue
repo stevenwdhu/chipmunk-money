@@ -14,6 +14,8 @@ const props = defineProps<{
   source?: Transaction['categorySource']
   confidence?: number | null
   transfer?: boolean
+  /** The app marked it as looking like a transfer: `categoryId` is the transfer category suggested for it, and accepting links it to an account. */
+  hint?: boolean
   /** Money in linked to several bills: it has their categories, not one of its own. */
   bills?: number
   acceptable?: boolean
@@ -36,6 +38,7 @@ const title = computed(() => {
       ? 'Looks like a partial refund of an earlier purchase, so it has that purchase’s category. Accept it, or open it to say it’s not a refund.'
       : 'A refund or payback: always the category of what it pays back.'
   }
+  if (props.hint) return 'Looks like a transfer, so it isn’t counted yet. Accept to link it to the account on its other side, or pick another category.'
   if (!props.needsReview) return undefined
   const who = props.source === 'ai' ? 'AI' : 'your history'
   const conf = props.confidence ? ` (${Math.round(props.confidence * 100)}% sure)` : ''
@@ -59,7 +62,7 @@ const title = computed(() => {
         :class="cn('size-2 shrink-0 rounded-full', refund && 'opacity-50')"
         :style="{ background: colorOf(category) ?? 'transparent', border: category ? undefined : '1px dashed currentColor' }"
       />
-      <span class="truncate">{{ several ? `${bills} bills` : (category?.name ?? (transfer ? 'Transfer' : 'Uncategorized')) }}</span>
+      <span class="truncate">{{ several ? `${bills} bills` : (category?.name ?? (transfer ? 'Transfer' : hint ? 'Looks like a transfer' : 'Uncategorized')) }}</span>
       <Sparkles v-if="needsReview" class="size-3 shrink-0 text-ai" aria-label="Suggested" />
       <Repeat v-else-if="source === 'recurring'" class="size-3 shrink-0 text-muted-foreground" aria-label="From recurring item" />
       <HandCoins v-else-if="several" class="size-3 shrink-0 text-muted-foreground" aria-label="A payback for several bills" />
@@ -71,8 +74,8 @@ const title = computed(() => {
       variant="ghost"
       size="icon-xs"
       class="shrink-0"
-      aria-label="Accept suggested category"
-      title="Accept suggestion"
+      :aria-label="hint ? 'Link to an account' : 'Accept suggested category'"
+      :title="hint ? 'Link to an account' : 'Accept suggestion'"
       @click.stop="emit('accept')"
     >
       <Check />

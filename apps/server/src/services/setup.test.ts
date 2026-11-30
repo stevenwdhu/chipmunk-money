@@ -22,6 +22,15 @@ describe('setup', () => {
     expect(res.transactions).toBeGreaterThan(300)
     expect(setupStatus(ctx)).toMatchObject({ needsSetup: false, accounts: 4 })
     expect(() => startDemo(ctx)).toThrow(/already data/)
+    // A transfer category only ever on a transfer, one record Not counted and one that looks like a transfer.
+    const one = (where: string) =>
+      ctx.q.pluck<number>(
+        `SELECT count(*) FROM transactions t LEFT JOIN ledger_categories c ON c.ledger_id = @ledger AND c.id = t.category_id
+         WHERE t.ledger_id = @ledger AND ${where}`,
+      )
+    expect(one('c.exclude_from_totals = 1 AND t.transfer_pair_id IS NULL')).toBe(0)
+    expect(one('t.not_counted = 1')).toBe(1)
+    expect(one('t.transfer_hint = 1 AND t.category_id IS NULL AND t.needs_review = 1')).toBe(1)
   })
 
   it('keeps each ledger’s demo to itself', () => {

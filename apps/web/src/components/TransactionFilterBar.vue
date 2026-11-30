@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Search, Sparkles, Tag, X } from '@lucide/vue'
+import { EyeOff, Search, Sparkles, Tag, X } from '@lucide/vue'
 import AccountSelect from '@/components/AccountSelect.vue'
 import CategoryFilter from '@/components/CategoryFilter.vue'
 import { Button } from '@/components/ui/button'
@@ -73,6 +73,15 @@ function toggleReview() {
       @click="toggleReview"
     >
       <Sparkles class="text-ai" />Needs review
+    </Button>
+    <Button
+      :variant="f.notCounted.value ? 'secondary' : 'outline'"
+      size="sm"
+      class="h-9"
+      :aria-pressed="f.notCounted.value"
+      @click="f.setQuery({ notCounted: f.notCounted.value ? undefined : '1' })"
+    >
+      <EyeOff />Not counted
     </Button>
     <span v-if="tagName" class="inline-flex h-9 items-center gap-1 rounded-md border pl-2 text-sm">
       <Tag class="size-3.5" />#{{ tagName }}

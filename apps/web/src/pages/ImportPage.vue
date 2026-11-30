@@ -35,6 +35,7 @@ import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useAccounts, useAiJobStatus, useImportBatches, useImportMutations, useSettings } from '@/composables/queries'
 import { errorMessage } from '@/lib/api'
+import { NOT_TRANSFER } from '@/lib/categories'
 import { routedLines } from '@/lib/sharing'
 import { cn } from '@/lib/utils'
 
@@ -505,6 +506,7 @@ function onPick(e: Event) {
                   <CategoryPicker
                     variant="badge"
                     :model-value="r.categoryId"
+                    :kinds="NOT_TRANSFER"
                     :needs-review="!r.changed && !!r.categoryId"
                     @update:model-value="(id) => ((r.categoryId = id), (r.changed = true))"
                   />

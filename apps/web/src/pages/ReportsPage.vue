@@ -639,7 +639,7 @@ const exportHref = computed(() => {
       <Card class="gap-4 xl:col-span-2">
         <CardHeader>
           <CardTitle>Income vs spending</CardTitle>
-          <CardDescription>Transfers between your accounts are left out.</CardDescription>
+          <CardDescription>Transfers and what’s not counted are left out.</CardDescription>
         </CardHeader>
         <CardContent>
           <GroupedBarChart

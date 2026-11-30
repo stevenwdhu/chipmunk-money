@@ -16,6 +16,7 @@ import { useReportsUsing } from '@/composables/useReportsUsing'
 import { usePayeeOptions } from '@/composables/usePayeeOptions'
 import { useToday } from '@/composables/useToday'
 import { errorMessage } from '@/lib/api'
+import { NOT_TRANSFER } from '@/lib/categories'
 import { cn } from '@/lib/utils'
 
 const props = defineProps<{ item?: RecurringItem | null }>()
@@ -349,7 +350,7 @@ async function submit() {
         <div class="grid grid-cols-2 gap-3">
           <div class="grid min-w-0 gap-1.5">
             <Label for="rec-cat">Category</Label>
-            <CategoryPicker id="rec-cat" v-model="categoryId" />
+            <CategoryPicker id="rec-cat" v-model="categoryId" :kinds="NOT_TRANSFER" />
           </div>
           <div class="grid min-w-0 gap-1.5">
             <Label for="rec-acc">Paid from</Label>

@@ -100,7 +100,11 @@ export type FilterBar = {
   accountId?: number
   q?: string
   needsReview?: boolean
+  notCounted?: boolean
 }
+
+/** What a report's filter can't say of the bar. */
+export type BarLeftOut = 'needsReview' | 'notCounted' | 'q' | 'tooMany'
 
 const isId = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0
 
@@ -129,12 +133,13 @@ function narrow(only: Condition[], c: Condition): Condition[] {
  * categories, tag, label, account and search. "No label" is spending in categories without one, as
  * the list has it, so it's on the spending side only. With `into` (a report's filter), each must
  * match as well as its Only count, as the list shows them. `leftOut` is what a filter can't say:
- * needing review, a search longer than a word can be, or more conditions than a report holds.
+ * needing review, Not counted (a report has only what counts), a search longer than a word can be,
+ * or more conditions than a report holds.
  */
 export function barToFilter(
   bar: FilterBar,
   into?: ReportFilter | null,
-): { filter: ReportFilter; leftOut: Array<'needsReview' | 'q' | 'tooMany'> } {
+): { filter: ReportFilter; leftOut: BarLeftOut[] } {
   const both: Condition[] = []
   const categories = (bar.categoryIds ?? []).filter((c) => c === 'none' || isId(c))
   if (categories.length) both.push({ field: 'category', ids: categories })
@@ -149,7 +154,11 @@ export function barToFilter(
   }
   const base = normalizeFilter(into)
   const filter = FILTER_SIDES.reduce((f, side) => withSide(f, side, (s) => ({ ...s, only: only[side].reduce(narrow, s.only) })), base)
-  const leftOut: Array<'needsReview' | 'q' | 'tooMany'> = [...(bar.needsReview ? ['needsReview' as const] : []), ...(q.length > FILTER_LIMITS.word ? ['q' as const] : [])]
+  const leftOut: BarLeftOut[] = [
+    ...(bar.needsReview ? ['needsReview' as const] : []),
+    ...(bar.notCounted ? ['notCounted' as const] : []),
+    ...(q.length > FILTER_LIMITS.word ? ['q' as const] : []),
+  ]
   // A report full of conditions can't take the bar's too: it's saved as it is.
   if (!filterSchema.safeParse(filter).success) return { filter: base, leftOut: [...leftOut, 'tooMany'] }
   return { filter, leftOut }

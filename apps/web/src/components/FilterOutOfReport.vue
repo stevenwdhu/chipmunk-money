@@ -22,7 +22,7 @@ const list = computed(() => reports.data.value ?? [])
 
 const sideOf = (t: Transaction): FilterSide => {
   const c = t.categoryId === null ? undefined : categories.value.get(t.categoryId)
-  return t.amountMinor < 0 || (c && !c.isIncome) ? 'spending' : 'income'
+  return t.amountMinor < 0 || (c && c.kind !== 'income') ? 'spending' : 'income'
 }
 
 async function filterOut(r: CustomReport) {

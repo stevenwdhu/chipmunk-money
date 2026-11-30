@@ -9,6 +9,8 @@ export interface QuickAddDefaults {
   date?: string
   payee?: string
   amountMinor?: number
+  /** An existing record that looks like a transfer opens on Transfer, to link it to an account. */
+  transfer?: boolean
 }
 
 /** A transaction whose category you just set, to ask what happens to its payee from now on. */
@@ -59,7 +61,11 @@ export const useUiStore = defineStore('ui', () => {
     editorOpen.value = true
   }
 
-  const openEdit = (tx: Transaction) => show(tx, false)
+  /** `transfer`: "Link to an account" on a record that looks like a transfer, so the form opens on Transfer. */
+  function openEdit(tx: Transaction, transfer = false) {
+    show(tx, false)
+    if (transfer && editing.value?.id === tx.id) defaults.value = { transfer }
+  }
   /** From a list: on a phone its overview first, on a computer the form as ever. */
   const openView = (tx: Transaction) => show(tx, !isDesktop.value)
 

@@ -4,6 +4,7 @@ import { Plus, X } from '@lucide/vue'
 import CategoryPicker from '@/components/CategoryPicker.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { NOT_TRANSFER } from '@/lib/categories'
 import { checkLines, type PartLine } from '@/lib/parts'
 
 /**
@@ -30,7 +31,7 @@ function removeLine(i: number) {
   <div class="grid gap-2">
     <div v-for="(l, i) in lines" :key="i" class="grid gap-1.5 rounded-md border p-2">
       <div class="flex items-center gap-2">
-        <CategoryPicker :id="i === 0 ? 'tx-category' : undefined" v-model="l.categoryId" size="sm" class="min-w-0 flex-1" />
+        <CategoryPicker :id="i === 0 ? 'tx-category' : undefined" v-model="l.categoryId" :kinds="NOT_TRANSFER" size="sm" class="min-w-0 flex-1" />
         <div class="relative w-28 shrink-0">
           <span class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-sm text-muted-foreground">$</span>
           <Input

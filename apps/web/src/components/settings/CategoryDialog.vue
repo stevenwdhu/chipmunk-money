@@ -2,16 +2,17 @@
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Check, Plus } from '@lucide/vue'
-import type { Category } from '@chipmunk/shared'
+import { CATEGORY_KINDS, type Category, type CategoryKind } from '@chipmunk/shared'
 import FieldLabel from '@/components/FieldLabel.vue'
+import SegmentedToggle from '@/components/SegmentedToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
 import { useCategories, useCategoryMutations, useLabelMutations, type CategoryScope } from '@/composables/queries'
 import { errorMessage } from '@/lib/api'
+import { KIND_LABELS } from '@/lib/categories'
 import { cn } from '@/lib/utils'
 
 /** `scope`: this ledger's own list (default) or the shared one. */
@@ -23,8 +24,13 @@ const lm = useLabelMutations(props.scope)
 
 const name = ref('')
 const group = ref('none')
-const isIncome = ref(false)
-const exclude = ref(false)
+const kind = ref<CategoryKind>('expense')
+const KINDS = CATEGORY_KINDS.map((k) => ({ value: k, label: KIND_LABELS[k] }))
+const KIND_NOTES: Record<CategoryKind, string> = {
+  expense: 'Spending, like groceries or rent.',
+  income: 'Money in, like a paycheque or interest.',
+  transfer: 'For money moving between two of your accounts, like a card payment. Never counted as spending or income.',
+}
 const labelIds = ref(new Set<number>())
 const newLabel = ref('')
 const error = ref('')
@@ -35,8 +41,7 @@ watch(open, (v) => {
   const c = props.category
   name.value = c?.name ?? ''
   group.value = String(c?.groupId ?? props.groupId ?? 'none')
-  isIncome.value = c?.isIncome ?? false
-  exclude.value = c?.excludeFromTotals ?? false
+  kind.value = c?.kind ?? 'expense'
   labelIds.value = new Set(c?.labelIds ?? [])
   newLabel.value = ''
   error.value = ''
@@ -66,8 +71,7 @@ async function submit() {
   const payload = {
     name: name.value.trim(),
     groupId: group.value === 'none' ? null : Number(group.value),
-    isIncome: isIncome.value,
-    excludeFromTotals: exclude.value,
+    kind: kind.value,
     labelIds: [...labelIds.value],
   }
   try {
@@ -130,16 +134,10 @@ async function submit() {
             <Button type="button" variant="outline" size="sm" :disabled="!newLabel.trim() || lm.create.isPending.value" @click="addLabel"><Plus />Add</Button>
           </div>
         </div>
-        <div class="flex items-start gap-2">
-          <Switch id="cat-income" v-model="isIncome" class="mt-0.5" />
-          <div><Label for="cat-income">Income category</Label><p class="text-xs text-muted-foreground">Money in, like a paycheque or interest.</p></div>
-        </div>
-        <div class="flex items-start gap-2">
-          <Switch id="cat-exclude" v-model="exclude" class="mt-0.5" />
-          <div>
-            <Label for="cat-exclude">Leave out of totals</Label>
-            <p class="text-xs text-muted-foreground">For money moving between your own accounts, like transfers and card payments.</p>
-          </div>
+        <div class="grid gap-1.5">
+          <Label>Kind</Label>
+          <SegmentedToggle v-model="kind" :options="KINDS" label="Kind" class="text-sm" />
+          <p class="text-xs text-muted-foreground">{{ KIND_NOTES[kind] }}</p>
         </div>
         <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
         <DialogFooter>

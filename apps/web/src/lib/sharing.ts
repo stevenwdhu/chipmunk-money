@@ -225,6 +225,7 @@ export function toListRow(row: AccountTransaction, accountId: number): ListRow {
     transferPairId: null,
     transferEntered: false,
     transferMatched: false,
+    transferPairAdded: false,
     // The All ledgers list doesn't send a transfer's other account.
     transferAccountId: null,
     transferWaiting: false,

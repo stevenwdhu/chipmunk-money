@@ -11,12 +11,13 @@ import { useUiStore } from '@/stores/ui'
 import { errorMessage } from '@/lib/api'
 import { shortDate } from '@/lib/format'
 import { namesOf, shortPayee } from '@/lib/links'
-import { transferWith } from '@/lib/transfer'
+import { notTransferWords, transferWith } from '@/lib/transfer'
 
 /**
  * What the app linked a transaction to: for money in, the purchase a refund is for and the bills a
  * payback is for; for a purchase or bill, its refunds and who paid it back (and your share); for a
- * matched transfer, the withdrawal or card payment on the other side. Each is one line with its
+ * matched transfer, the record on the other side (a transfer you entered is one thing, edited or
+ * deleted in the form, so it has no line here). Each is one line with its
  * total, folded, that opens to list what it's linked to and the ways to change or undo it. Also the
  * recurring item it's a payment of (undone further down the form), and whether you corrected the
  * bank's amount or date, which syncs then leave alone.
@@ -130,17 +131,13 @@ async function resumeSyncing() {
   }
 }
 
-/** "Not a transfer" deletes its other side, a record entered in the app (one the bank knows stays): the account it's in. */
-const deletesOther = computed(() => {
-  const o = other.data.value
-  return o && o.origin === 'manual' && !o.externalId ? (accounts.value.get(o.accountId)?.name ?? 'the other account') : null
-})
+/** "Not a transfer" on a matched transfer: what it does to the two records, said under it and after. */
+const ending = computed(() => notTransferWords(props.tx, accounts.value.get(props.tx.transferAccountId ?? other.data.value?.accountId ?? -1)?.name ?? 'the other account'))
 
 async function notTransfer() {
   try {
     await m.update.mutateAsync({ id: props.tx.id, transferPairId: null })
-    // A side entered in the app goes with the bond. One from a bank or a file stays.
-    toast.success(deletesOther.value ? 'No longer a transfer. Its other side, entered in the app, was deleted.' : 'No longer a transfer. Both sides keep their categories.')
+    toast.success(ending.value.done)
     emit('unlinked')
   } catch (err) {
     toast.error(errorMessage(err))
@@ -220,9 +217,10 @@ async function unlinkKind(kind: 'refund' | 'payback') {
             {{ sec.key === 'refund-of' ? 'Not a refund' : 'Not a payback' }}
           </Button>
           <Button v-if="sec.key === 'transfer'" type="button" variant="link" size="sm" class="h-auto px-0" :disabled="m.update.isPending.value" @click="notTransfer">
-            Not a transfer{{ deletesOther ? ` (deletes the record in ${deletesOther})` : '' }}
+            Not a transfer
           </Button>
         </div>
+        <p v-if="sec.key === 'transfer'" class="text-xs text-muted-foreground">{{ ending.note }}</p>
       </div>
     </div>
   </div>

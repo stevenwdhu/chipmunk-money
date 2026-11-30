@@ -11,12 +11,12 @@ import RefundPicker from '@/components/RefundPicker.vue'
 import TransactionLinks from '@/components/TransactionLinks.vue'
 import TransferSum from '@/components/TransferSum.vue'
 import { Button } from '@/components/ui/button'
-import { useAccounts, useCategories, useLedgers, useTransaction, useTransactionMutations } from '@/composables/queries'
+import { useAccounts, useLedgers, useShownCategory, useTransaction, useTransactionMutations } from '@/composables/queries'
 import { errorMessage } from '@/lib/api'
 import { billCount, couldBePaidBack, couldBeRefund } from '@/lib/links'
 import { payeeOf, titleOf } from '@/lib/payee'
 import { SHARES_OVER, splitHeading, splitLock, splitTitle } from '@/lib/sharing'
-import { feeLines, namesAccount } from '@/lib/transfer'
+import { deleteWords, feeLines, namesAccount } from '@/lib/transfer'
 import { useUiStore } from '@/stores/ui'
 
 /**
@@ -29,7 +29,7 @@ const emit = defineEmits<{ done: [] }>()
 const ui = useUiStore()
 const m = useTransactionMutations()
 const { byId: accounts } = useAccounts()
-const { byId: categories } = useCategories()
+const shownCategory = useShownCategory()
 const { current: ledger } = useLedgers()
 
 // As it is now: the copy the list had, until it's read again after each change (an accept, a link, a save elsewhere).
@@ -49,11 +49,12 @@ const when = computed(() => {
   return [formatDateLong(tx.value.date), at].filter(Boolean).join(', ')
 })
 const badge = computed(() => ({
-  categoryId: tx.value.categoryId,
+  categoryId: shownCategory(tx.value),
   needsReview: tx.value.needsReview,
   source: tx.value.categorySource,
   confidence: tx.value.categoryConfidence,
   transfer: namesAccount(tx.value),
+  hint: tx.value.transferHint,
   bills: billCount(tx.value),
   acceptable: true,
   txId: tx.value.id,
@@ -73,17 +74,14 @@ const sides = computed(() => {
   return (t.amountMinor < 0 ? [own, there] : [there, own]).map((s, i) => ({ ...s, label: i ? 'To' : 'From' }))
 })
 
-/** As the form tells them apart: a transfer is neither money in to refund something nor a bill to pay back. */
-const kind = computed(() => {
-  const t = tx.value
-  const transfer = namesAccount(t) || (!t.split && !t.parts && !!categories.value.get(t.categoryId ?? -1)?.excludeFromTotals)
-  return transfer ? 'transfer' : t.amountMinor > 0 ? 'income' : 'expense'
-})
+/** As the form tells them apart: a transfer (it has another account) is neither money in to refund something nor a bill to pay back. */
+const kind = computed(() => (namesAccount(tx.value) ? 'transfer' : tx.value.amountMinor > 0 ? 'income' : 'expense'))
 const canBeRefund = computed(() => kind.value === 'income' && couldBeRefund(tx.value))
 const canBePaidBack = computed(() => kind.value === 'expense' && couldBePaidBack(tx.value))
 const paybackOpen = ref(false)
 
 async function accept() {
+  if (tx.value.transferHint) return ui.openEdit(tx.value, true)
   try {
     const saved = await m.accept.mutateAsync(tx.value.id)
     ui.askAboutPayee(saved, saved.categoryId, true)
@@ -92,11 +90,24 @@ async function accept() {
   }
 }
 
+/** "It's not a transfer", for a record the app marked as looking like one: it counts again, and gets what your history says. */
+async function notATransfer() {
+  try {
+    const saved = await m.update.mutateAsync({ id: tx.value.id, transferHint: false })
+    toast.success('Not a transfer', { description: saved.categoryId ? 'It counts again, with a category from your history.' : 'It counts again. Pick a category for it.' })
+  } catch (err) {
+    toast.error(errorMessage(err))
+  }
+}
+
+/** Delete says what goes: both records of a transfer whose other side the app added, else this one. */
+const deletes = computed(() => deleteWords(tx.value))
 async function remove() {
   const { id } = tx.value
+  const { done } = deletes.value
   try {
     await m.remove.mutateAsync(id)
-    toast('Transaction deleted', { action: { label: 'Undo', onClick: () => m.restore.mutate(id) } })
+    toast(done, { action: { label: 'Undo', onClick: () => m.restore.mutate(id) } })
     emit('done')
   } catch (err) {
     toast.error(errorMessage(err))
@@ -112,7 +123,20 @@ async function remove() {
         <MoneyText :amount="tx.amountMinor" class="text-xl font-semibold" />
       </div>
       <p v-if="sent" class="text-sm break-words text-muted-foreground">{{ sent }}</p>
-      <span v-if="tx.status === 'pending'" class="justify-self-start rounded-full border px-1.5 text-[11px] text-muted-foreground">Pending</span>
+      <div v-if="tx.status === 'pending' || tx.notCounted" class="flex flex-wrap gap-1.5">
+        <span v-if="tx.status === 'pending'" class="rounded-full border px-1.5 text-[11px] text-muted-foreground">Pending</span>
+        <span v-if="tx.notCounted" class="rounded-full border px-1.5 text-[11px] text-muted-foreground">Not counted</span>
+      </div>
+    </div>
+
+    <!-- The app marked it as half of a transfer: no category and not counted until it's decided, as in the form. -->
+    <div v-if="tx.transferHint" class="grid gap-2 rounded-md border bg-muted/30 px-3 py-2 text-sm">
+      <p class="font-medium">Looks like a transfer</p>
+      <p class="text-xs text-muted-foreground">It isn’t counted until you decide. Link it to the account on its other side, pick a category, or say it’s not a transfer.</p>
+      <div class="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" size="sm" :disabled="!!split" @click="ui.openEdit(tx, true)">Link to an account</Button>
+        <Button type="button" variant="ghost" size="sm" :disabled="m.update.isPending.value" @click="notATransfer">It’s not a transfer</Button>
+      </div>
     </div>
 
     <TransactionLinks :tx="tx" />
@@ -182,7 +206,7 @@ async function remove() {
         :title="split ? splitLock(split, ledgerName) : undefined"
         @click="remove"
       >
-        <Trash2 />Delete
+        <Trash2 />{{ deletes.button }}
       </Button>
       <Button type="button" @click="ui.openEdit(tx)"><Pencil />Edit</Button>
     </div>

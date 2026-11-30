@@ -6,11 +6,13 @@ import { Search, Store, X } from '@lucide/vue'
 import type { PayeeChoiceUpdate, PayeeRule } from '@chipmunk/shared'
 import CategoryPicker from '@/components/CategoryPicker.vue'
 import EmptyState from '@/components/EmptyState.vue'
+import ReviewRules from '@/components/settings/ReviewRules.vue'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useCategories, usePayeeRules, useSetPayeeChoice } from '@/composables/queries'
 import { errorMessage } from '@/lib/api'
+import { NOT_TRANSFER } from '@/lib/categories'
 
 /** Payees you chose to always set to one category, or to always review yourself. The rest ask each time. */
 const rules = usePayeeRules()
@@ -106,6 +108,7 @@ async function remove(r: PayeeRule) {
             v-if="modeOf(r) === 'always'"
             :model-value="choosing.has(r.payeeKey) ? null : r.categoryId"
             :allow-none="false"
+            :kinds="NOT_TRANSFER"
             size="sm"
             placeholder="Choose a category"
             class="w-44"
@@ -132,5 +135,7 @@ async function remove(r: PayeeRule) {
         description="When you set a transaction’s category, choose to always set its payee that way, or to always review it yourself. Payees not listed here ask each time."
       />
     </Card>
+
+    <ReviewRules />
   </div>
 </template>

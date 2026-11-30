@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { describeFilter, EVERYTHING, resolveRange, type FilterNames, type ReportFilter, type ReportRange } from '@chipmunk/shared'
+import { describeFilter, EVERYTHING, resolveRange, type BarLeftOut, type FilterNames, type ReportFilter, type ReportRange } from '@chipmunk/shared'
 import InfoTip from '@/components/InfoTip.vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -23,7 +23,7 @@ const props = defineProps<{
   /** The months shown, as fixed months (null for all time, or dates that can't be). */
   range: ReportRange | null
   /** What the bar has that a report can't (barToFilter). */
-  leftOut: Array<'needsReview' | 'q' | 'tooMany'>
+  leftOut: BarLeftOut[]
 }>()
 const open = defineModel<boolean>('open', { default: false })
 
@@ -47,6 +47,7 @@ const label = computed(() => (props.range ? resolveRange(props.range, today.valu
 const keepInfo = computed(() => `Turn this on to always open the report with ${label.value}. Off, it opens with any range`)
 const LEFT_OUT = {
   needsReview: 'Needs review isn’t saved, as a report can’t filter by it',
+  notCounted: 'Not counted isn’t saved, as a report has only what’s counted',
   q: 'The search isn’t saved, as it’s too long',
   tooMany: 'The bar’s filters aren’t saved, as the report has as many conditions as it can hold',
 }

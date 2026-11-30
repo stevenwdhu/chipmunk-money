@@ -1,5 +1,28 @@
 import { describe, expect, it } from 'vitest'
-import { feeLines, feeNote, foldTransfers, selectable, sideTotal, transferAmount, transferChoice, transferChoiceFields } from './transfer'
+import {
+  balanceLine,
+  defaultTransferCategory,
+  hintCategory,
+  deleteWords,
+  endingNote,
+  feeLines,
+  feeNote,
+  foldTransfers,
+  notTransferWords,
+  handEntered,
+  isLegacy,
+  saveFields,
+  selectable,
+  sideTotal,
+  sidesApart,
+  transferAmount,
+  transferChoice,
+  transferChoiceFields,
+  transferTotals,
+  bondedCategory,
+  listed,
+  moneyChanged,
+} from './transfer'
 
 describe('selectable', () => {
   it('a transfer with another account is not, bonded or waiting', () => {
@@ -7,7 +30,7 @@ describe('selectable', () => {
     expect(selectable({ transferPairId: null, transferAccountId: 2 })).toBe(false)
   })
 
-  it('anything else is, a transfer to a payee too', () => {
+  it('anything else is', () => {
     expect(selectable({ transferPairId: null, transferAccountId: null })).toBe(true)
   })
 })
@@ -54,7 +77,7 @@ describe('feeLines', () => {
 })
 
 describe('foldTransfers', () => {
-  const side = (id: number, pair: number | null, amountMinor: number, more: { date?: string; status?: 'pending' | 'cleared'; across?: object } = {}) => ({
+  const side = (id: number, pair: number | null, amountMinor: number, more: { date?: string; status?: 'pending' | 'cleared'; across?: object; transferEntered?: boolean } = {}) => ({
     id,
     transferPairId: pair,
     amountMinor,
@@ -62,14 +85,26 @@ describe('foldTransfers', () => {
     status: 'cleared' as const,
     ...more,
   })
-  const fold = (all: ReturnType<typeof side>[]) => {
-    const { items, into } = foldTransfers(all)
+  const fold = (all: ReturnType<typeof side>[], enteredOnly = false) => {
+    const { items, into } = foldTransfers(all, enteredOnly)
     return { ids: items.map((t) => t.id), into: [...into].map(([out, t]) => [out, t.id]) }
   }
 
   it('both sides on the same day are one row, the side that pays, wherever the other is listed', () => {
     expect(fold([side(1, 2, 10000), side(3, null, -500), side(2, 1, -10000)])).toEqual({ ids: [3, 2], into: [[2, 1]] })
     expect(fold([side(2, 1, -10100), side(1, 2, 9900)])).toEqual({ ids: [2], into: [[2, 1]] })
+  })
+
+  it('a computer’s list folds only a transfer you entered, and a matched one stays two rows', () => {
+    const entered = { transferEntered: true }
+    expect(fold([side(1, 2, 10000, entered), side(2, 1, -10000, entered), side(3, 4, 500), side(4, 3, -500)], true)).toEqual({ ids: [2, 3, 4], into: [[2, 1]] })
+  })
+
+  it('a transfer you entered is one row while it’s pending too, and with only one side listed it stays that row', () => {
+    const entered = { transferEntered: true, status: 'pending' as const }
+    expect(fold([side(1, 2, 10000, entered), side(2, 1, -10000, entered)], true)).toEqual({ ids: [2], into: [[2, 1]] })
+    expect(fold([side(1, 2, 10000, entered)], true)).toEqual({ ids: [1], into: [] })
+    expect(fold([side(2, 1, -10000, entered)], true)).toEqual({ ids: [2], into: [] })
   })
 
   it('sides on different days stay two rows', () => {
@@ -125,12 +160,250 @@ describe('choosing a transfer’s other side', () => {
     expect(transferChoiceFields([c(1, true), c(2, false, true)], 2, false)).toEqual({})
   })
 
-  it('sends a new one for the last line, unless its other side is one entered in the app', () => {
+  it('sends a new one for the last line, unless its other side is one the app added for it', () => {
     expect(transferChoiceFields([c(1)], 'new', false)).toEqual({ transferNew: true })
     expect(transferChoiceFields([c(1)], 'new', true)).toEqual({})
   })
 
   it('sends nothing with no candidates', () => {
     expect(transferChoiceFields([], 'new', false)).toEqual({})
+  })
+
+  it('shows no list, so sends nothing, when the other side it keeps is not offered', () => {
+    // A payment split between ledgers is never offered: another record of the same amount must not take its place by itself.
+    expect(listed([c(1, true)], true)).toEqual([])
+    expect(transferChoiceFields(listed([c(1, true)], true), transferChoice(listed([c(1, true)], true), null), false)).toEqual({})
+    expect(listed([c(1, true), c(2, false, true)], true)).toHaveLength(2)
+    // Not a transfer yet, or with another account: the list as it is.
+    expect(listed([c(1, true)], false)).toHaveLength(1)
+  })
+})
+
+describe('the category a transfer shows before one is picked', () => {
+  const kindOf = (id: number | null) => (id === 5 || id === 6 ? ('transfer' as const) : id === 1 ? ('expense' as const) : undefined)
+
+  it('is the one linking keeps: a legacy record’s own, else the chosen record’s, else the server’s default', () => {
+    expect(bondedCategory(kindOf, 5, 6)).toBe(5)
+    expect(bondedCategory(kindOf, null, 6)).toBe(6)
+    expect(bondedCategory(kindOf, 1, 6)).toBe(6)
+    expect(bondedCategory(kindOf, 1, null)).toBeNull()
+  })
+})
+
+describe('the amount, fees and discounts an update sends', () => {
+  const before = { amountMinor: -10_000, transferFeeMinor: 100, transferDiscountMinor: 0 }
+  const pair = { amountMinor: 9_000, transferFeeMinor: 0, transferDiscountMinor: 50 }
+
+  it('none that the record and its other side have already, so a pair left apart is not reworked by a new name', () => {
+    expect(moneyChanged({ amountMinor: -10_000 }, before, null)).toEqual({})
+    expect(moneyChanged({ transferFeeMinor: 100, transferDiscountMinor: 0, pairFeeMinor: 0, pairDiscountMinor: 50 }, before, pair)).toEqual({})
+  })
+
+  it('the ones that changed', () => {
+    expect(moneyChanged({ amountMinor: 10_000 }, before, null)).toEqual({ amountMinor: 10_000 })
+    expect(moneyChanged({ transferFeeMinor: 0, transferDiscountMinor: 0, pairFeeMinor: 25, pairDiscountMinor: 50 }, before, pair)).toEqual({ transferFeeMinor: 0, pairFeeMinor: 25 })
+  })
+
+  it('the other side’s as typed when there is no other side yet', () => {
+    expect(moneyChanged({ pairFeeMinor: 0, pairDiscountMinor: 50 }, before, null)).toEqual({ pairFeeMinor: 0, pairDiscountMinor: 50 })
+  })
+})
+
+describe('a transfer’s totals in the form', () => {
+  const none = { fee: 0, discount: 0, pairFee: 0, pairDiscount: 0, otherFixedMinor: null }
+
+  it('one you enter: the amount is typed, and each side’s total follows from its own fee and discount', () => {
+    expect(transferTotals({ ...none, typedMinor: 10000, typesTotal: false, ownIn: false, fee: 100, pairFee: 50 })).toEqual({ amount: 10000, own: 10100, other: 9950 })
+  })
+
+  it('a bank’s side open: its total stays, and a hand-entered other side is worked out from it', () => {
+    // $101.00 left the bank account with a $1.00 fee, so $100.00 moved, and $99.50 arrives after a $0.50 fee.
+    expect(transferTotals({ ...none, typedMinor: 10100, typesTotal: true, ownIn: false, fee: 100, pairFee: 50 })).toEqual({ amount: 10000, own: 10100, other: 9950 })
+  })
+
+  it('a hand-entered side open, the other a bank’s: this total is as typed and the bank’s is its own', () => {
+    expect(transferTotals({ ...none, typedMinor: 9800, typesTotal: true, ownIn: true, otherFixedMinor: 10000 })).toEqual({ amount: 9800, own: 9800, other: 10000 })
+  })
+
+  it('only a record entered by hand and not a bank’s since can be typed', () => {
+    expect(handEntered({ origin: 'manual', externalId: null })).toBe(true)
+    expect(handEntered({ origin: 'manual', externalId: 'bank-1' })).toBe(false)
+    expect(handEntered({ origin: 'sync', externalId: 'bank-1' })).toBe(false)
+    expect(handEntered({ origin: 'import', externalId: null })).toBe(false)
+  })
+})
+
+describe('whether the two sides balance', () => {
+  const side = (totalMinor: number, isIn: boolean, feeMinor = 0, discountMinor = 0) => ({ totalMinor, isIn, feeMinor, discountMinor })
+
+  it('what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount', () => {
+    expect(sidesApart(side(10000, false), side(10000, true))).toBe(0)
+    expect(sidesApart(side(10100, false, 100), side(9950, true, 50))).toBe(0)
+    expect(sidesApart(side(9500, false, 0, 500), side(10200, true, 0, 200))).toBe(0)
+  })
+
+  it('says by how much they are apart, whichever side is given first', () => {
+    expect(sidesApart(side(10000, false), side(9850, true))).toBe(150)
+    expect(sidesApart(side(9850, true), side(10000, false))).toBe(150)
+    // A fee on the side that receives makes up for it.
+    expect(sidesApart(side(10000, false), side(9850, true, 150))).toBe(0)
+  })
+
+  it('in words', () => {
+    expect(balanceLine(150, 'CAD')).toBe('The two sides are $1.50 apart')
+  })
+})
+
+describe('the category a transfer gets by itself', () => {
+  const c = (id: number, name: string, kind: 'expense' | 'income' | 'transfer' = 'transfer', archived = false) => ({ id, name, kind, archived })
+  const all = [c(1, 'Groceries', 'expense'), c(5, 'Savings & investments'), c(7, 'Transfer'), c(9, 'Credit card payment')]
+
+  it('is Credit card payment when a credit card receives, else Transfer', () => {
+    expect(defaultTransferCategory(all, 'credit')).toBe(9)
+    expect(defaultTransferCategory(all, 'chequing')).toBe(7)
+    // One that looks like a transfer is shown under the category a link would give it.
+    expect(hintCategory({ amountMinor: 5000, bankCategory: null }, all, 'credit')).toBe(9)
+    expect(hintCategory({ amountMinor: -5000, bankCategory: null }, all, 'credit')).toBe(7)
+    expect(hintCategory({ amountMinor: -5000, bankCategory: 'Loan payments › Credit card payment' }, all, 'chequing')).toBe(9)
+    expect(defaultTransferCategory(all, undefined)).toBe(7)
+  })
+
+  it('is the first transfer category without one of that name, and none without any', () => {
+    expect(defaultTransferCategory([c(9, 'Credit card payment', 'transfer', true), c(7, 'Transfer'), c(5, 'Savings & investments')], 'credit')).toBe(5)
+    expect(defaultTransferCategory([c(1, 'Transfer', 'expense')], 'chequing')).toBeNull()
+  })
+})
+
+describe('a legacy record', () => {
+  const alone = { transferPairId: null, transferAccountId: null, split: null }
+  it('is one in a transfer category with no other side, but not a transfer or a row of a split', () => {
+    expect(isLegacy(alone, { kind: 'transfer' })).toBe(true)
+    expect(isLegacy(alone, { kind: 'expense' })).toBe(false)
+    expect(isLegacy(alone, undefined)).toBe(false)
+    expect(isLegacy({ ...alone, transferPairId: 7, transferAccountId: 2 }, { kind: 'transfer' })).toBe(false)
+    expect(isLegacy({ ...alone, transferAccountId: 2 }, { kind: 'transfer' })).toBe(false)
+    expect(isLegacy({ ...alone, split: {} as never }, { kind: 'transfer' })).toBe(false)
+  })
+})
+
+describe('what a save sends', () => {
+  const TRANSFER = 7
+  const CARD = 9
+  const GROCERIES = 1
+  const noFees = { transferFeeMinor: 0, transferDiscountMinor: 0 }
+  const form = { kind: 'expense' as const, categoryId: null, legacy: false, transferCategoryId: null, transferAccountId: null, notCounted: false, fees: {}, side: {} }
+  const expense = { categoryId: GROCERIES, transferPairId: null, transferAccountId: null, transferWaiting: false, notCounted: false }
+  const transfer = { categoryId: TRANSFER, transferPairId: 12, transferAccountId: 2, transferWaiting: false, notCounted: false }
+
+  it('a new transfer: its other account, the category picked or none for the server’s own, its fees, and never Not counted', () => {
+    expect(saveFields({ ...form, kind: 'transfer', before: null, transferAccountId: 2, notCounted: true, fees: noFees })).toEqual({ transferAccountId: 2, categoryId: null, ...noFees })
+    expect(saveFields({ ...form, kind: 'transfer', before: null, transferAccountId: 2, transferCategoryId: CARD, fees: noFees, side: { transferPairId: 30 } })).toEqual({
+      transferAccountId: 2,
+      categoryId: CARD,
+      ...noFees,
+      transferPairId: 30,
+    })
+  })
+
+  it('a new expense or income: its category, no other account, and Not counted', () => {
+    expect(saveFields({ ...form, before: null, categoryId: GROCERIES, notCounted: true })).toEqual({ categoryId: GROCERIES, transferAccountId: null, notCounted: true })
+    expect(saveFields({ ...form, kind: 'income', before: null })).toEqual({ categoryId: null, transferAccountId: null, notCounted: false })
+  })
+
+  it('an entered transfer edited: only its fees, as its account and category are the ones it has', () => {
+    const fees = { ...noFees, pairFeeMinor: 0, pairDiscountMinor: 0 }
+    expect(saveFields({ ...form, kind: 'transfer', before: transfer, transferAccountId: 2, fees })).toEqual(fees)
+    // The category it has, picked again, is no change.
+    expect(saveFields({ ...form, kind: 'transfer', before: transfer, transferAccountId: 2, transferCategoryId: TRANSFER, fees })).toEqual(fees)
+  })
+
+  it('a matched transfer edited from either side: a fee on a side and a category picked go, and nothing ends it', () => {
+    const fees = { transferFeeMinor: 150, transferDiscountMinor: 0, pairFeeMinor: 0, pairDiscountMinor: 0 }
+    // From the bank's side, with the fee on it.
+    expect(saveFields({ ...form, kind: 'transfer', before: transfer, transferAccountId: 2, fees })).toEqual(fees)
+    // From the hand-entered side, with the fee on the bank's side and another transfer category.
+    const other = { ...transfer, transferPairId: 11, transferAccountId: 1 }
+    const pairFees = { ...noFees, pairFeeMinor: 150, pairDiscountMinor: 0 }
+    expect(saveFields({ ...form, kind: 'transfer', before: other, transferAccountId: 1, transferCategoryId: CARD, fees: pairFees })).toEqual({ categoryId: CARD, ...pairFees })
+  })
+
+  it('a transfer with another account, another record or one still waited for names its account', () => {
+    expect(saveFields({ ...form, kind: 'transfer', before: transfer, transferAccountId: 3 })).toEqual({ transferAccountId: 3 })
+    expect(saveFields({ ...form, kind: 'transfer', before: transfer, transferAccountId: 2, side: { transferPairId: 30 } })).toEqual({ transferPairId: 30 })
+    expect(saveFields({ ...form, kind: 'transfer', before: transfer, transferAccountId: 2, side: { transferNew: true } })).toEqual({ transferAccountId: 2, transferNew: true })
+    const waiting = { ...transfer, transferPairId: null, transferWaiting: true }
+    expect(saveFields({ ...form, kind: 'transfer', before: waiting, transferAccountId: 2 })).toEqual({ transferAccountId: 2 })
+  })
+
+  it('an expense made a transfer keeps its category out of it, unless a transfer category was picked', () => {
+    expect(saveFields({ ...form, kind: 'transfer', before: expense, categoryId: GROCERIES, transferAccountId: 2 })).toEqual({ transferAccountId: 2 })
+    expect(saveFields({ ...form, kind: 'transfer', before: expense, transferAccountId: 2, transferCategoryId: CARD })).toEqual({ transferAccountId: 2, categoryId: CARD })
+  })
+
+  it('ending a transfer: it’s an expense or income with the category picked, and no other side', () => {
+    expect(saveFields({ ...form, before: transfer, categoryId: GROCERIES })).toEqual({ categoryId: GROCERIES, transferPairId: null })
+    expect(saveFields({ ...form, kind: 'income', before: { ...transfer, transferPairId: null, transferWaiting: true } })).toEqual({ categoryId: null, transferPairId: null })
+  })
+
+  it('a legacy record untouched sends no category, so it keeps the transfer category it has', () => {
+    const legacy = { ...expense, categoryId: TRANSFER }
+    expect(saveFields({ ...form, before: legacy, legacy: true, categoryId: TRANSFER })).toEqual({})
+    expect(saveFields({ ...form, before: legacy, legacy: true, categoryId: TRANSFER, notCounted: true })).toEqual({ notCounted: true })
+    // Refiled, or linked to an account.
+    expect(saveFields({ ...form, before: legacy, legacy: true, categoryId: GROCERIES })).toEqual({ categoryId: GROCERIES })
+    expect(saveFields({ ...form, kind: 'transfer', before: legacy, legacy: true, transferAccountId: 2 })).toEqual({ transferAccountId: 2 })
+  })
+
+  it('a record that looks like a transfer is settled by a category, or by linking it to an account', () => {
+    const marked = { ...expense, categoryId: null }
+    expect(saveFields({ ...form, before: marked, categoryId: GROCERIES })).toEqual({ categoryId: GROCERIES })
+    expect(saveFields({ ...form, kind: 'transfer', before: marked, transferAccountId: 2, side: { transferPairId: 30 } })).toEqual({ transferAccountId: 2, transferPairId: 30 })
+    // Saved with no category it still waits: the same null, which the server leaves marked.
+    expect(saveFields({ ...form, before: marked })).toEqual({ categoryId: null })
+  })
+
+  it('Not counted goes only for an expense or income, and only when it changed', () => {
+    expect(saveFields({ ...form, before: expense, categoryId: GROCERIES, notCounted: true })).toEqual({ categoryId: GROCERIES, notCounted: true })
+    expect(saveFields({ ...form, before: { ...expense, notCounted: true }, categoryId: GROCERIES, notCounted: true })).toEqual({ categoryId: GROCERIES })
+    expect(saveFields({ ...form, before: { ...expense, notCounted: true }, categoryId: GROCERIES })).toEqual({ categoryId: GROCERIES, notCounted: false })
+    expect(saveFields({ ...form, kind: 'transfer', before: transfer, transferAccountId: 2, notCounted: true })).toEqual({})
+  })
+
+  it('one split into categories leaves its category to its parts', () => {
+    expect(saveFields({ ...form, before: expense, categoryId: undefined })).toEqual({})
+  })
+})
+
+describe('ending and deleting a transfer, in words', () => {
+  const entered = { transferPairId: 12, transferEntered: true, transferPairAdded: true }
+  const added = { transferPairId: 12, transferEntered: false, transferPairAdded: true }
+  const linked = { transferPairId: 12, transferEntered: false, transferPairAdded: false }
+
+  it('an entered transfer’s other side goes with it', () => {
+    expect(endingNote(entered, false, 'Savings')).toBe('Saving deletes the other side of this transfer, the record in Savings.')
+    expect(deleteWords(entered)).toEqual({ button: 'Delete both records', done: 'Transfer deleted, both records' })
+  })
+
+  it('a matched transfer’s records both stay, uncategorized', () => {
+    expect(endingNote(linked, false, 'Savings')).toBe('Saving ends this transfer. Both records stay, and the one in Savings goes back to uncategorized.')
+    expect(endingNote(linked, true, 'Savings')).toBe('The record in Savings stops being the other side. It stays and goes back to uncategorized.')
+    expect(deleteWords(linked).button).toBe('Delete this record')
+  })
+
+  it('except a record the app added for it, which is deleted', () => {
+    expect(endingNote(added, false, 'Cash')).toBe('Saving deletes the record in Cash, which the app added for this transfer. This record stays.')
+    expect(deleteWords(added).button).toBe('Delete both records')
+  })
+
+  it('anything else is just deleted', () => {
+    expect(deleteWords({ transferPairId: null, transferPairAdded: false })).toEqual({ button: 'Delete', done: 'Transaction deleted' })
+  })
+})
+
+describe('notTransferWords', () => {
+  it('both records stay, unless the app added the other one', () => {
+    expect(notTransferWords({ transferPairAdded: false }, 'Savings').note).toBe('Both records stay and go back to uncategorized.')
+    expect(notTransferWords({ transferPairAdded: true }, 'Cash').note).toContain('Deletes the record in Cash')
+    expect(notTransferWords({ transferPairAdded: true }, 'Cash').done).toContain('was deleted')
   })
 })

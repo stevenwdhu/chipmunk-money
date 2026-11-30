@@ -9,6 +9,7 @@ import {
   formatDateLong,
   formatMoney,
   normalizeColumns,
+  TRANSFER_PAYEE,
   recurringLabel,
   statementBalance,
   TRANSACTION_COLUMNS,
@@ -42,6 +43,7 @@ import {
   useAccounts,
   useAiJobStatus,
   useCategories,
+  useShownCategory,
   useInvalidateLedger,
   useLedgers,
   useRecurring,
@@ -56,10 +58,11 @@ import { useColumnWidths } from '@/composables/useColumnWidths'
 import { jumpToTransaction } from '@/composables/useGoToTransaction'
 import { useToday } from '@/composables/useToday'
 import { errorMessage } from '@/lib/api'
+import { kindsFor, NOT_TRANSFER } from '@/lib/categories'
 import { shortDate } from '@/lib/format'
 import { currentLedger, lapi } from '@/lib/ledger'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { feeNote, namesAccount, NOT_SELECTABLE, selectable, transferWith } from '@/lib/transfer'
+import { feeLines, feeNote, foldTransfers, namesAccount, NOT_SELECTABLE, selectable, transferAmount, transferWith } from '@/lib/transfer'
 import TransferSum from '@/components/TransferSum.vue'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
@@ -81,8 +84,8 @@ import { cn } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
 
 /**
- * A list of transactions: a table with columns you can move and resize on larger screens, a list
- * grouped by day on phones, selection with bulk changes, and more loading as you scroll. The
+ * A list of transactions: a table with columns you can move and resize on larger screens (a transfer
+ * you entered is one row in it where both its sides are listed), a list grouped by day on phones, selection with bulk changes, and more loading as you scroll. The
  * Transactions page and each account's page share it, so they look and work the same.
  *
  * With `allLedgersOf` it's a shared account's All ledgers list, like the bank's statement: every
@@ -112,6 +115,7 @@ const ui = useUiStore()
 const today = useToday()
 const { byId: accounts } = useAccounts()
 const { byId: categories } = useCategories()
+const shownCategory = useShownCategory()
 const recurring = useRecurring()
 const itemLabels = computed(() => new Map((recurring.data.value ?? []).map((i) => [i.id, recurringLabel(i)])))
 const m = useTransactionMutations()
@@ -128,6 +132,26 @@ const all = computed<Item[]>(() => (stale.value ? [] : props.list.rows.value))
  */
 const folded = computed(() => foldGiven(all.value))
 const items = computed<Item[]>(() => folded.value.items)
+/**
+ * The table's rows: a transfer you entered is one row, its paying side's, where both sides are listed
+ * (an account's own page lists one, so it stays that side's row). The phone list folds its own.
+ */
+const table = computed(() => foldTransfers(items.value, true))
+/** The side that receives, when the row stands for both sides of a transfer. */
+const into = (tx: Item) => table.value.into.get(tx.id)
+/** A hidden receiving side's row: its paying side's id. */
+const rowOf = (id: number) => [...table.value.into].find(([, t]) => t.id === id)?.[0] ?? id
+const isOpen = (tx: Item) => ui.editorOpen && !!ui.editing && (ui.editing.id === tx.id || ui.editing.id === into(tx)?.id)
+const titleIn = (tx: Item) => (into(tx) ? (tx.name ?? into(tx)!.name ?? 'Transfer') : (splitTitle(tx) ?? titleOf(tx)))
+// The app's own payee would repeat the accounts the row already says.
+const sentIn = (tx: Item) => (into(tx) && tx.payee === TRANSFER_PAYEE ? null : sentPayeeUnder(tx))
+/** "Chequing", or "Chequing → Savings" for both sides of a transfer. */
+const accountIn = (tx: Item) => [tx, into(tx)].map((t) => t && accounts.value.get(t.accountId)?.name).filter(Boolean).join(' → ')
+/** What moved: a transfer's amount once, without a sign. */
+const amountIn = (tx: Item) => (into(tx) ? transferAmount(-tx.amountMinor, false, tx.transferFeeMinor, tx.transferDiscountMinor) : tx.amountMinor)
+/** The sides with a fee or discount, for the small sum on the amount. */
+const sumsIn = (tx: Item) => [tx, ...(into(tx) ? [into(tx)!] : [])].filter((t) => feeLines(t))
+
 /** The split payments with their given row folded under them, for the phone list (its rows are already folded). */
 const foldedUnder = computed(() => new Set(folded.value.under.keys()))
 /** The server sends running balances for one account's list with no filter but dates. */
@@ -218,7 +242,7 @@ watch(
     if (id == null) return
     await nextTick()
     const card = tableCard.value?.$el as HTMLElement | undefined
-    card?.querySelector(`tr[data-tx-id="${id}"]`)?.scrollIntoView({ block: 'nearest' })
+    card?.querySelector(`tr[data-tx-id="${rowOf(id)}"]`)?.scrollIntoView({ block: 'nearest' })
   },
 )
 
@@ -228,7 +252,7 @@ const route = useRoute()
 const router = useRouter()
 const jumpTo = computed(() => (typeof route.query.jump === 'string' ? Number(route.query.jump) : null))
 /** A given row under its payment isn't a row here: going to it goes to its payment. */
-const jumpId = computed(() => (jumpTo.value ? (folded.value.paymentOf.get(jumpTo.value) ?? jumpTo.value) : null))
+const jumpId = computed(() => (jumpTo.value ? rowOf(folded.value.paymentOf.get(jumpTo.value) ?? jumpTo.value) : null))
 function jumped() {
   const query = { ...route.query }
   delete query.jump
@@ -463,6 +487,8 @@ async function setCategory(tx: Transaction, id: number | null) {
   }
 }
 async function accept(tx: Transaction) {
+  // A transfer needs its other account: the form asks for it.
+  if (tx.transferHint) return ui.openEdit(tx, true)
   try {
     const saved = await m.accept.mutateAsync(tx.id)
     ui.askAboutPayee(saved, saved.categoryId, true)
@@ -503,7 +529,7 @@ async function accept(tx: Transaction) {
         <span v-else class="text-sm text-muted-foreground">Select rows from one ledger to move them.</span>
       </template>
       <template v-else>
-        <CategoryPicker v-model="bulkCategory" size="sm" class="w-48" placeholder="Set category…" />
+        <CategoryPicker v-model="bulkCategory" :kinds="NOT_TRANSFER" size="sm" class="w-48" placeholder="Set category…" />
         <Button size="sm" variant="outline" :disabled="m.bulk.isPending.value" @click="bulk('category')">Apply</Button>
         <span v-if="splitByCategory" class="text-sm text-muted-foreground">{{ splitByCategory }}</span>
         <Popover>
@@ -581,14 +607,14 @@ async function accept(tx: Transaction) {
         </TableHeader>
         <TableBody>
           <TableRow
-            v-for="tx in items"
+            v-for="tx in table.items"
             :key="tx.id"
             :data-tx-id="tx.id"
             :class="
               cn(
                 'cursor-pointer scroll-mt-32 scroll-mb-4',
                 kept.has(tx.id) && 'opacity-60',
-                ui.editorOpen && ui.editing?.id === tx.id && !elsewhere(tx) && 'bg-muted shadow-[inset_3px_0_0_var(--primary)]',
+                isOpen(tx) && !elsewhere(tx) && 'bg-muted shadow-[inset_3px_0_0_var(--primary)]',
               )
             "
             :title="elsewhere(tx) ? heldElsewhere(tx.across!) : kept.has(tx.id) ? KEPT_TITLE : undefined"
@@ -604,9 +630,10 @@ async function accept(tx: Transaction) {
               <TableCell v-else-if="col === 'payee'" :style="columns.cellStyle(col)" class="max-w-0">
                 <!-- Its name, or what you call its payee, or its payee as sent. -->
                 <div class="flex min-w-0 items-center gap-1.5">
-                  <span :class="cn('truncate font-medium', tx.split?.part === 'given' && 'text-muted-foreground')">{{ splitTitle(tx) ?? titleOf(tx) }}</span>
+                  <span :class="cn('truncate font-medium', tx.split?.part === 'given' && 'text-muted-foreground')">{{ titleIn(tx) }}</span>
                   <span v-if="tx.split?.part === 'payment'" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">Split between ledgers</span>
                   <span v-if="tx.status === 'pending'" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">Pending</span>
+                  <span v-if="tx.notCounted" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground" title="Kept out of spending and income">Not counted</span>
                   <LinkBadge :tx="tx" />
                   <Repeat v-if="tx.recurringItemId" class="size-3.5 shrink-0 text-muted-foreground" aria-label="Recurring" />
                 </div>
@@ -623,11 +650,11 @@ async function accept(tx: Transaction) {
                 </div>
                 <!-- Under it: its payee as sent, when it shows as something else. Without an Account or Notes column (a narrow table), those too. -->
                 <div
-                  v-if="tx.tags.length || sentPayeeUnder(tx) || (!oneAccount && !shows('account')) || (tx.notes && !shows('notes'))"
+                  v-if="tx.tags.length || sentIn(tx) || (!oneAccount && !shows('account')) || (tx.notes && !shows('notes'))"
                   class="mt-0.5 flex min-w-0 items-center gap-1.5"
                 >
-                  <span v-if="sentPayeeUnder(tx)" class="min-w-0 shrink truncate text-xs text-muted-foreground" :title="sentPayeeUnder(tx)!">{{ sentPayeeUnder(tx) }}</span>
-                  <span v-if="!oneAccount && !shows('account')" class="shrink-0 text-xs text-muted-foreground">{{ sentPayeeUnder(tx) ? '· ' : '' }}{{ accounts.get(tx.accountId)?.name }}</span>
+                  <span v-if="sentIn(tx)" class="min-w-0 shrink truncate text-xs text-muted-foreground" :title="sentIn(tx)!">{{ sentIn(tx) }}</span>
+                  <span v-if="!oneAccount && !shows('account')" class="shrink-0 text-xs text-muted-foreground">{{ sentIn(tx) ? '· ' : '' }}{{ accountIn(tx) }}</span>
                   <span v-for="t in tx.tags" :key="t.id" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">#{{ t.name }}</span>
                   <span v-if="tx.notes && !shows('notes')" class="truncate text-xs text-foreground/80" :title="tx.notes">{{ tx.notes }}</span>
                 </div>
@@ -648,8 +675,8 @@ async function accept(tx: Transaction) {
                 <CategoryParts :parts="tx.parts" />
               </TableCell>
               <TableCell v-else-if="col === 'category'" :style="columns.cellStyle(col)" class="max-w-0" @click.stop>
-                <span v-if="namesAccount(tx)" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, accounts.get(tx.transferAccountId ?? -1)?.name)">
-                  <ArrowLeftRight class="size-3.5" />{{ categories.get(tx.categoryId ?? -1)?.name ?? 'Transfer' }}
+                <span v-if="namesAccount(tx)" class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, accounts.get(tx.transferAccountId ?? -1)?.name)">
+                  <ArrowLeftRight class="size-3.5 shrink-0" /><span class="truncate">{{ categories.get(tx.categoryId ?? -1)?.name ?? 'Transfer' }}</span>
                 </span>
                 <!-- A refund's or payback's is what it pays back's: shown, not changed here. -->
                 <CategoryBadge
@@ -663,27 +690,34 @@ async function accept(tx: Transaction) {
                   @accept="accept(tx)"
                 />
                 <div v-else class="flex items-center gap-1">
-                  <CategoryPicker variant="badge" :model-value="tx.categoryId" :needs-review="tx.needsReview" @update:model-value="(id) => setCategory(tx, id)" />
-                  <Button v-if="tx.needsReview" variant="ghost" size="icon-xs" aria-label="Accept suggested category" title="Accept suggestion" @click="accept(tx)">
+                  <CategoryPicker variant="badge" :model-value="shownCategory(tx)" :kinds="kindsFor(tx)" :needs-review="tx.needsReview" :hint="tx.transferHint" @update:model-value="(id) => setCategory(tx, id)" />
+                  <!-- One that looks like a transfer shows the transfer category suggested for it: accepting links it to an account. -->
+                  <Button v-if="tx.needsReview" variant="ghost" size="icon-xs" :aria-label="tx.transferHint ? 'Link to an account' : 'Accept suggested category'" :title="tx.transferHint ? 'Link to an account' : 'Accept suggestion'" @click="accept(tx)">
                     <Check />
                   </Button>
                   <PayeeChoicePopover v-else-if="ui.payeePrompt?.txId === tx.id" />
                 </div>
               </TableCell>
-              <TableCell v-else-if="col === 'account'" :style="columns.cellStyle(col)" class="max-w-0 truncate text-muted-foreground">{{ accounts.get(tx.accountId)?.name }}</TableCell>
+              <TableCell v-else-if="col === 'account'" :style="columns.cellStyle(col)" class="max-w-0 truncate text-muted-foreground" :title="into(tx) ? accountIn(tx) : undefined">{{ accountIn(tx) }}</TableCell>
               <TableCell v-else-if="col === 'amount'" :style="columns.cellStyle(col)" class="max-w-0 truncate text-right">
                 <!-- A transfer's fee and discount: said when you point at its amount, which a dotted line marks. -->
-                <Tooltip v-if="feeNote(tx)" :delay-duration="150">
+                <Tooltip v-if="sumsIn(tx).length" :delay-duration="150">
                   <TooltipTrigger as-child>
                     <span class="underline decoration-muted-foreground/60 decoration-dotted underline-offset-4">
-                      <MoneyText :amount="tx.amountMinor" /><span class="sr-only">, {{ feeNote(tx) }}</span>
+                      <MoneyText :amount="amountIn(tx)" :colored="!into(tx)" /><span class="sr-only">, {{ sumsIn(tx).map(feeNote).join(', ') }}</span>
                     </span>
                   </TooltipTrigger>
                   <TooltipContent side="top">
-                    <TransferSum :tx="tx" />
+                    <div class="grid gap-2">
+                      <div v-for="s in sumsIn(tx)" :key="s.id">
+                        <p v-if="into(tx)" class="font-medium">{{ accounts.get(s.accountId)?.name }}</p>
+                        <TransferSum :tx="s" />
+                      </div>
+                    </div>
                   </TooltipContent>
                 </Tooltip>
-                <MoneyText v-else :amount="tx.amountMinor" />
+                <!-- Both sides of a transfer you entered: what moved, once, in no colour of spending or income. -->
+                <MoneyText v-else :amount="amountIn(tx)" :colored="!into(tx)" />
                 <div v-if="netAmount(tx) !== null" class="text-xs text-muted-foreground">net {{ formatMoney(netAmount(tx)!, tx.currency, { signed: true }) }}</div>
               </TableCell>
               <TableCell v-else :style="columns.cellStyle(col)" class="max-w-0 truncate text-right text-muted-foreground">

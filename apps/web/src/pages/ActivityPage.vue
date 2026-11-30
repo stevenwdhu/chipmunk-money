@@ -37,6 +37,7 @@ const ENTITIES = [
   { value: 'recurring', label: 'Recurring' },
   { value: 'import', label: 'Imports' },
   { value: 'custom_report', label: 'Custom reports' },
+  { value: 'review_rule', label: 'Review rules' },
   { value: 'ledger', label: 'Ledger' },
 ]
 
@@ -101,7 +102,9 @@ const LABELS: Record<string, string> = {
   recurringItemId: 'Recurring item',
   externalId: 'External id',
   isIncome: 'Income',
-  excludeFromTotals: 'Left out of totals',
+  excludeFromTotals: 'Transfer category',
+  transferHint: 'Looks like a transfer',
+  pattern: 'Text',
 }
 /**
  * Entries about shared accounts (sharing, a move, a split, a new home, and what a ledger handed over

@@ -195,6 +195,16 @@ export function seedDemo(ctx: AppContext) {
   add({ accountId: amex.id, date: recent(0), amountMinor: -4_280, payee: 'SHOPPERS DRUG MART #1290', categoryId: null })
   add({ accountId: amex.id, date: recent(0), amountMinor: -1_650, payee: 'BIRDS & BEANS COFFEE', categoryId: null })
   add({ accountId: amex.id, date: recent(2), amountMinor: -8_999, payee: 'MEC MOUNTAIN EQUIPMENT', categoryId: null })
+  // Bought for work and paid back by the office: kept out of spending.
+  add({ accountId: amex.id, date: recent(4), amountMinor: -21_480, payee: 'STAPLES #127', categoryName: 'General shopping', notCounted: true, notes: 'For work, paid back' })
+  // A bank row that looks like a transfer to an account that isn't here: it waits for review and doesn't count.
+  const hint = { categoryId: null, source: 'none' as const, confidence: 0, reason: 'Looks like a transfer', autoApply: false, transferHint: true }
+  insertTransaction(ctx, transactionCreateSchema.parse({ accountId: td.id, date: recent(3), amountMinor: -40_000, payee: 'TFR-TO 0042-5521837' }), {
+    origin: 'import',
+    suggestion: hint,
+    skipRecurring: true,
+  })
+  count++
 
   // Investment balance updates at each month end (contributions + market moves).
   let value = 2_150_000
@@ -207,7 +217,7 @@ export function seedDemo(ctx: AppContext) {
 
   // Uncategorized recent rows: apply history where it is confident, otherwise flag for review.
   const pending = ctx.q.all<{ id: number; payee: string; amount: number }>(
-    'SELECT id, payee, amount_minor AS amount FROM transactions WHERE ledger_id = @ledger AND category_id IS NULL AND transfer_pair_id IS NULL',
+    'SELECT id, payee, amount_minor AS amount FROM transactions WHERE ledger_id = @ledger AND category_id IS NULL AND transfer_pair_id IS NULL AND transfer_hint = 0',
   )
   return { count, pending, tfsa: tfsa.id, plans, end, firstMonthly }
 }

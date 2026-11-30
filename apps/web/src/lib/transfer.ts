@@ -1,4 +1,4 @@
-import { formatMoney, type Transaction, type TransferCandidate } from '@chipmunk/shared'
+import { formatMoney, type Category, type CategoryKind, type Transaction, type TransactionUpdate, type TransferCandidate } from '@chipmunk/shared'
 
 /**
  * A transfer has one amount and two sides. Each side has its own fee and discount, and a total:
@@ -12,6 +12,78 @@ export const sideTotal = (amountMinor: number, isIn: boolean, feeMinor: number, 
 /** The transfer's amount, from one side's total. */
 export const transferAmount = (totalMinor: number, isIn: boolean, feeMinor: number, discountMinor: number) =>
   totalMinor - (isIn ? -1 : 1) * (feeMinor - discountMinor)
+
+/** Entered by hand and not a bank's since: its amount is yours to type. A bank's or a file's record keeps the amount it came with. */
+export const handEntered = (tx: Pick<Transaction, 'origin' | 'externalId'>) => tx.origin === 'manual' && !tx.externalId
+
+/**
+ * The transfer's amount and each side's total, from the one number that's typed: this side's total
+ * (`typesTotal`: a bank's or a file's record, or a side of a matched transfer) or the transfer's
+ * amount. The other side's total is its record's when that is a bank's or a file's (`otherFixedMinor`),
+ * else worked out from the amount with its own fee and discount, as the server does.
+ */
+export function transferTotals(s: { typedMinor: number; typesTotal: boolean; ownIn: boolean; fee: number; discount: number; pairFee: number; pairDiscount: number; otherFixedMinor: number | null }) {
+  const amount = s.typesTotal ? transferAmount(s.typedMinor, s.ownIn, s.fee, s.discount) : s.typedMinor
+  return {
+    amount,
+    own: s.typesTotal ? s.typedMinor : sideTotal(amount, s.ownIn, s.fee, s.discount),
+    other: s.otherFixedMinor ?? sideTotal(amount, !s.ownIn, s.pairFee, s.pairDiscount),
+  }
+}
+
+type Side = { totalMinor: number; isIn: boolean; feeMinor: number; discountMinor: number }
+/**
+ * How far apart a transfer's two sides are, by the server's rule: what leaves, less its fee, plus its
+ * discount, is what arrives, plus its fee, less its discount. 0: they balance.
+ */
+export const sidesApart = (a: Side, b: Side) =>
+  Math.abs(transferAmount(a.totalMinor, a.isIn, a.feeMinor, a.discountMinor) - transferAmount(b.totalMinor, b.isIn, b.feeMinor, b.discountMinor))
+
+/** The line under a transfer's two sides when they don't balance. */
+export const balanceLine = (apartMinor: number, currency?: string) => `The two sides are ${formatMoney(apartMinor, currency)} apart`
+
+/**
+ * The category the server gives a transfer when none is chosen (matching.ts transferCategoryId):
+ * "Credit card payment" when a credit card receives, else "Transfer", else the first transfer category.
+ */
+export function defaultTransferCategory(categories: Array<Pick<Category, 'id' | 'name' | 'kind' | 'archived'>>, receives: string | undefined): number | null {
+  const own = categories.filter((c) => c.kind === 'transfer' && !c.archived).sort((a, b) => a.id - b.id)
+  const name = receives === 'credit' ? 'Credit card payment' : 'Transfer'
+  return (own.find((c) => c.name === name) ?? own[0])?.id ?? null
+}
+
+/**
+ * The transfer category a record that looks like a transfer is shown under, as a suggestion: the
+ * one a link would give it. "Credit card payment" for money into a credit card, or when the bank's
+ * own label says so.
+ */
+export const hintCategory = (tx: Pick<Transaction, 'amountMinor' | 'bankCategory'>, categories: Parameters<typeof defaultTransferCategory>[0], accountType: string | undefined) =>
+  defaultTransferCategory(categories, (tx.amountMinor > 0 && accountType === 'credit') || /credit card payment/i.test(tx.bankCategory ?? '') ? 'credit' : undefined)
+
+/**
+ * The transfer category a link keeps when none is sent (matching.ts bond): this record's when it's
+ * in one already (a legacy record), else its other side's. Null: neither, so the server's default.
+ */
+export const bondedCategory = (kindOf: (id: number | null) => CategoryKind | undefined, ownId: number | null, otherId: number | null) =>
+  [ownId, otherId].find((id) => kindOf(id) === 'transfer') ?? null
+
+type Money = Partial<Record<'amountMinor' | 'transferFeeMinor' | 'transferDiscountMinor' | 'pairFeeMinor' | 'pairDiscountMinor', number>>
+type HasMoney = Pick<Transaction, 'amountMinor' | 'transferFeeMinor' | 'transferDiscountMinor'>
+/**
+ * An update's amount, fees and discounts without the ones the record (and its other side, `pair`) has
+ * already. The server takes any of them sent as touched and reworks a hand-entered other side from
+ * it, so a save that changes none sends none, and a pair a bank sync left apart stays as it is.
+ */
+export function moneyChanged<T extends Money>(sent: T, before: HasMoney, pair: HasMoney | null): Partial<T> {
+  const has: Money = {
+    amountMinor: before.amountMinor,
+    transferFeeMinor: before.transferFeeMinor,
+    transferDiscountMinor: before.transferDiscountMinor,
+    pairFeeMinor: pair?.transferFeeMinor,
+    pairDiscountMinor: pair?.transferDiscountMinor,
+  }
+  return Object.fromEntries(Object.entries(sent).filter(([k, v]) => v !== has[k as keyof Money])) as Partial<T>
+}
 
 /** "including fee $1.00", "including discount $5.00", or both: under a transfer's amount. Null with neither. */
 export function feeNote(tx: Pick<Transaction, 'transferFeeMinor' | 'transferDiscountMinor' | 'currency'>): string | null {
@@ -44,22 +116,30 @@ export function feeLines(tx: Pick<Transaction, 'amountMinor' | 'transferFeeMinor
 /** A transfer with another account of the ledger: bonded to its other side, or waiting for it. */
 export const namesAccount = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId'>) => !!tx.transferPairId || tx.transferAccountId !== null
 
+/** From before transfers needed two accounts: filed under a transfer category with no other side. An expense or income that doesn't count until it's linked or refiled. A row of a split between ledgers is the split's. */
+export const isLegacy = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId' | 'split'>, category: Pick<Category, 'kind'> | undefined) =>
+  !namesAccount(tx) && !tx.split && category?.kind === 'transfer'
+
 /** Can be selected for bulk changes: anything but a transfer with another account, which has two sides to keep in step. */
 export const selectable = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId'>) => !namesAccount(tx)
 export const NOT_SELECTABLE = 'A transfer is changed one at a time'
 
 /**
- * A list with each transfer whose two sides are both in it, posted and on the same day, as one row:
- * the side that pays stays, and `into` has the side it hides, by the paying side's id. A row of
- * another ledger's list is left alone.
+ * A list with each transfer whose two sides are both in it as one row: the side that pays stays, and
+ * `into` has the side it hides, by the paying side's id. A transfer you entered is one thing, so it
+ * always folds. A matched one is two records: it folds when both are posted on the same day, and
+ * not at all with `enteredOnly` (a computer's lists). A row of another ledger's list is left alone.
  */
-export function foldTransfers<T extends Pick<Transaction, 'id' | 'date' | 'status' | 'amountMinor' | 'transferPairId'> & { across?: unknown }>(all: T[]) {
+export function foldTransfers<T extends Pick<Transaction, 'id' | 'date' | 'status' | 'amountMinor' | 'transferPairId'> & { across?: unknown; transferEntered?: boolean }>(
+  all: T[],
+  enteredOnly = false,
+) {
   const byId = new Map(all.map((t) => [t.id, t]))
   const into = new Map<number, T>()
   for (const out of all) {
     const other = out.amountMinor < 0 && !out.across && out.transferPairId !== null ? byId.get(out.transferPairId) : undefined
     if (!other || other.across || other.transferPairId !== out.id || other.amountMinor < 0) continue
-    if (other.date !== out.date || out.status === 'pending' || other.status === 'pending') continue
+    if (!out.transferEntered && (enteredOnly || other.date !== out.date || out.status === 'pending' || other.status === 'pending')) continue
     into.set(out.id, other)
   }
   const hidden = new Set([...into.values()].map((t) => t.id))
@@ -75,12 +155,99 @@ export function editorDescription(tx: Transaction | null) {
   const note = tx && feeNote(tx)
   const fee = tx && note ? ` ${formatMoney(Math.abs(tx.amountMinor), tx.currency)} ${note}.` : ''
   if (!tx?.transferPairId) return `Amounts are in CAD.${fee}`
-  return `${tx.transferMatched ? 'One side of a transfer. A side from a bank or a file keeps its own details.' : 'Changes apply to both sides of the transfer.'}${fee}`
+  return `${tx.transferEntered ? 'Changes apply to both sides of the transfer.' : 'One of the two records of a transfer. Each keeps its own date, payee and name.'}${fee}`
+}
+
+/**
+ * What saving does to a transfer's other side when it stops being the other side: the type is now
+ * Expense or Income, or (`still`) it's a transfer with another account or another record. Only a
+ * record the app added for the transfer is deleted. `account`: the other side's.
+ */
+export function endingNote(tx: Pick<Transaction, 'transferEntered' | 'transferPairAdded'>, still: boolean, account: string) {
+  if (tx.transferEntered) return `Saving deletes the other side of this transfer, the record in ${account}.`
+  if (tx.transferPairAdded) return `Saving deletes the record in ${account}, which the app added for this transfer. This record stays.`
+  return still
+    ? `The record in ${account} stops being the other side. It stays and goes back to uncategorized.`
+    : `Saving ends this transfer. Both records stay, and the one in ${account} goes back to uncategorized.`
+}
+
+/**
+ * "Not a transfer" on a matched transfer: the line under it and the message after. Both records stay
+ * and lose the transfer's category. Only a record the app added for the transfer is deleted.
+ * `account`: the other side's.
+ */
+export function notTransferWords(tx: Pick<Transaction, 'transferPairAdded'>, account: string) {
+  return tx.transferPairAdded
+    ? { note: `Deletes the record in ${account}, which the app added for this transfer. This record stays, uncategorized.`, done: `No longer a transfer. The record in ${account} was deleted.` }
+    : { note: 'Both records stay and go back to uncategorized.', done: 'No longer a transfer. Both records stay, uncategorized.' }
+}
+
+/** What Delete deletes, on its button and in the message after: both records when the other side is one the app added, else this one. */
+export function deleteWords(tx: Pick<Transaction, 'transferPairId' | 'transferPairAdded'>) {
+  if (!tx.transferPairId) return { button: 'Delete', done: 'Transaction deleted' }
+  return tx.transferPairAdded
+    ? { button: 'Delete both records', done: 'Transfer deleted, both records' }
+    : { button: 'Delete this record', done: 'Record deleted. Its other side stays, uncategorized.' }
+}
+
+type Kind = 'expense' | 'income' | 'transfer'
+type SaveFields = Pick<
+  TransactionUpdate,
+  'categoryId' | 'transferAccountId' | 'transferPairId' | 'transferNew' | 'notCounted' | 'transferFeeMinor' | 'transferDiscountMinor' | 'pairFeeMinor' | 'pairDiscountMinor'
+>
+
+/**
+ * What saving the form sends for the type, the category, the other account and Not counted. The
+ * amount, date and the rest are the form's own.
+ * - A transfer: its other account when that's new, changed or still waited for, a transfer category
+ *   only when you picked one it doesn't have (`transferCategoryId`, null: not picked, so the server's
+ *   own), its fees and the record chosen as its other side (`side`). Never Not counted.
+ * - An expense or income: its category (`categoryId`, undefined: leave it, as for one split into
+ *   categories), that it's no transfer any more when it was one, and Not counted when that changed.
+ *   A legacy record with its category untouched sends none, so it stays as it is.
+ */
+export function saveFields(s: {
+  kind: Kind
+  /** The record as it was. Null: a new one. */
+  before: Pick<Transaction, 'categoryId' | 'transferPairId' | 'transferAccountId' | 'transferWaiting' | 'notCounted'> | null
+  categoryId: number | null | undefined
+  legacy: boolean
+  transferCategoryId: number | null
+  transferAccountId: number | null
+  notCounted: boolean
+  fees: Pick<SaveFields, 'transferFeeMinor' | 'transferDiscountMinor' | 'pairFeeMinor' | 'pairDiscountMinor'>
+  side: Pick<SaveFields, 'transferPairId' | 'transferNew'>
+}): SaveFields {
+  const { before } = s
+  if (s.kind === 'transfer') {
+    const names = !before || s.transferAccountId !== before.transferAccountId || before.transferWaiting || !!s.side.transferNew
+    const category = before ? s.transferCategoryId !== null && s.transferCategoryId !== before.categoryId : true
+    return {
+      ...(names ? { transferAccountId: s.transferAccountId } : {}),
+      ...(category ? { categoryId: s.transferCategoryId } : {}),
+      ...s.fees,
+      ...s.side,
+    }
+  }
+  if (!before) return { categoryId: s.categoryId, transferAccountId: null, notCounted: s.notCounted }
+  const keeps = s.categoryId === undefined || (s.legacy && s.categoryId === before.categoryId)
+  return {
+    ...(keeps ? {} : { categoryId: s.categoryId }),
+    ...(namesAccount(before) ? { transferPairId: null } : {}),
+    ...(s.notCounted !== before.notCounted ? { notCounted: s.notCounted } : {}),
+  }
 }
 
 /** A line of the list of a transfer's other sides: a record's id, or the last line (a new record, or the bank's to wait for). */
 export type TransferChoice = number | 'new'
 type Offered = { transaction: Pick<Transaction, 'id'> } & Pick<TransferCandidate, 'auto' | 'current'>
+
+/**
+ * The list as the form uses it. A transfer that keeps its other side (`keeps`) has that record in the
+ * list. When it isn't (a payment split between ledgers is never offered), no list is shown and
+ * nothing is chosen, so that saving leaves the other side alone.
+ */
+export const listed = <C extends Offered>(candidates: C[], keeps: boolean): C[] => (keeps && !candidates.some((c) => c.current) ? [] : candidates)
 
 /**
  * The line that's on: yours (`picked`) while it's still offered, else the other side it has now, else
@@ -93,11 +260,12 @@ export function transferChoice(candidates: Offered[], picked: TransferChoice | n
 
 /**
  * What saving sends for the line that's on. Nothing with no candidates (the app picks, as before),
- * for the other side it has already, and for the last line when its other side there was entered in
- * the app (`keepsEntered`), which is that new record. `transferNew` goes with `transferAccountId`.
+ * for the other side it has already, and for the last line when its other side there is a record the
+ * app added for it (`pairAdded`, the server's rule), which is that new record. A hand-entered record
+ * that was there on its own is replaced. `transferNew` goes with `transferAccountId`.
  */
-export function transferChoiceFields(candidates: Offered[], choice: TransferChoice, keepsEntered: boolean): { transferPairId?: number; transferNew?: true } {
+export function transferChoiceFields(candidates: Offered[], choice: TransferChoice, pairAdded: boolean): { transferPairId?: number; transferNew?: true } {
   if (!candidates.length) return {}
-  if (choice === 'new') return keepsEntered ? {} : { transferNew: true }
+  if (choice === 'new') return pairAdded ? {} : { transferNew: true }
   return candidates.some((c) => c.current && c.transaction.id === choice) ? {} : { transferPairId: choice }
 }

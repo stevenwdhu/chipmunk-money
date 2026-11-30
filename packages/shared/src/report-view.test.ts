@@ -42,7 +42,7 @@ describe('report view', () => {
   })
 
   it('turns the Transactions filter bar into Only count on both sides, leaving out what a filter can’t say', () => {
-    const { filter, leftOut } = barToFilter({ categoryIds: [3, 'none'], tagId: 5, labelId: 'none', accountId: 2, q: ' costco ', needsReview: true })
+    const { filter, leftOut } = barToFilter({ categoryIds: [3, 'none'], tagId: 5, labelId: 'none', accountId: 2, q: ' costco ', needsReview: true, notCounted: true })
     const only = [
       { field: 'category', ids: [3, 'none'] },
       { field: 'tag', ids: [5] },
@@ -55,7 +55,7 @@ describe('report view', () => {
     const spending = [...income, { field: 'label', ids: ['none'] }]
     expect(filter).toEqual({ v: 1, spending: { only: spending, filterOut: [], picked: [], keep: [] }, income: { only: income, filterOut: [], picked: [], keep: [] } })
     expect(filterSchema.parse(filter)).toEqual(filter)
-    expect(leftOut).toEqual(['needsReview'])
+    expect(leftOut).toEqual(['needsReview', 'notCounted'])
     expect(barToFilter({})).toEqual({ filter: { v: 1 }, leftOut: [] })
     expect(barToFilter({ tagId: Number.NaN, accountId: -1, categoryIds: [0], q: '  ' }).filter).toEqual({ v: 1 })
     expect(barToFilter({ q: 'x'.repeat(101) })).toEqual({ filter: { v: 1 }, leftOut: ['q'] })
