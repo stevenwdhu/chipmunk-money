@@ -430,8 +430,6 @@ const fixedIn = computed(() => {
 /** This side receives: it's the To side. */
 const ownIn = computed(() => fixedIn.value ?? direction.value === 'in')
 const otherAccount = computed(() => (kind.value === 'transfer' && transferAccountId.value ? accountsById.value.get(transferAccountId.value) : undefined))
-/** A fee and a discount need both accounts in one currency. */
-const feesAllowed = computed(() => !otherAccount.value || otherAccount.value.currency === accountsById.value.get(accountId.value ?? -1)?.currency)
 /** This record is a bank's or a file's: its total is what that says, and stays as it is inside a transfer. */
 const ownFixed = computed(() => !!editing.value && !handEntered(editing.value))
 /** It stays the transfer with the account it has now: its other side is still the other side. */
@@ -467,10 +465,10 @@ const fees = computed(() => {
     return v === null || v < 0 ? null : v
   }
   const [fee, discount, pairFee, pairDiscount] = [
-    n(feeText.own.fee, feesAllowed.value),
-    n(feeText.own.discount, feesAllowed.value),
-    n(feeText.pair.fee, feesAllowed.value && !!otherAccount.value),
-    n(feeText.pair.discount, feesAllowed.value && !!otherAccount.value),
+    n(feeText.own.fee),
+    n(feeText.own.discount),
+    n(feeText.pair.fee, !!otherAccount.value),
+    n(feeText.pair.discount, !!otherAccount.value),
   ]
   return fee === null || discount === null || pairFee === null || pairDiscount === null ? null : { fee, discount, pairFee, pairDiscount }
 })
@@ -482,11 +480,11 @@ const transfer = computed(() => {
 })
 /**
  * How far apart the two records are, 0 when they balance: a matched transfer's, or this one and the record chosen
- * in the list as its other side. Null when there's nothing to say: neither, two currencies, or the last line of the list is on.
+ * in the list as its other side. Null when there's nothing to say: neither, or the last line of the list is on.
  */
 const apart = computed(() => {
   const [t, f, c] = [transfer.value, fees.value, chosenRecord.value]
-  if (!t || !f || !feesAllowed.value || !(c || (matched.value && keptPair.value && chosen.value === null))) return null
+  if (!t || !f || !(c || (matched.value && keptPair.value && chosen.value === null))) return null
   return sidesApart(
     { totalMinor: t.own, isIn: ownIn.value, feeMinor: f.fee, discountMinor: f.discount },
     c ? { ...asOther(c), isIn: !ownIn.value } : { totalMinor: t.other, isIn: !ownIn.value, feeMinor: f.pairFee, discountMinor: f.pairDiscount },
@@ -504,8 +502,8 @@ const sides = computed(() => {
   // The last line on, where saving puts a new record in place of the other side it has (transferChoiceFields): that one's total follows this side's.
   const fresh = !c && keeps.value && choice.value === 'new' && !editing.value?.transferPairAdded && offered.value.some((o) => o.exact)
   const otherTotal = c ? Math.abs(c.amountMinor) : fresh && t && f ? sideTotal(t.amount, !ownIn.value, f.pairFee, f.pairDiscount) : (t?.other ?? null)
-  const own = { key: 'own' as const, label: ownIn.value ? 'To' : 'From', fees: feesAllowed.value, total: t?.own ?? null, fixed: ownFixed.value }
-  const other = { key: 'pair' as const, label: ownIn.value ? 'From' : 'To', fees: feesAllowed.value && !!otherAccount.value, total: otherTotal, fixed: c ? !handEntered(c) : !fresh && pairFixed.value }
+  const own = { key: 'own' as const, label: ownIn.value ? 'To' : 'From', fees: true, total: t?.own ?? null, fixed: ownFixed.value }
+  const other = { key: 'pair' as const, label: ownIn.value ? 'From' : 'To', fees: !!otherAccount.value, total: otherTotal, fixed: c ? !handEntered(c) : !fresh && pairFixed.value }
   return ownIn.value ? [other, own] : [own, other]
 })
 /** The other side's fee and discount as saving sends them, or neither. */
@@ -735,8 +733,6 @@ const nameChanged = computed(() => (name.value.trim() || null) !== (editing.valu
 function feeFields(): { transferFeeMinor?: number; transferDiscountMinor?: number; pairFeeMinor?: number; pairDiscountMinor?: number } {
   const f = fees.value
   if (!f) return {}
-  // Accounts in two currencies: a fee or discount it had goes, or the server refuses the other account.
-  if (!feesAllowed.value) return { transferFeeMinor: 0, transferDiscountMinor: 0 }
   return {
     transferFeeMinor: f.fee,
     transferDiscountMinor: f.discount,
@@ -1164,7 +1160,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
         </div>
       </template>
       <p v-if="apart" class="text-xs text-amber-700 dark:text-amber-400">
-        {{ balanceLine(apart, editing?.currency) }}<template v-if="apartWaiting">. {{ chosenRecord ? 'Set a fee or a discount for the difference, or choose another line' : 'Change a total, a fee or a discount so they match' }}.</template>
+        {{ balanceLine(apart) }}<template v-if="apartWaiting">. {{ chosenRecord ? 'Set a fee or a discount for the difference, or choose another line' : 'Change a total, a fee or a discount so they match' }}.</template>
       </p>
       <p v-if="typesTotal && errors.amount" class="text-xs text-destructive">{{ errors.amount }}</p>
     </div>

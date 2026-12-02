@@ -1093,3 +1093,55 @@ describe('choosing a transfer’s other side', () => {
     expect(count(w)).toBe(3)
   })
 })
+
+describe('a transfer between accounts in two currencies is at face value', () => {
+  /** The world with Savings (synced) and Cash in US dollars. */
+  function twoCurrencies() {
+    const w = world()
+    w.ctx.q.run("UPDATE accounts SET currency = 'USD' WHERE ledger_id = @ledger AND id IN (?, ?)", w.savings, w.cash)
+    return w
+  }
+
+  it('offers a record in the other currency, marked as the one the app would pick', () => {
+    const w = twoCurrencies()
+    const arrived = w.bank(w.cash, '2026-09-21', 10_000)
+    expect(w.get(arrived).currency).toBe('USD')
+    const found = listTransferCandidates(w.ctx, transferCandidatesQuerySchema.parse({ date: '2026-09-20', accountId: w.cash, ownAccountId: w.chequing, amountMinor: 10_000, side: 'in' }))
+    expect(found.map((c) => ({ id: c.transaction.id, auto: c.auto }))).toEqual([{ id: arrived, auto: true }])
+  })
+
+  it('bonds with the matching record there, and waits for it when that account syncs with a bank', async () => {
+    const w = twoCurrencies()
+    const waiting = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings })
+    expect(waiting).toMatchObject({ transferPairId: null, transferWaiting: true })
+    const arrived = w.bank(w.cash, '2026-09-21', 10_000)
+    const out = await w.create({ accountId: w.chequing, amountMinor: -10_000, transferAccountId: w.cash })
+    expect(out).toMatchObject({ transferPairId: arrived, transferMatched: true, currency: 'CAD' })
+    expect(w.get(arrived)).toMatchObject({ transferPairId: out.id, amountMinor: 10_000, currency: 'USD' })
+    expect(count(w)).toBe(3)
+  })
+
+  it('takes a fee, and the other side’s number follows', async () => {
+    const w = twoCurrencies()
+    const out = await w.create({ accountId: w.chequing, amountMinor: -10_000, transferAccountId: w.cash, pairFeeMinor: 100 })
+    expect(w.get(out.transferPairId!)).toMatchObject({ amountMinor: 9_900, transferFeeMinor: 100, currency: 'USD' })
+    expect(updateTransaction(w.ctx, out.id, { transferFeeMinor: 200 })).toMatchObject({ amountMinor: -10_000, transferFeeMinor: 200 })
+    expect(w.get(out.transferPairId!)).toMatchObject({ amountMinor: 9_700, transferFeeMinor: 100 })
+  })
+
+  it('refuses two sides that don’t balance', async () => {
+    const w = twoCurrencies()
+    const out = w.bank(w.chequing, '2026-09-20', -10_000)
+    const into = w.bank(w.cash, '2026-09-20', 10_000)
+    expect(updateTransaction(w.ctx, out, { transferAccountId: w.cash }).transferPairId).toBe(into)
+    expect(() => updateTransaction(w.ctx, out, { pairFeeMinor: 100 })).toThrow('The two sides are $1.00 apart: $100.00 leaves Chequing and US$101.00 reaches Cash')
+  })
+
+  it('links two bank rows that look like a transfer', () => {
+    const w = twoCurrencies()
+    const out = w.bank(w.chequing, '2026-09-20', -30_000, 'Transfer')
+    const into = w.bank(w.cash, '2026-09-21', 30_000, 'Transfer')
+    expect(matchTransactions(w.ctx).transfers).toBe(1)
+    expect(w.get(out)).toMatchObject({ transferPairId: into, transferAccountId: w.cash })
+  })
+})

@@ -294,7 +294,7 @@ describe('two rows that each look like a transfer', () => {
     const legacy = arrive(ctx, chq, '2026-09-10', -25_000, 'TFR TO 1234')
     fileLegacy(ctx, legacy, 'Savings & investments')
     const into = arrive(ctx, savings, '2026-09-10', 25_000, 'TFR FROM 9876', sure)
-    // In another currency, or the same direction: not its other side.
+    // Another money out that fits: the lowest id is its other side.
     arrive(ctx, makeAccount(ctx, 'Chequing 2'), '2026-09-10', -25_000, 'TFR TO 1234', sure)
     expect(matchTransactions(ctx).transfers).toBe(1)
     const saving = categoryId(ctx, 'Savings & investments')

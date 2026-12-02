@@ -119,7 +119,7 @@ const categoryRef = z
   .describe('Category name (e.g. "Groceries") or id. null or "none" leaves it uncategorized.')
 const fee = z.number().min(0).optional()
 const transferFields = {
-  transferFee: fee.describe('In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer between accounts with the same currency. Not counted in reports. The two sides must balance: what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount.'),
+  transferFee: fee.describe('In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer. Not counted in reports. The two sides must balance: what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount.'),
   transferDiscount: fee.describe('In dollars: this side’s discount. See `transferFee`.'),
   pairFee: fee.describe('In dollars: the other side’s fee, when `transferAccount` names its account.'),
   pairDiscount: fee.describe('In dollars: the other side’s discount.'),

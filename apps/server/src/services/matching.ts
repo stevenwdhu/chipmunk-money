@@ -298,7 +298,7 @@ export function transferCategoryId(ctx: AppContext, targetType?: string): number
 /**
  * A transfer that names its other account (transfer_account_id) and has no other side yet looks
  * for it there, and bonds with it. The row that fits: not deleted, not a transfer's side already,
- * the other direction, the same currency and transfer amount (its own fee and discount counted, or
+ * the other direction, the same transfer amount (its own fee and discount counted, or
  * `pair`'s when given, which it then takes), within 5 days, not split, linked or a recurring
  * item's payment, not named for another account, never said not to be this one's other side, not
  * held by a review rule, and not in a spending or income category you chose (COULD_PAY). The nearest date first, then the
@@ -312,7 +312,7 @@ export function bondNamed(ctx: AppContext, id: number, pair: { feeMinor?: number
   const pairId = ctx.q.pluck<number>(
     `SELECT t.id FROM transactions t JOIN transactions r ON r.id = @id AND r.ledger_id = t.ledger_id
      WHERE t.ledger_id = @ledger AND r.deleted_at IS NULL AND r.transfer_pair_id IS NULL AND t.account_id = r.transfer_account_id
-       AND ${COULD_PAY} AND ${FREE('t')} AND ${NAMED_FOR('t', 'r')} AND ${NEAR('t', 'r')} AND t.currency = r.currency
+       AND ${COULD_PAY} AND ${FREE('t')} AND ${NAMED_FOR('t', 'r')} AND ${NEAR('t', 'r')}
        AND ((t.amount_minor > 0 AND r.amount_minor < 0) OR (t.amount_minor < 0 AND r.amount_minor > 0))
        AND ${TRANSFER_AMOUNT('r')} = CASE WHEN t.amount_minor < 0 THEN -t.amount_minor - coalesce(@fee, t.transfer_fee_minor) + coalesce(@discount, t.transfer_discount_minor)
          ELSE t.amount_minor + coalesce(@fee, t.transfer_fee_minor) - coalesce(@discount, t.transfer_discount_minor) END
@@ -336,7 +336,7 @@ const CHOICE_DAYS = 31
 export interface TransferCandidateQuery {
   /** The other account. */
   accountId: number
-  /** The transaction's own account, when known: none of its rows fit, nor rows in another currency or waiting for a different account. */
+  /** The transaction's own account, when known: none of its rows fit, nor rows waiting for a different account. */
   ownAccountId?: number
   /** The transfer's amount, more than zero. */
   amountMinor: number
@@ -376,7 +376,6 @@ export function transferCandidates(ctx: AppContext, q: TransferCandidateQuery, o
      WHERE t.ledger_id = @ledger AND t.account_id = @accountId AND t.account_id IS NOT @own AND t.id IS NOT @exceptId AND t.id = coalesce(@only, t.id)
        AND t.deleted_at IS NULL AND t.bank_id_only = 0 AND (t.transfer_pair_id IS NULL OR t.transfer_pair_id = @exceptId) AND ${noParts('t')} AND ${FREE('t')}
        AND (t.transfer_account_id IS NULL OR t.transfer_account_id IS @own OR t.transfer_pair_id IS NOT NULL)
-       AND (@own IS NULL OR t.currency = (SELECT o.currency FROM ledger_accounts o WHERE o.ledger_id = @ledger AND o.id = @own))
        AND (t.transfer_pair_id IS NOT NULL OR (CASE WHEN @side = 'in' THEN t.amount_minor > 0 ELSE t.amount_minor < 0 END
          AND (@near = 1 OR @amount = ${amount})
          AND julianday(t.date) BETWEEN julianday(@date) - ${CHOICE_DAYS} AND julianday(@date) + ${CHOICE_DAYS}))
@@ -446,8 +445,8 @@ export function setTransferCategory(ctx: AppContext, id: number, categoryId: num
 /**
  * A side entered here follows its other side `id` after a sync changed that one: its date, status
  * and the transfer's amount, keeping its own fee, discount and time of day. Not a side the bank
- * knows (a bank id), one in another currency, a split payment, or when its fee and discount would
- * leave nothing to transfer.
+ * knows (a bank id), a split payment, a side in another currency (it may hold the amount as it was
+ * converted, which a sync must not write over), or when its fee and discount would leave nothing to transfer.
  */
 export function followBankSide(ctx: AppContext, id: number) {
   const total = `(CASE WHEN b.amount_minor > 0 THEN -(b.amount + transactions.transfer_fee_minor - transactions.transfer_discount_minor)
@@ -457,7 +456,8 @@ export function followBankSide(ctx: AppContext, id: number) {
        status = b.status, amount_minor = ${total}, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
      FROM (SELECT t.id, t.date, t.status, t.amount_minor, t.currency, ${TRANSFER_AMOUNT('t')} AS amount FROM transactions t WHERE t.id = @id AND t.ledger_id = @ledger) b
      WHERE transactions.ledger_id = @ledger AND transactions.transfer_pair_id = b.id AND transactions.origin = 'manual' AND transactions.external_id IS NULL
-       AND transactions.deleted_at IS NULL AND transactions.currency = b.currency AND b.amount > 0 AND ${total} <> 0 AND (${total} > 0) = (b.amount_minor < 0)
+       AND transactions.currency = b.currency
+       AND transactions.deleted_at IS NULL AND b.amount > 0 AND ${total} <> 0 AND (${total} > 0) = (b.amount_minor < 0)
        AND transactions.split_of IS NULL AND NOT EXISTS (SELECT 1 FROM transactions g WHERE g.ledger_id = transactions.ledger_id AND g.split_of = transactions.id)`,
     { id },
   )
@@ -477,7 +477,7 @@ const CALLED_TRANSFER = (t: string) =>
  *   that fits there (bondNamed).
  * - **Both look like transfers.** Two rows from a bank or a file that each look like a transfer
  *   (the "looks like a transfer" mark, or a legacy row in a transfer category), in two accounts of
- *   the ledger: one money in and one money out, the same currency and transfer amount, within 5
+ *   the ledger: one money in and one money out, the same transfer amount, within 5
  *   days, never said not to be a transfer, and neither named for another account or held by a
  *   review rule. The nearest date first, then the lowest id, and each row bonds once. They lose
  *   the mark and take one transfer category (bond). Money in dated from 5 days before `since` on
@@ -499,7 +499,7 @@ export function matchTransfers(ctx: AppContext, since: string): number {
       // Read as it is now: an earlier turn may have bonded it.
       const out = ctx.q.pluck<number>(
         `SELECT o.id FROM transactions o JOIN transactions t ON t.id = ? AND t.ledger_id = o.ledger_id AND ${CALLED_TRANSFER('t')}
-         WHERE o.ledger_id = @ledger AND ${CALLED_TRANSFER('o')} AND o.amount_minor < 0 AND o.account_id <> t.account_id AND o.currency = t.currency
+         WHERE o.ledger_id = @ledger AND ${CALLED_TRANSFER('o')} AND o.amount_minor < 0 AND o.account_id <> t.account_id
            AND ${TRANSFER_AMOUNT('o')} = ${TRANSFER_AMOUNT('t')} AND ${NEAR('o', 't')} AND ${NAMED_FOR('o', 't')} AND ${NAMED_FOR('t', 'o')}
          ORDER BY ${NEAREST('o', 't')} LIMIT 1`,
         id,

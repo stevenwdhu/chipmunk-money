@@ -278,7 +278,7 @@ export const transactionCreateSchema = z.object({
     .describe(
       'Makes this a transfer with another account of the ledger. A record in that account that fits (the other direction, the same transfer amount, within 5 days) becomes its other side. With none, it waits for the record when that account is synced with a bank, and otherwise the record is added there. `amountMinor` is this side’s total: what leaves or reaches this account, fee and discount counted.',
     ),
-  transferFeeMinor: feeMinor.optional().describe('This side’s fee, 0 or more. Money out is the transfer’s amount plus the fee less the discount, money in is the amount less the fee plus the discount. Only for a transfer, and only when both accounts have the same currency. Not counted in reports.'),
+  transferFeeMinor: feeMinor.optional().describe('This side’s fee, 0 or more. Money out is the transfer’s amount plus the fee less the discount, money in is the amount less the fee plus the discount. Only for a transfer. Not counted in reports.'),
   transferDiscountMinor: feeMinor.optional().describe('This side’s discount, 0 or more. See `transferFeeMinor`.'),
   pairFeeMinor: feeMinor.optional().describe('The other side’s fee, when `transferAccountId` names its account.'),
   pairDiscountMinor: feeMinor.optional().describe('The other side’s discount, when `transferAccountId` names its account.'),
@@ -363,7 +363,7 @@ export const transactionUpdateSchema = z.object({
       'This side’s fee, 0 or more. Only for a transfer. `amountMinor` stays this side’s total. A hand-entered other side follows: its total is worked out again. With a bank’s or file’s other side, this side follows when it was entered by hand and `amountMinor` isn’t sent. The two sides must balance afterwards (400 saying by how much): what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount.',
     ),
   transferDiscountMinor: feeMinor.optional().describe('This side’s discount, 0 or more. Only for a transfer.'),
-  pairFeeMinor: feeMinor.optional().describe('The other side’s fee, on any transfer in one currency. A hand-entered side then follows as for `transferFeeMinor`, and the two sides must balance.'),
+  pairFeeMinor: feeMinor.optional().describe('The other side’s fee, on any transfer. A hand-entered side then follows as for `transferFeeMinor`, and the two sides must balance.'),
   pairDiscountMinor: feeMinor.optional().describe('The other side’s discount. See `pairFeeMinor`.'),
   corrected: z
     .boolean()
@@ -388,7 +388,7 @@ export const transferCandidatesQuerySchema = z.object({
     .int()
     .positive()
     .optional()
-    .describe('The transaction’s own account. With it, records in another currency are left out, and one waiting for this account is a candidate.'),
+    .describe('The transaction’s own account. With it, a record waiting for this account is a candidate.'),
   amountMinor: z.coerce.number().int().positive().describe('The transfer’s amount, more than zero: without either side’s fee or discount.'),
   side: z.enum(['in', 'out']).describe('The side looked for: `in` for a transaction that is money out, `out` for one that is money in.'),
   date: isoDate.describe('The transaction’s date.'),

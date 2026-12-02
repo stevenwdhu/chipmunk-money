@@ -800,10 +800,8 @@ export { transferCategoryId }
  *    notes, entered here and cleared, its total worked out from the transfer's amount and `pair`'s
  *    fee and discount.
  * It takes the ledger's transfer category as yours, unless it's in a transfer category already, and
- * its other side takes the same one (bond).
- * Accounts in different currencies are as before: the record is added with the same amount the
- * other way, and no fee or discount. With `fresh`, none of the rows there now is its other side:
- * each that could be chosen is remembered as not it, so step 1 finds none, now or after a sync.
+ * its other side takes the same one (bond). With `fresh`, none of the rows there now is its other
+ * side: each that could be chosen is remembered as not it, so step 1 finds none, now or after a sync.
  * Returns the other side's id (null while it waits), and whether it was added.
  */
 function makeTransfer(ctx: AppContext, id: number, accountId: number, pair: { feeMinor?: number; discountMinor?: number }, fresh = false): { pairId: number | null; added: boolean } {
@@ -811,11 +809,7 @@ function makeTransfer(ctx: AppContext, id: number, accountId: number, pair: { fe
   const target = ctx.q.get<{ id: number; type: string; currency: string }>('SELECT id, type, currency FROM ledger_accounts WHERE ledger_id = @ledger AND id = ?', accountId)
   if (!target) badRequest('The transfer account does not exist')
   if (target.id === row.account_id) badRequest('Pick a different account to transfer to')
-  const sameCurrency = target.currency === row.currency
   const pairFees = !!pair.feeMinor || !!pair.discountMinor
-  if (!sameCurrency && (pairFees || row.transfer_fee_minor || row.transfer_discount_minor)) {
-    badRequest('A fee or discount needs both accounts in the same currency.')
-  }
   const amount = transferAmount(row.amount_minor, row.transfer_fee_minor, row.transfer_discount_minor)
   if (amount <= 0) badRequest(NOTHING_TO_TRANSFER)
   ctx.q.run('UPDATE transactions SET transfer_account_id = ? WHERE id = ? AND ledger_id = @ledger', target.id, id)
@@ -837,10 +831,10 @@ function makeTransfer(ctx: AppContext, id: number, accountId: number, pair: { fe
       ctx.q.run('INSERT OR IGNORE INTO transfer_rejections (in_id, out_id) VALUES (?, ?)', ...(side === 'in' ? [c.id, id] : [id, c.id]))
     }
   }
-  const found = sameCurrency ? bondNamed(ctx, id, pair) : null
+  const found = bondNamed(ctx, id, pair)
   if (found !== null) return { pairId: found, added: false }
   if (categoryId !== null) setTransferCategory(ctx, id, categoryId)
-  if (sameCurrency && isSynced(ctx, target.id)) {
+  if (isSynced(ctx, target.id)) {
     if (pairFees) badRequest('The other side hasn’t arrived from the bank yet, so it can’t have a fee or discount. Set them once it’s there, or put them on this side.')
     // Only its category keeps one that waits out of reports.
     if (categoryId === null && !isTransferCategory(ctx, row.category_id)) badRequest('Add a transfer category first, like Transfer.')
@@ -1257,9 +1251,6 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
       }
       const pairFee = pairFees.feeMinor ?? pair.transfer_fee_minor
       const pairDiscount = pairFees.discountMinor ?? pair.transfer_discount_minor
-      if (pair.currency !== now.currency && (pairFee || pairDiscount || now.transfer_fee_minor || now.transfer_discount_minor)) {
-        badRequest('A fee or discount needs both accounts in the same currency.')
-      }
       // Its other side went the way a bank or a file says: this one can't turn round to go the same way.
       if (!follows && now.amount_minor > 0 === pair.amount_minor > 0 && now.amount_minor > 0 !== row.amount_minor > 0) {
         badRequest('Its other side is from a bank or a file, so this transfer can’t go the other way.')
@@ -1291,7 +1282,7 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
             payeeKey: whole && input.payee !== undefined ? payeeKey : pair.payee_key,
           },
         )
-      } else if (amountTouched && handEntered(now) && input.amountMinor === undefined && pair.currency === now.currency) {
+      } else if (amountTouched && handEntered(now) && input.amountMinor === undefined) {
         // The other side is the bank's or a file's, so its total stays: this one, entered here, follows the transfer's amount.
         const total = sideTotal(transferAmount(pair.amount_minor, pairFee, pairDiscount), pair.amount_minor > 0, now.transfer_fee_minor, now.transfer_discount_minor)
         if (total === 0 || total > 0 === pair.amount_minor > 0) badRequest(NOTHING_TO_TRANSFER)
@@ -1317,17 +1308,14 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
     // this request changed an amount, a fee, a discount or the link: a pair a bank sync left unbalanced holds nothing else up.
     if ((moneyChanges || makes || picks) && end.transfer_pair_id) {
       const other = getRow(ctx, end.transfer_pair_id, true)
-      if (other.currency === end.currency) {
-        const [out, into] = end.amount_minor < 0 ? [end, other] : [other, end]
-        const leaves = out.amount_minor < 0 ? transferAmount(out.amount_minor, out.transfer_fee_minor, out.transfer_discount_minor) : 0
-        const arrives = into.amount_minor > 0 ? transferAmount(into.amount_minor, into.transfer_fee_minor, into.transfer_discount_minor) : 0
-        if (leaves !== arrives) {
-          const names = accountNames(ctx, true)
-          const money = (minor: number) => formatMoney(minor, end.currency)
-          badRequest(
-            `The two sides are ${money(Math.abs(leaves - arrives))} apart: ${money(leaves)} leaves ${names.get(out.account_id)} and ${money(arrives)} reaches ${names.get(into.account_id)}, with each side’s fee and discount counted. Change an amount, a fee or a discount so they match.`,
-          )
-        }
+      const [out, into] = end.amount_minor < 0 ? [end, other] : [other, end]
+      const leaves = out.amount_minor < 0 ? transferAmount(out.amount_minor, out.transfer_fee_minor, out.transfer_discount_minor) : 0
+      const arrives = into.amount_minor > 0 ? transferAmount(into.amount_minor, into.transfer_fee_minor, into.transfer_discount_minor) : 0
+      if (leaves !== arrives) {
+        const names = accountNames(ctx, true)
+        badRequest(
+          `The two sides are ${formatMoney(Math.abs(leaves - arrives), end.currency)} apart: ${formatMoney(leaves, out.currency)} leaves ${names.get(out.account_id)} and ${formatMoney(arrives, into.currency)} reaches ${names.get(into.account_id)}, with each side’s fee and discount counted. Change an amount, a fee or a discount so they match.`,
+        )
       }
     }
     // "It's not a transfer": the mark goes, for good (NOT_A_TRANSFER), and what your history says of
