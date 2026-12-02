@@ -1007,6 +1007,79 @@ describe('choosing a transfer’s other side', () => {
     expect(w.get(arrived)).toMatchObject({ amountMinor: 9_900, transferFeeMinor: 100, transferDiscountMinor: 0 })
   })
 
+  it('with `near`, also offers the records with another amount, after the others and the closest first', async () => {
+    const w = world()
+    const list = (query: Record<string, unknown>) =>
+      listTransferCandidates(w.ctx, transferCandidatesQuerySchema.parse({ date: '2026-09-20', ...query })).map((c) => ({ id: c.transaction.id, auto: c.auto, exact: c.exact }))
+    const later = w.bank(w.savings, '2026-09-22', 10_000)
+    const exact = w.bank(w.savings, '2026-09-21', 10_000)
+    const far = w.bank(w.savings, '2026-09-20', 9_000)
+    const close = w.bank(w.savings, '2026-09-25', 10_200)
+    const closeToo = w.bank(w.savings, '2026-09-23', 9_800)
+    // Never: the other direction, another month, another transfer's side, split.
+    w.bank(w.savings, '2026-09-20', -9_900)
+    w.bank(w.savings, '2026-10-22', 9_900)
+    await w.create({ accountId: w.cash, amountMinor: -9_900, transferPairId: w.bank(w.savings, '2026-09-20', 9_900) })
+    setParts(w.ctx, w.bank(w.savings, '2026-09-20', 9_950), [{ categoryId: null, amountMinor: 5_000 }, { categoryId: categoryId(w.ctx, 'Salary'), amountMinor: 4_950 }])
+    const asked = { accountId: w.savings, ownAccountId: w.chequing, amountMinor: 10_000, side: 'in' }
+    const exactOnes = [{ id: exact, auto: true, exact: true }, { id: later, auto: false, exact: true }]
+    expect(list(asked)).toEqual(exactOnes)
+    expect(list({ ...asked, near: 'false' })).toEqual(exactOnes)
+    expect(list({ ...asked, near: 'true' })).toEqual([...exactOnes, { id: closeToo, auto: false, exact: false }, { id: close, auto: false, exact: false }, { id: far, auto: false, exact: false }])
+    // With a fee typed for the other side, another one is exact. One with another amount is never the app's pick.
+    expect(list({ ...asked, near: true, feeMinor: 200 }).slice(0, 2)).toEqual([{ id: closeToo, auto: true, exact: true }, { id: exact, auto: false, exact: false }])
+    expect(list({ ...asked, near: true, amountMinor: 9_500 }).every((c) => !c.auto && !c.exact)).toBe(true)
+    // 20 at most.
+    for (let i = 0; i < 20; i++) w.bank(w.savings, '2026-09-20', 5_000 + i)
+    expect(list({ ...asked, near: true })).toHaveLength(20)
+  })
+
+  it('takes a record with another amount once a fee or a discount makes up the difference, and both keep their totals', async () => {
+    const w = world()
+    const sides = (id: number) => {
+      const t = w.get(id)
+      return { amountMinor: t.amountMinor, fee: t.transferFeeMinor, discount: t.transferDiscountMinor, pair: t.transferPairId }
+    }
+    // The bank's record pays $100.00, the bank's record chosen receives $98.00: a $2.00 fee on the side that pays.
+    const pays = w.bank(w.chequing, '2026-09-20', -10_000)
+    const less = w.bank(w.savings, '2026-09-20', 9_800)
+    expect(() => updateTransaction(w.ctx, pays, { transferPairId: less })).toThrow('can’t be this transfer’s other side')
+    updateTransaction(w.ctx, pays, { transferAccountId: w.savings, transferPairId: less, transferFeeMinor: 200, transferDiscountMinor: 0 })
+    expect(sides(pays)).toEqual({ amountMinor: -10_000, fee: 200, discount: 0, pair: less })
+    expect(sides(less)).toEqual({ amountMinor: 9_800, fee: 0, discount: 0, pair: pays })
+    // Chosen back: one of the same amount, and the fee the choice filled in is gone.
+    const same = w.bank(w.savings, '2026-09-21', 10_000)
+    updateTransaction(w.ctx, pays, { transferPairId: same, transferFeeMinor: 0 })
+    expect(sides(pays)).toEqual({ amountMinor: -10_000, fee: 0, discount: 0, pair: same })
+    expect(sides(less)).toEqual({ amountMinor: 9_800, fee: 0, discount: 0, pair: null })
+    // It receives more: a discount on the side that pays.
+    const pays2 = w.bank(w.chequing, '2026-09-20', -5_000)
+    const more = w.bank(w.savings, '2026-09-20', 5_300)
+    updateTransaction(w.ctx, pays2, { transferAccountId: w.savings, transferPairId: more, transferFeeMinor: 0, transferDiscountMinor: 300 })
+    expect(sides(pays2)).toEqual({ amountMinor: -5_000, fee: 0, discount: 300, pair: more })
+    expect(sides(more)).toEqual({ amountMinor: 5_300, fee: 0, discount: 0, pair: pays2 })
+
+    // The open record receives: the fee or the discount is the chosen record's, the side that pays.
+    const got = w.bank(w.savings, '2026-09-10', 7_000)
+    const paidMore = w.bank(w.chequing, '2026-09-10', -7_150)
+    updateTransaction(w.ctx, got, { transferAccountId: w.chequing, transferPairId: paidMore, pairFeeMinor: 150, pairDiscountMinor: 0 })
+    expect(sides(got)).toEqual({ amountMinor: 7_000, fee: 0, discount: 0, pair: paidMore })
+    expect(sides(paidMore)).toEqual({ amountMinor: -7_150, fee: 150, discount: 0, pair: got })
+    const got2 = w.bank(w.savings, '2026-09-11', 6_000)
+    const paidLess = w.bank(w.chequing, '2026-09-11', -5_900)
+    updateTransaction(w.ctx, got2, { transferAccountId: w.chequing, transferPairId: paidLess, pairFeeMinor: 0, pairDiscountMinor: 100 })
+    expect(sides(got2)).toEqual({ amountMinor: 6_000, fee: 0, discount: 0, pair: paidLess })
+    expect(sides(paidLess)).toEqual({ amountMinor: -5_900, fee: 0, discount: 100, pair: got2 })
+
+    // A new one entered by hand: $40.00 leaves, the record chosen receives $39.00.
+    const arrived = w.bank(w.savings, '2026-09-15', 3_900)
+    const before = count(w)
+    const entered = await w.create({ accountId: w.cash, date: '2026-09-15', amountMinor: -4_000, transferAccountId: w.savings, transferPairId: arrived, transferFeeMinor: 100, transferDiscountMinor: 0 })
+    expect(sides(entered.id)).toEqual({ amountMinor: -4_000, fee: 100, discount: 0, pair: arrived })
+    expect(sides(arrived)).toEqual({ amountMinor: 3_900, fee: 0, discount: 0, pair: entered.id })
+    expect(count(w)).toBe(before + 1)
+  })
+
   it('never offers or takes another ledger’s record', async () => {
     const w = world()
     const family = testLedger(w.storage)

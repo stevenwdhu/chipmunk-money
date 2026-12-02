@@ -39,6 +39,30 @@ type Side = { totalMinor: number; isIn: boolean; feeMinor: number; discountMinor
 export const sidesApart = (a: Side, b: Side) =>
   Math.abs(transferAmount(a.totalMinor, a.isIn, a.feeMinor, a.discountMinor) - transferAmount(b.totalMinor, b.isIn, b.feeMinor, b.discountMinor))
 
+type SideFees = { feeMinor: number; discountMinor: number }
+/**
+ * The From side's fee and discount when a record with another amount is chosen as the other side, so
+ * that both records keep their totals: what leaves (`fromTotalMinor`) over what the To side has as
+ * the transfer's amount is a fee, and under it a discount. `from`: what the From side has now. Null:
+ * that fits already, so nothing changes. `before`: what the From side had before an earlier choice
+ * filled it in. When that fits, it comes back as it was.
+ */
+export function nearFill(fromTotalMinor: number, to: Omit<Side, 'isIn'>, from: SideFees, before: SideFees | null): SideFees | null {
+  const gap = fromTotalMinor - transferAmount(to.totalMinor, true, to.feeMinor, to.discountMinor)
+  const fits = (f: SideFees) => f.feeMinor - f.discountMinor === gap
+  if (before && fits(before)) return before
+  return fits(from) ? null : { feeMinor: Math.max(gap, 0), discountMinor: Math.max(-gap, 0) }
+}
+
+/** What a choice of a record with another amount filled in on the side that pays (`after`), and what that side had (`before`). */
+export type Filled = { side: 'own' | 'pair'; before: SideFees; after: SideFees }
+/**
+ * What a side's fee and discount go back to when the choice that filled them in is dropped. `now`:
+ * what the side has. Null: nothing was filled in on that side, or you typed over it since, and that stays.
+ */
+export const fillBefore = (was: Filled | null, side: Filled['side'], now: SideFees): SideFees | null =>
+  was && was.side === side && was.after.feeMinor === now.feeMinor && was.after.discountMinor === now.discountMinor ? was.before : null
+
 /** The line under a transfer's two sides when they don't balance. */
 export const balanceLine = (apartMinor: number, currency?: string) => `The two sides are ${formatMoney(apartMinor, currency)} apart`
 
@@ -240,7 +264,7 @@ export function saveFields(s: {
 
 /** A line of the list of a transfer's other sides: a record's id, or the last line (a new record, or the bank's to wait for). */
 export type TransferChoice = number | 'new'
-type Offered = { transaction: Pick<Transaction, 'id'> } & Pick<TransferCandidate, 'auto' | 'current'>
+type Offered = { transaction: Pick<Transaction, 'id'> } & Pick<TransferCandidate, 'auto' | 'current' | 'exact'>
 
 /**
  * The list as the form uses it. A transfer that keeps its other side (`keeps`) has that record in the
@@ -259,13 +283,12 @@ export function transferChoice(candidates: Offered[], picked: TransferChoice | n
 }
 
 /**
- * What saving sends for the line that's on. Nothing with no candidates (the app picks, as before),
- * for the other side it has already, and for the last line when its other side there is a record the
+ * What saving sends for the line that's on. Nothing with no candidates of its amount and the last
+ * line on (the app picks, and finds none), for the other side it has already, and for the last line when its other side there is a record the
  * app added for it (`pairAdded`, the server's rule), which is that new record. A hand-entered record
  * that was there on its own is replaced. `transferNew` goes with `transferAccountId`.
  */
 export function transferChoiceFields(candidates: Offered[], choice: TransferChoice, pairAdded: boolean): { transferPairId?: number; transferNew?: true } {
-  if (!candidates.length) return {}
-  if (choice === 'new') return pairAdded ? {} : { transferNew: true }
+  if (choice === 'new') return pairAdded || !candidates.some((c) => c.exact) ? {} : { transferNew: true }
   return candidates.some((c) => c.current && c.transaction.id === choice) ? {} : { transferPairId: choice }
 }

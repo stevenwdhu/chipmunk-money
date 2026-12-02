@@ -408,7 +408,7 @@ describe('review rules', () => {
     const held = arrive(ctx, cash, '2026-09-15', 9_000, 'DEPOSIT HOLD')
     const sent = await createTransaction(ctx, transactionCreateSchema.parse({ accountId: chq, date: '2026-09-15', amountMinor: -9_000, payee: 'To wallet', transferAccountId: cash }))
     expect(sent.transferPairId).not.toBe(held)
-    expect(transferCandidates(ctx, { accountId: cash, ownAccountId: chq, amountMinor: 9_000, side: 'in', date: '2026-09-15', exceptId: sent.id })).toContainEqual({ id: held, auto: false, current: false })
+    expect(transferCandidates(ctx, { accountId: cash, ownAccountId: chq, amountMinor: 9_000, side: 'in', date: '2026-09-15', exceptId: sent.id })).toContainEqual({ id: held, auto: false, current: false, exact: true })
     expect(updateTransaction(ctx, sent.id, { transferPairId: held })).toMatchObject({ transferPairId: held })
     expect(getTransaction(ctx, held)).toMatchObject({ transferPairId: sent.id, categoryId: categoryId(ctx, 'Transfer') })
 

@@ -348,6 +348,8 @@ export interface TransferCandidateQuery {
   discountMinor?: number
   /** The transaction itself: never a candidate, and its present other side is one. */
   exceptId?: number
+  /** Also the rows that fit in all but the amount. */
+  near?: boolean
 }
 
 /**
@@ -356,12 +358,16 @@ export interface TransferCandidateQuery {
  * `auto` is the one the app would pick by itself, `current` the present other side: always one of
  * them, whatever is typed, as it follows or keeps the bank's total. What was said before of a pair
  * counts for `auto` only while the transaction names that account (makeTransfer forgets it when
- * the account is named anew). The nearest date first, then the lowest id. With `only`, that row
- * alone (none when it doesn't fit).
+ * the account is named anew). The nearest date first, then the lowest id. With `near`, the rows
+ * with another amount come after those (`exact` false, never `auto`): the closest amount first.
+ * With `only`, that row alone (none when it doesn't fit).
  */
-export function transferCandidates(ctx: AppContext, q: TransferCandidateQuery, only?: number): Array<{ id: number; auto: boolean; current: boolean }> {
-  const rows = ctx.q.all<{ id: number; fits: number; current: number }>(
-    `SELECT t.id, t.transfer_pair_id IS NOT NULL AS current,
+export function transferCandidates(ctx: AppContext, q: TransferCandidateQuery, only?: number): Array<{ id: number; auto: boolean; current: boolean; exact: boolean }> {
+  // A row's transfer amount, with the fee and discount typed for it or its own.
+  const amount = `CASE WHEN t.amount_minor < 0 THEN -t.amount_minor - coalesce(@fee, t.transfer_fee_minor) + coalesce(@discount, t.transfer_discount_minor)
+           ELSE t.amount_minor + coalesce(@fee, t.transfer_fee_minor) - coalesce(@discount, t.transfer_discount_minor) END`
+  const rows = ctx.q.all<{ id: number; fits: number; current: number; exact: number }>(
+    `SELECT t.id, t.transfer_pair_id IS NOT NULL AS current, (t.transfer_pair_id IS NOT NULL OR @amount = ${amount}) AS exact,
        (${APP_FILED} AND NOT ${HELD_FOR_REVIEW('t')} AND julianday(t.date) BETWEEN julianday(@date) - ${PAYMENT_DAYS} AND julianday(@date) + ${PAYMENT_DAYS}
          AND ((SELECT r.transfer_account_id FROM transactions r WHERE r.ledger_id = @ledger AND r.id = @exceptId) IS NOT @accountId
            OR (NOT EXISTS (SELECT 1 FROM transfer_rejections x WHERE x.in_id = t.id AND x.out_id = @exceptId)
@@ -372,10 +378,9 @@ export function transferCandidates(ctx: AppContext, q: TransferCandidateQuery, o
        AND (t.transfer_account_id IS NULL OR t.transfer_account_id IS @own OR t.transfer_pair_id IS NOT NULL)
        AND (@own IS NULL OR t.currency = (SELECT o.currency FROM ledger_accounts o WHERE o.ledger_id = @ledger AND o.id = @own))
        AND (t.transfer_pair_id IS NOT NULL OR (CASE WHEN @side = 'in' THEN t.amount_minor > 0 ELSE t.amount_minor < 0 END
-         AND @amount = CASE WHEN t.amount_minor < 0 THEN -t.amount_minor - coalesce(@fee, t.transfer_fee_minor) + coalesce(@discount, t.transfer_discount_minor)
-           ELSE t.amount_minor + coalesce(@fee, t.transfer_fee_minor) - coalesce(@discount, t.transfer_discount_minor) END
+         AND (@near = 1 OR @amount = ${amount})
          AND julianday(t.date) BETWEEN julianday(@date) - ${CHOICE_DAYS} AND julianday(@date) + ${CHOICE_DAYS}))
-     ORDER BY abs(julianday(t.date) - julianday(@date)), t.id`,
+     ORDER BY exact DESC, CASE WHEN exact THEN 0 ELSE abs(@amount - ${amount}) END, abs(julianday(t.date) - julianday(@date)), t.id`,
     {
       accountId: q.accountId,
       own: q.ownAccountId ?? null,
@@ -386,10 +391,11 @@ export function transferCandidates(ctx: AppContext, q: TransferCandidateQuery, o
       discount: q.discountMinor ?? null,
       exceptId: q.exceptId ?? null,
       only: only ?? null,
+      near: q.near ? 1 : 0,
     },
   )
-  const auto = rows.find((r) => r.fits)?.id
-  return rows.map((r) => ({ id: r.id, auto: r.id === auto, current: !!r.current }))
+  const auto = rows.find((r) => r.fits && r.exact)?.id
+  return rows.map((r) => ({ id: r.id, auto: r.id === auto, current: !!r.current, exact: !!r.exact }))
 }
 
 /**

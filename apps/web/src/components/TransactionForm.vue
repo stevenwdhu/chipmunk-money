@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { watchDebounced } from '@vueuse/core'
 import { toast } from 'vue-sonner'
 import { ArrowDown, ArrowUpDown, Loader2, Sparkles, Trash2 } from '@lucide/vue'
@@ -59,6 +59,9 @@ import {
   namesAccount,
   saveFields,
   sideTotal,
+  nearFill,
+  fillBefore,
+  type Filled,
   sidesApart,
   transferAmount,
   transferChoice,
@@ -201,7 +204,12 @@ const accountId = ref<number | null>(null)
 const transferAccountId = ref<number | null>(null)
 /** The line you chose in the list of records that could be its other side, null until you do. Another account starts over. */
 const picked = ref<TransferChoice | null>(null)
-watch(transferAccountId, () => (picked.value = null))
+/** The fee and discount a choice of a record with another amount filled in, on the side that pays, and what that side had before. */
+const filled = ref<Filled | null>(null)
+watch(transferAccountId, () => {
+  picked.value = null
+  takeBack()
+})
 /** The side this transaction's account is on: From (out) or To (in). One that exists starts as its amount says. */
 const direction = ref<'out' | 'in'>('out')
 /** Each side's fee and discount as typed (`pair`: the other side's), and whether its fields are open. */
@@ -291,6 +299,7 @@ function reset(keep = false) {
   errors.value = {}
   overwrite.value = false
   picked.value = null
+  filled.value = null
   transferCategory.value = null
   initial.value = fields()
   initialMoney.value = moneyFields()
@@ -351,15 +360,18 @@ const askOverwrite = (text: string) =>
       },
     }
   })
-/** What saving would overwrite in a synced account, in words: this transaction's amount, or its other side's. Null: nothing. */
-function overwrites(): string | null {
+/**
+ * What saving would overwrite in a synced account, in words: this transaction's amount, or its other side's. Null: nothing.
+ * `replaced`: another record becomes its other side, and the one it had keeps its amount.
+ */
+function overwrites(replaced: boolean): string | null {
   const tx = editing.value
   if (!tx || amountMinor.value === null) return null
   const said = (what: string, from: number, to: number) =>
     `${what} in a synced account. Changing its amount from ${formatMoney(from, tx.currency)} to ${formatMoney(to, tx.currency)} may make the account’s balance differ from what the bank reports.`
   // However it changed (typed over, the other type, a fee, From and To swapped): what the bank says no longer adds up to it.
   if (inSynced.value && amountMinor.value !== tx.amountMinor) return said('This transaction is', tx.amountMinor, amountMinor.value)
-  const [pair, t] = [keptPair.value, transfer.value]
+  const [pair, t] = [replaced ? null : keptPair.value, transfer.value]
   const pairTotal = pair && t ? (ownIn.value ? -t.other : t.other) : null
   return pair && pairTotal !== null && pairInSynced.value && pairTotal !== pair.amountMinor ? said('The other side of this transfer is', pair.amountMinor, pairTotal) : null
 }
@@ -469,24 +481,31 @@ const transfer = computed(() => {
   return transferTotals({ typedMinor: typedMinor.value, typesTotal: typesTotal.value, ownIn: ownIn.value, ...f, otherFixedMinor: pairFixed.value || pairUntouched.value ? Math.abs(keptPair.value!.amountMinor) : null })
 })
 /**
- * How far apart the two records of a matched transfer are, 0 when they balance. Null when there's nothing to say:
- * not such a transfer, two currencies, or another record chosen as its other side (the server checks that one).
+ * How far apart the two records are, 0 when they balance: a matched transfer's, or this one and the record chosen
+ * in the list as its other side. Null when there's nothing to say: neither, two currencies, or the last line of the list is on.
  */
 const apart = computed(() => {
-  const [t, f] = [transfer.value, fees.value]
-  if (!matched.value || !keptPair.value || !t || !f || !feesAllowed.value || chosen.value !== null) return null
+  const [t, f, c] = [transfer.value, fees.value, chosenRecord.value]
+  if (!t || !f || !feesAllowed.value || !(c || (matched.value && keptPair.value && chosen.value === null))) return null
   return sidesApart(
     { totalMinor: t.own, isIn: ownIn.value, feeMinor: f.fee, discountMinor: f.discount },
-    { totalMinor: t.other, isIn: !ownIn.value, feeMinor: f.pairFee, discountMinor: f.pairDiscount },
+    c ? { ...asOther(c), isIn: !ownIn.value } : { totalMinor: t.other, isIn: !ownIn.value, feeMinor: f.pairFee, discountMinor: f.pairDiscount },
   )
 })
-/** Save waits while the sides are apart and you changed an amount, a fee or a discount. One a bank sync left apart still saves a new name or date. */
-const apartWaiting = computed(() => !!apart.value && moneyFields() !== initialMoney.value)
+/**
+ * Save waits while the sides are apart and you changed an amount, a fee or a discount. One a bank sync left apart
+ * still saves a new name or date. A record chosen in the list always waits: the server links only what balances.
+ */
+const apartWaiting = computed(() => !!apart.value && (!!chosenRecord.value || moneyFields() !== initialMoney.value))
 const FIXED = 'From a bank or a file, so its amount stays as it is. A fee or a discount can still be set.'
 /** The two sides in the order they show: From, then To. */
 const sides = computed(() => {
-  const own = { key: 'own' as const, label: ownIn.value ? 'To' : 'From', fees: feesAllowed.value, total: transfer.value?.own ?? null, fixed: ownFixed.value }
-  const other = { key: 'pair' as const, label: ownIn.value ? 'From' : 'To', fees: feesAllowed.value && !!otherAccount.value, total: transfer.value?.other ?? null, fixed: pairFixed.value }
+  const [c, t, f] = [chosenRecord.value, transfer.value, fees.value]
+  // The last line on, where saving puts a new record in place of the other side it has (transferChoiceFields): that one's total follows this side's.
+  const fresh = !c && keeps.value && choice.value === 'new' && !editing.value?.transferPairAdded && offered.value.some((o) => o.exact)
+  const otherTotal = c ? Math.abs(c.amountMinor) : fresh && t && f ? sideTotal(t.amount, !ownIn.value, f.pairFee, f.pairDiscount) : (t?.other ?? null)
+  const own = { key: 'own' as const, label: ownIn.value ? 'To' : 'From', fees: feesAllowed.value, total: t?.own ?? null, fixed: ownFixed.value }
+  const other = { key: 'pair' as const, label: ownIn.value ? 'From' : 'To', fees: feesAllowed.value && !!otherAccount.value, total: otherTotal, fixed: c ? !handEntered(c) : !fresh && pairFixed.value }
   return ownIn.value ? [other, own] : [own, other]
 })
 /** The other side's fee and discount as saving sends them, or neither. */
@@ -499,13 +518,74 @@ const pairFees = () => {
 const candidateQuery = computed(() => {
   const [other, t] = [otherAccount.value, transfer.value]
   if (!other || split.value || !accountId.value || !t || t.amount <= 0 || !date.value) return null
-  return { accountId: other.id, ownAccountId: accountId.value, amountMinor: t.amount, side: ownIn.value ? ('out' as const) : ('in' as const), date: date.value, ...pairFees(), exceptId: editing.value?.id }
+  return { accountId: other.id, ownAccountId: accountId.value, amountMinor: t.amount, side: ownIn.value ? ('out' as const) : ('in' as const), date: date.value, ...pairFees(), exceptId: editing.value?.id, near: true }
 })
 const candidates = useTransferCandidates(candidateQuery)
 const offered = computed(() => (candidateQuery.value ? listed(candidates.data.value ?? [], keeps.value) : []))
 const choice = computed(() => transferChoice(offered.value, picked.value))
+/** The record that's on in the list, when it isn't the other side it has already: it keeps the total it has, and the two must balance. */
+const chosenRecord = computed(() => offered.value.find((c) => c.transaction.id === choice.value && !c.current)?.transaction ?? null)
+/** A record of the list as the other side: its total, with the fee and discount saving sends, else its own, as the server counts them. */
+// shortcut: a free record with a fee of its own that should get none stays apart, send zeros for it if records ever keep a fee when unlinked
+const asOther = (c: NonNullable<typeof chosenRecord.value>) => {
+  const sent = pairFees()
+  return { totalMinor: Math.abs(c.amountMinor), feeMinor: sent.feeMinor ?? c.transferFeeMinor, discountMinor: sent.discountMinor ?? c.transferDiscountMinor }
+}
+// The list as it was when a record with another amount was chosen: the fee it filled in makes that
+// record the one that fits, and the lines would change places under the pointer.
+const frozen = shallowRef<typeof offered.value | null>(null)
+watch(filled, (f) => !f && (frozen.value = null))
+const shown = computed(() => frozen.value ?? offered.value)
 /** The line that's on, when it isn't the one the list starts on: a change of yours. */
 const chosen = computed(() => (choice.value === transferChoice(offered.value, null) ? null : choice.value))
+/**
+ * Chooses a line of the list. A record with another amount gets the difference as a fee or a discount
+ * on the side that pays (lib/transfer.ts nearFill), and both records keep their totals. Any other line
+ * takes that back, unless you typed over it since.
+ */
+function pick(line: TransferChoice) {
+  const list = shown.value
+  picked.value = line
+  const [t, f] = [transfer.value, fees.value]
+  if (!t || !f) return
+  const side = ownIn.value ? 'pair' : 'own'
+  const form = side === 'own' ? { feeMinor: f.fee, discountMinor: f.discount } : { feeMinor: f.pairFee, discountMinor: f.pairDiscount }
+  const before = fillBefore(filled.value, side, form)
+  const o = offered.value.find((c) => c.transaction.id === line)
+  let to = before
+  // The other side it has already is never filled in: a pair a bank sync left apart stays as it is.
+  if (o && !o.current) {
+    const theirs = asOther(o.transaction)
+    to = ownIn.value ? nearFill(theirs.totalMinor, { totalMinor: t.own, feeMinor: f.fee, discountMinor: f.discount }, theirs, before) : nearFill(t.own, theirs, form, before)
+  }
+  if (!to) return
+  setFees(side, to)
+  filled.value = to === before ? null : { side, before: before ?? form, after: to }
+  frozen.value = filled.value && list
+}
+/** Writes a side's fee and discount for a choice, or back to what they were. */
+function setFees(side: Filled['side'], to: Filled['after']) {
+  // A transfer you enter has its amount typed: what leaves stays, and the amount follows the fee.
+  const total = side === 'own' && !typesTotal.value ? (transfer.value?.own ?? null) : null
+  feeText[side] = { fee: feeAsText(to.feeMinor), discount: feeAsText(to.discountMinor) }
+  if (to.feeMinor || to.discountMinor) feesOpen[side] = true
+  if (total !== null) amountText.value = asText(transferAmount(total, false, to.feeMinor, to.discountMinor))
+}
+/** The choice is dropped without a click (another account, From and To swapped): what it filled in is taken back, unless you typed over it since. */
+function takeBack() {
+  const was = filled.value
+  filled.value = null
+  if (!was) return
+  // As typed, whether or not the accounts now allow a fee.
+  const n = (text: string) => (text.trim() ? parseMoney(text) : 0)
+  const [feeMinor, discountMinor] = [n(feeText[was.side].fee), n(feeText[was.side].discount)]
+  const before = feeMinor === null || discountMinor === null ? null : fillBefore(was, was.side, { feeMinor, discountMinor })
+  if (before) setFees(was.side, before)
+}
+function swap() {
+  takeBack()
+  direction.value = ownIn.value ? 'out' : 'in'
+}
 /** What saving does to its other side when the two stop being one transfer (lib/transfer.ts). Null while they stay one. */
 const endNote = computed(() => {
   const tx = editing.value
@@ -669,13 +749,19 @@ async function save(addAnother = false): Promise<boolean> {
   if (!validate() || apartWaiting.value) return false
   // Its other side says whether it's in a synced account: read first, when it hasn't been yet.
   if (editing.value?.transferPairId && !pair.data.value) await pair.refetch()
-  const overwritten = overwrites()
-  if (overwritten && !(await askOverwrite(overwritten))) return false
   try {
     // The list as it is for what's typed now, not the one shown while that was read. Unread, it isn't saved: the app would pick with no list shown.
     const unread = !!candidateQuery.value && (candidates.isPlaceholderData.value || !candidates.data.value)
     const list = unread ? listed((await candidates.refetch({ throwOnError: true })).data ?? [], keeps.value) : offered.value
-    const side = kind.value === 'transfer' ? transferChoiceFields(list, transferChoice(list, picked.value), keeps.value && !!editing.value?.transferPairAdded) : {}
+    const on = transferChoice(list, picked.value)
+    // Typed over since it was chosen: the server would refuse it.
+    if (kind.value === 'transfer' && list.some((c) => c.transaction.id === on && !c.exact)) {
+      errors.value = { transfer: 'The record chosen has another amount now. Set a fee or a discount for the difference, or choose another line.' }
+      return false
+    }
+    const side = kind.value === 'transfer' ? transferChoiceFields(list, on, keeps.value && !!editing.value?.transferPairAdded) : {}
+    const overwritten = overwrites(!!(side.transferPairId || side.transferNew))
+    if (overwritten && !(await askOverwrite(overwritten))) return false
     try {
       localStorage.setItem(LAST_ACCOUNT, String(accountId.value))
     } catch {
@@ -693,7 +779,8 @@ async function save(addAnother = false): Promise<boolean> {
         transferAccountId: transferAccountId.value,
         notCounted: notCounted.value,
         // An update sends only the fees and discounts that changed (lib/transfer.ts).
-        fees: before ? moneyChanged(feeFields(), before, keptPair.value) : feeFields(),
+        // Another record chosen takes the other side's as typed, not only what differs from the one it had.
+        fees: before ? moneyChanged(feeFields(), before, side.transferPairId ? null : keptPair.value) : feeFields(),
         side,
       })
     if (editing.value) {
@@ -989,7 +1076,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
             class="size-8 rounded-full dark:bg-background dark:hover:bg-accent"
             title="Swap From and To"
             aria-label="Swap From and To"
-            @click="direction = ownIn ? 'out' : 'in'"
+            @click="swap"
           >
             <ArrowUpDown class="size-4" />
           </Button>
@@ -1007,16 +1094,19 @@ const kinds: Array<{ value: Kind; label: string }> = [
             <fieldset v-if="otherAccount && offered.length && !(keeps && !matched && offered.every((c) => c.current))" class="grid min-w-0 gap-1">
               <legend class="mb-1 text-xs text-muted-foreground">The other side in {{ otherAccount.name }}</legend>
               <div class="grid max-h-36 min-w-0 overflow-y-auto">
-                <label v-for="c in offered" :key="c.transaction.id" class="flex min-w-0 items-center gap-2 py-1 text-sm">
-                  <input type="radio" name="tx-other-side" class="shrink-0 accent-primary" :checked="choice === c.transaction.id" @change="picked = c.transaction.id" />
-                  <span class="shrink-0 text-muted-foreground">{{ shortDate(c.transaction.date, today) }}</span>
-                  <span class="min-w-0 flex-1 truncate">{{ titleOf(c.transaction) }}</span>
-                  <span v-if="c.transaction.status === 'pending'" class="shrink-0 text-xs text-muted-foreground">Pending</span>
-                  <span class="shrink-0 tabular">{{ formatMoney(c.transaction.amountMinor, c.transaction.currency) }}</span>
-                </label>
+                <template v-for="(c, i) in shown" :key="c.transaction.id">
+                  <p v-if="!c.exact && shown[i - 1]?.exact !== false" class="py-1 text-xs text-muted-foreground">With another amount. The difference becomes a fee or a discount.</p>
+                  <label class="flex min-w-0 items-center gap-2 py-1 text-sm">
+                    <input type="radio" name="tx-other-side" class="shrink-0 accent-primary" :checked="choice === c.transaction.id" @change="pick(c.transaction.id)" />
+                    <span class="shrink-0 text-muted-foreground">{{ shortDate(c.transaction.date, today) }}</span>
+                    <span class="min-w-0 flex-1 truncate">{{ titleOf(c.transaction) }}</span>
+                    <span v-if="c.transaction.status === 'pending'" class="shrink-0 text-xs text-muted-foreground">Pending</span>
+                    <span class="shrink-0 tabular">{{ formatMoney(c.transaction.amountMinor, c.transaction.currency) }}</span>
+                  </label>
+                </template>
               </div>
               <label class="flex items-center gap-2 py-1 text-sm">
-                <input type="radio" name="tx-other-side" class="shrink-0 accent-primary" :checked="choice === 'new'" @change="picked = 'new'" />
+                <input type="radio" name="tx-other-side" class="shrink-0 accent-primary" :checked="choice === 'new'" @change="pick('new')" />
                 {{ otherAccount.bank ? 'Wait for the bank’s record' : 'A new record' }}
               </label>
             </fieldset>
@@ -1074,7 +1164,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
         </div>
       </template>
       <p v-if="apart" class="text-xs text-amber-700 dark:text-amber-400">
-        {{ balanceLine(apart, editing?.currency) }}<template v-if="apartWaiting">. Change a total, a fee or a discount so they match.</template>
+        {{ balanceLine(apart, editing?.currency) }}<template v-if="apartWaiting">. {{ chosenRecord ? 'Set a fee or a discount for the difference, or choose another line' : 'Change a total, a fee or a discount so they match' }}.</template>
       </p>
       <p v-if="typesTotal && errors.amount" class="text-xs text-destructive">{{ errors.amount }}</p>
     </div>

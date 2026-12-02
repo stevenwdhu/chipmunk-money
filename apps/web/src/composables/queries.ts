@@ -881,7 +881,7 @@ export function useLinkCandidates(
 
 /** The records that could be a transfer's other side, for the transfer as it is typed (nothing while `query` is null). */
 export function useTransferCandidates(
-  query: MaybeRefOrGetter<{ accountId: number; ownAccountId: number; amountMinor: number; side: 'in' | 'out'; date: string; feeMinor?: number; discountMinor?: number; exceptId?: number } | null>,
+  query: MaybeRefOrGetter<{ accountId: number; ownAccountId: number; amountMinor: number; side: 'in' | 'out'; date: string; feeMinor?: number; discountMinor?: number; exceptId?: number; near?: boolean } | null>,
 ) {
   return useQuery({
     queryKey: computed(() => [...keys.transactions(), 'transfer-candidates', toValue(query)]),

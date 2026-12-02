@@ -894,6 +894,7 @@ function chooseTransfer(ctx: AppContext, id: number, pairId: number, accountId: 
   if (accountId !== null && accountId !== chosen.accountId) badRequest(OTHER_ACCOUNT)
   const amount = transferAmount(row.amount_minor, row.transfer_fee_minor, row.transfer_discount_minor)
   if (amount <= 0) badRequest(NOTHING_TO_TRANSFER)
+  // Never `near`: the chosen row's transfer amount must be this one's.
   const query = { accountId: chosen.accountId, ownAccountId: row.account_id, amountMinor: amount, side: row.amount_minor < 0 ? ('in' as const) : ('out' as const), date: row.date, ...pair, exceptId: id }
   if (!transferCandidates(ctx, query, pairId).length) badRequest(NOT_A_CANDIDATE)
   ctx.q.run(
@@ -916,7 +917,7 @@ function chooseTransfer(ctx: AppContext, id: number, pairId: number, accountId: 
 export function listTransferCandidates(ctx: AppContext, query: z.output<typeof transferCandidatesQuerySchema>): TransferCandidate[] {
   const found = transferCandidates(ctx, query).filter((f, i) => i < 20 || f.current)
   const list = getTransactions(ctx, found.map((f) => f.id))
-  return found.map((f, i) => ({ transaction: list[i]!, auto: f.auto, current: f.current }))
+  return found.map((f, i) => ({ transaction: list[i]!, auto: f.auto, current: f.current, exact: f.exact }))
 }
 
 export interface CreateOptions {

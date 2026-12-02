@@ -22,6 +22,8 @@ import {
   bondedCategory,
   listed,
   moneyChanged,
+  nearFill,
+  fillBefore,
 } from './transfer'
 
 describe('selectable', () => {
@@ -140,7 +142,7 @@ describe('feeNote', () => {
 })
 
 describe('choosing a transfer’s other side', () => {
-  const c = (id: number, auto = false, current = false) => ({ transaction: { id }, auto, current })
+  const c = (id: number, auto = false, current = false, exact = true) => ({ transaction: { id }, auto, current, exact })
 
   it('starts on the other side it has, else the one the app picks, else the last line', () => {
     expect(transferChoice([c(1, true), c(2, false, true)], null)).toBe(2)
@@ -169,6 +171,15 @@ describe('choosing a transfer’s other side', () => {
     expect(transferChoiceFields([], 'new', false)).toEqual({})
   })
 
+  it('a record with another amount is never the one it starts on, and the last line sends nothing with only such records', () => {
+    const near = c(3, false, false, false)
+    expect(transferChoice([near], null)).toBe('new')
+    expect(transferChoice([near], 3)).toBe(3)
+    expect(transferChoiceFields([near], 'new', false)).toEqual({})
+    expect(transferChoiceFields([c(1), near], 'new', false)).toEqual({ transferNew: true })
+    expect(transferChoiceFields([near], 3, false)).toEqual({ transferPairId: 3 })
+  })
+
   it('shows no list, so sends nothing, when the other side it keeps is not offered', () => {
     // A payment split between ledgers is never offered: another record of the same amount must not take its place by itself.
     expect(listed([c(1, true)], true)).toEqual([])
@@ -176,6 +187,74 @@ describe('choosing a transfer’s other side', () => {
     expect(listed([c(1, true), c(2, false, true)], true)).toHaveLength(2)
     // Not a transfer yet, or with another account: the list as it is.
     expect(listed([c(1, true)], false)).toHaveLength(1)
+  })
+})
+
+describe('choosing a record with another amount', () => {
+  const none = { feeMinor: 0, discountMinor: 0 }
+  /** Both sides balance by the server's rule with the From side's fee and discount as filled in. */
+  const balances = (fromTotal: number, to: { totalMinor: number; feeMinor: number; discountMinor: number }, from: { feeMinor: number; discountMinor: number }) =>
+    sidesApart({ totalMinor: fromTotal, isIn: false, ...from }, { ...to, isIn: true }) === 0
+
+  it('what leaves over what arrives is a fee on the From side', () => {
+    // $100.00 leaves, $98.00 arrives.
+    const to = { totalMinor: 9_800, ...none }
+    const filled = nearFill(10_000, to, none, null)!
+    expect(filled).toEqual({ feeMinor: 200, discountMinor: 0 })
+    expect(balances(10_000, to, filled)).toBe(true)
+  })
+
+  it('what leaves under what arrives is a discount on the From side', () => {
+    const to = { totalMinor: 10_300, ...none }
+    const filled = nearFill(10_000, to, none, null)!
+    expect(filled).toEqual({ feeMinor: 0, discountMinor: 300 })
+    expect(balances(10_000, to, filled)).toBe(true)
+  })
+
+  it('counts the To side’s own fee and discount, and replaces what the From side had', () => {
+    // $95.00 arrives after the To side's $2.00 fee and $1.00 discount: $96.00 is the transfer. $100.00 leaves.
+    const to = { totalMinor: 9_500, feeMinor: 200, discountMinor: 100 }
+    const filled = nearFill(10_000, to, { feeMinor: 50, discountMinor: 700 }, null)!
+    expect(filled).toEqual({ feeMinor: 400, discountMinor: 0 })
+    expect(balances(10_000, to, filled)).toBe(true)
+  })
+
+  it('changes nothing when the two fit already, whatever fee and discount make them fit', () => {
+    expect(nearFill(10_000, { totalMinor: 10_000, ...none }, none, null)).toBeNull()
+    expect(nearFill(10_000, { totalMinor: 9_700, ...none }, { feeMinor: 500, discountMinor: 200 }, null)).toBeNull()
+  })
+
+  it('choosing back a record that fit gives the From side what it had before', () => {
+    // $1.00 fee and $0.50 discount typed, $100.50 leaves, $100.00 arrives. Then a $98.00 record is chosen.
+    const before = { feeMinor: 100, discountMinor: 50 }
+    const filled = nearFill(10_050, { totalMinor: 9_800, ...none }, before, null)!
+    expect(filled).toEqual({ feeMinor: 250, discountMinor: 0 })
+    // Back to the $100.00 one: as it was, not $0.50 and nothing.
+    expect(nearFill(10_050, { totalMinor: 10_000, ...none }, filled, before)).toEqual(before)
+    // Typed over since (no `before`): filled in by the rule.
+    expect(nearFill(10_050, { totalMinor: 10_000, ...none }, filled, null)).toEqual({ feeMinor: 50, discountMinor: 0 })
+    // Another record that doesn't fit what it had either.
+    expect(nearFill(10_050, { totalMinor: 9_900, ...none }, filled, before)).toEqual({ feeMinor: 150, discountMinor: 0 })
+  })
+
+  it('a hand-entered From side keeps its total, so its amount follows the fee', () => {
+    // $100.00 typed with no fee: $100.00 leaves. A $98.00 record is chosen.
+    const total = sideTotal(10_000, false, 0, 0)
+    const filled = nearFill(total, { totalMinor: 9_800, ...none }, none, null)!
+    const amount = transferAmount(total, false, filled.feeMinor, filled.discountMinor)
+    expect(amount).toBe(9_800)
+    expect(sideTotal(amount, false, filled.feeMinor, filled.discountMinor)).toBe(10_000)
+  })
+
+  it('a choice that is dropped gives the side back what it had, unless it was typed over', () => {
+    const was = { side: 'pair' as const, before: { feeMinor: 100, discountMinor: 0 }, after: { feeMinor: 300, discountMinor: 0 } }
+    // Another account, or From and To swapped: the $3.00 the choice filled in goes back to $1.00.
+    expect(fillBefore(was, 'pair', was.after)).toEqual(was.before)
+    // Typed over since: yours, and kept.
+    expect(fillBefore(was, 'pair', { feeMinor: 250, discountMinor: 0 })).toBeNull()
+    // Filled in on the other side, or nothing filled in.
+    expect(fillBefore(was, 'own', was.after)).toBeNull()
+    expect(fillBefore(null, 'own', none)).toBeNull()
   })
 })
 

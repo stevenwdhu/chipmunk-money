@@ -377,6 +377,10 @@ const categoryIdsParam = z
   .union([z.number().int().positive(), z.string().regex(/^(none|\d+)(,(none|\d+))*$/, 'Category ids or `none`, comma-separated')])
   .transform((v) => String(v).split(',').map((c) => (c === 'none' ? ('none' as const) : Number(c))))
 
+const boolish = z
+  .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+  .transform((v) => v === true || v === 'true' || v === '1')
+
 export const transferCandidatesQuerySchema = z.object({
   accountId: z.coerce.number().int().positive().describe('The other account, where the other side is looked for.'),
   ownAccountId: z.coerce
@@ -391,6 +395,7 @@ export const transferCandidatesQuerySchema = z.object({
   feeMinor: z.coerce.number().int().min(0).optional().describe('The fee typed for the other side. Left out: each record’s own counts.'),
   discountMinor: z.coerce.number().int().min(0).optional().describe('The discount typed for the other side. Left out: each record’s own counts.'),
   exceptId: z.coerce.number().int().positive().optional().describe('The transaction being edited: it is never a candidate, and its present other side is one.'),
+  near: boolish.default(false).describe('Also list the records that fit in all but the amount, after the others (`exact` is false on them). Choosing one needs a fee or a discount that makes up the difference.'),
 })
 export type TransferCandidatesQuery = z.input<typeof transferCandidatesQuerySchema>
 
@@ -435,10 +440,6 @@ export type TransactionLinksSetTogether = z.input<typeof transactionLinksSetToge
 export const transactionMatchSchema = z.object({
   since: isoDate.optional().describe('Only transactions from this date on. Left out: all of them.'),
 })
-
-const boolish = z
-  .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
-  .transform((v) => v === true || v === 'true' || v === '1')
 
 export const transactionQuerySchema = z.object({
   from: isoDate.optional(),

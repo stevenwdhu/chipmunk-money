@@ -625,6 +625,7 @@ export const transferCandidateSchema = z
     transaction: transactionSchema,
     auto: z.boolean().describe('The one the app picks by itself when none is chosen.'),
     current: z.boolean().describe('The other side the transaction has now.'),
+    exact: z.boolean().describe('Its transfer amount is this transfer’s, or it is the other side the transaction has now. False only with `near`: the amount differs, and `transferPairId` takes it only with a fee or a discount that makes up the difference.'),
   })
   .meta({ id: 'TransferCandidate' })
   .describe('A record that could be a transfer’s other side.')
