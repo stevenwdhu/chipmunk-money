@@ -18,6 +18,10 @@ const out = path.join(root, 'docs/images')
 const only = process.argv[2]
 const PORT = 8796
 const BASE = `http://127.0.0.1:${PORT}/l/personal`
+// The month pages show the last full month: early in a month, the current one is nearly empty.
+const lastMonth = new Date()
+lastMonth.setDate(0)
+const MONTH = `?month=${lastMonth.getFullYear()}-${String(lastMonth.getMonth() + 1).padStart(2, '0')}`
 
 if (!existsSync(path.join(root, 'apps/server/dist/index.mjs')) || !existsSync(path.join(root, 'apps/web/dist/index.html'))) {
   console.error('Build the app first: pnpm build')
@@ -87,7 +91,7 @@ async function takeAll(browser) {
     })
 
   const shots = [
-    { name: 'transactions-desktop', device: GALLERY, route: '/transactions', clip: true },
+    { name: 'transactions-desktop', device: GALLERY, route: `/transactions${MONTH}`, clip: true },
     { name: 'reports-desktop', device: GALLERY, route: '/reports', clip: true },
     { name: 'accounts-desktop', device: GALLERY, route: '/accounts', clip: true },
     {
@@ -96,11 +100,11 @@ async function takeAll(browser) {
       route: '/recurring',
       clip: true,
     },
-    { name: 'overview-phone', device: PHONE, route: '' },
+    { name: 'overview-phone', device: PHONE, route: MONTH },
     {
       name: 'quick-add-phone',
       device: PHONE,
-      route: '',
+      route: MONTH,
       act: async (page) => {
         await page.getByRole('button', { name: /Add transaction|Add/ }).last().click()
         await page.waitForTimeout(500)
@@ -129,7 +133,7 @@ async function takeAll(browser) {
   /** The desktop Overview with the phone's overlapping its corner, on a transparent background. */
   async function hero(scheme) {
     const png = (device) =>
-      open(device, scheme, '', async (page) => `data:image/png;base64,${(await page.screenshot()).toString('base64')}`)
+      open(device, scheme, MONTH, async (page) => `data:image/png;base64,${(await page.screenshot()).toString('base64')}`)
     const [desktop, phone] = [await png(DESKTOP), await png(PHONE)]
     const border = scheme === 'dark' ? '#3f3f46' : '#d4d4d8'
     const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } })

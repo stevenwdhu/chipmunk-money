@@ -14,7 +14,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.webp">
-  <img src="docs/images/hero-light.webp" alt="The Overview page on a desktop, with the same page on a phone in front of it: this month's spending, income and net worth, a review banner, recent transactions and spending by category">
+  <img src="docs/images/hero-light.webp" alt="The Overview page on a desktop, with the same page on a phone in front of it: a month's spending, income and net worth, a review banner, recent transactions and spending by category">
 </picture>
 
 Chipmunk is a personal finance app you host yourself, inspired by [Lunch Money](https://lunchmoney.app). It brings in your transactions from your banks or a CSV, suggests a category for each one from how you've filed things before, and shows where the money went: by month, by category, by payee. Bills, subscriptions and instalment plans are found for you, so you know what's coming.
@@ -46,7 +46,7 @@ All of it, in detail: [docs/features.md](docs/features.md).
     <td width="50%" valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/transactions-desktop-dark.webp">
-        <img src="docs/images/transactions-desktop-light.webp" alt="The Transactions page: a table of this month's transactions with their categories, and a summary of income, labels and expenses by group">
+        <img src="docs/images/transactions-desktop-light.webp" alt="The Transactions page: a table of a month's transactions with their categories, and a summary of income, labels and expenses by group">
       </picture>
       <br><b>Transactions.</b> Suggested categories wait for a tick. The summary on the side follows your filters.
     </td>
