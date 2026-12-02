@@ -2,9 +2,9 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
-## Unreleased
+## v0.5.1 (2026-12-02)
 
-The API and what it accepts for transfers change here, so the next release is v0.6.0. The database is upgraded by itself and no record is changed: categories keep their flags, and records already filed under a transfer category with no other side stay as they are, out of totals, until you link them or pick another category.
+The API and what it accepts for transfers change here (the entries marked Breaking), though the number goes up by a patch only. The database is upgraded by itself and no record is changed: categories keep their flags, and records already filed under a transfer category with no other side stay as they are, out of totals, until you link them or pick another category.
 
 ### Changed
 
