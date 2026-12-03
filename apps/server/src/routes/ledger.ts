@@ -442,8 +442,9 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Move transactions to another ledger',
       description:
-        'For transactions on a shared account: they go to another ledger that has the account (`to`), which holds them from then on, and each ledger’s balance on the account changes by them. All of them move, or none (400 naming the one that doesn’t fit: one this ledger doesn’t hold, a deleted one, one whose account `to` doesn’t have, a split payment or a share of one, or `to` archived). Up to 1,000 at a time. The other ledger treats them as new: links to transactions that stay are let go (a refund moving with its purchase keeps its link), a transfer is no longer paired, tags go by name, and the category is the one of the same name there, else what that ledger’s history suggests, else none (a card payment or transfer takes that ledger’s category for it). A recurring item goes with its payments: when one of them is a recurring item’s payment, the item’s other payments that can move are moved too (`moved` counts them, and the 1,000 limit applies to them all), and the item with them (`recurringItems`). There they’re payments of that ledger’s own active item for the payee (or, with none active, the one it ended, which is active again) when it has one that takes them all without giving up a payment of its own and neither is an instalment plan (`joined`). With an active item there for the payee that doesn’t take them, nothing moves: a 400 that says to end or change one of the two items first, from the dry run too. With no active item there the item is there as it was: its name, schedule, amount, price variation, number of payments and next due date, with the category of the same name (an instalment plan counts the payments that stayed as paid). Here the item is gone, unless some of its payments couldn’t move (on an account `to` doesn’t have, or part of a split): it stays with those (`left`), and is ended here, so the next payments are the other ledger’s item’s. Then that ledger’s matching runs, and AI categorizes what’s left without a category. There’s no undo: move them back with another move, from the other ledger. Afterwards their ids are not found here (404). Try it with `dryRun=true` first: `dropped` lists what would be let go, and `recurringItems` what would go along.' +
-        ACROSS,
+        'For transactions on a shared account: they go to another ledger that has the account (`to`), which holds them from then on, and each ledger’s balance on the account changes by them. All of them move, or none (400 naming the one that doesn’t fit: one this ledger doesn’t hold, a deleted one, one whose account `to` doesn’t have, a split payment or a share of one, or `to` archived). Up to 1,000 at a time. The other ledger treats them as new: a refund or payback link is kept (`links`: with one of its two records moved it joins records of two ledgers, counts in the ledger of the purchase or bill, and the money in keeps its own category, and with both in `to` it is as it was), a transfer is kept (`transfers`: its two records name each other as before, with their fees and discounts, as a matched transfer across ledgers when two ledgers then hold the sides, each in its own ledger’s transfer category, and as an ordinary transfer when both are in `to`), a transfer still waiting for its other side keeps waiting when `to` has the account it names and else no longer waits (`dropped.waiting`), tags go by name, and the category is the one of the same name there, else what that ledger’s history suggests, else none (a card payment or transfer takes that ledger’s category for it). A recurring item goes with its payments: when one of them is a recurring item’s payment, the item’s other payments that can move are moved too (`moved` counts them, and the 1,000 limit applies to them all), and the item with them (`recurringItems`). There they’re payments of that ledger’s own active item for the payee (or, with none active, the one it ended, which is active again) when it has one that takes them all without giving up a payment of its own and neither is an instalment plan (`joined`). With an active item there for the payee that doesn’t take them, nothing moves: a 400 that says to end or change one of the two items first, from the dry run too. With no active item there the item is there as it was: its name, schedule, amount, price variation, number of payments and next due date, with the category of the same name (an instalment plan counts the payments that stayed as paid). Here the item is gone, unless some of its payments couldn’t move (on an account `to` doesn’t have, or part of a split): it stays with those (`left`), and is ended here, so the next payments are the other ledger’s item’s. Then that ledger’s matching runs, and AI categorizes what’s left without a category. There’s no undo: move them back with another move, from the other ledger. Afterwards their ids are not found here (404). Try it with `dryRun=true` first: `dropped` lists what would be let go, and `recurringItems`, `transfers` and `links` what would go along.' +
+        ACROSS +
+        ' That includes the ledger that holds the other side of a moved record’s transfer.',
       body: transactionMoveSchema,
       response: moveResultSchema,
       dryRun: true,
@@ -494,10 +495,11 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       ...tx,
       scope: 'read',
       summary: 'List what a transaction pays back, or what paid it back',
-      description: 'Its refunds and paybacks, each with the transaction on the other side.',
+      description:
+        'Its refunds and paybacks, each with the transaction on the other side. One of the two records can be in another ledger once it has moved there: `link.ledger` names that ledger, and the transaction is as that ledger has it (its category and account are that ledger’s). One in a ledger this key can’t use is left out here, and the record’s own `links` tell that it is there, with its amount.',
       response: z.array(linkedTransactionSchema),
     },
-    (c, { params }) => txs.linkedTransactions(c.var.ctx, params.id),
+    (c, { params }) => txs.linkedTransactions(c.var.ctx, params.id, acrossOf(storage, c)),
   )
   r.put(
     '/transactions/:id/links',
@@ -506,13 +508,13 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Set what a transaction pays back, or what paid it back',
       description:
-        'Replaces all of its links. For money in: the purchases or bills it pays back (a `refund` from the merchant, a `payback` from someone sharing the bill), with how much goes to each. For money out: the money in that paid it back. Together they can’t be more than its amount, nor more than what’s left on each. Money in linked in full to one takes its category and follows it, to several has none of its own, and reports count each link in its bill’s category (a payback on the bill’s date). An empty list unlinks it: it keeps its category as yours.',
+        'Replaces all of its links. For money in: the purchases or bills it pays back (a `refund` from the merchant, a `payback` from someone sharing the bill), with how much goes to each. For money out: the money in that paid it back. Together they can’t be more than its amount, nor more than what’s left on each. Money in linked in full to one takes its category and follows it, to several has none of its own, and reports count each link in its bill’s category (a payback on the bill’s date). An empty list unlinks it: it keeps its category as yours. A link whose two records are in two ledgers (one of them moved) counts in the ledger of the purchase or bill, and the money in keeps its own category. It can be changed or removed here from either ledger with a key that can use both (403 otherwise). A new link between records in different ledgers is refused (404, saying where the record is): moving a record is the only way a link comes to span two.',
       body: transactionLinksSetSchema,
       response: transactionSchema,
     },
     (c, { params, body }) => {
       const before = txs.getTransaction(c.var.ctx, params.id)
-      setLinks(c.var.ctx, params.id, body.links)
+      setLinks(c.var.ctx, params.id, body.links, acrossOf(storage, c))
       const after = txs.getTransaction(c.var.ctx, params.id)
       logUpdate(c, 'transaction', after.id, `Linked ${describe(before)}`, before, after)
       return after
@@ -612,9 +614,16 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
   )
   r.post(
     '/transactions/:id/restore',
-    { ...tx, scope: 'write', summary: 'Restore a deleted transaction', response: transactionSchema },
+    {
+      ...tx,
+      scope: 'write',
+      summary: 'Restore a deleted transaction',
+      description:
+        'Restoring one side of a transfer that was deleted as one thing brings both sides back. When the other side is in another ledger by now (its account moved there), it is restored there too and the two are linked across the ledgers: that needs a key that can use both ledgers (403 otherwise, and nothing is restored).',
+      response: transactionSchema,
+    },
     (c, { params }) => {
-      const t = txs.restoreTransaction(c.var.ctx, params.id)
+      const t = txs.restoreTransaction(c.var.ctx, params.id, acrossOf(storage, c))
       log(c, { action: 'restore', entity: 'transaction', entityId: t.id, summary: `Restored ${describe(t)}`, after: t })
       return t
     },
@@ -991,8 +1000,8 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'admin',
       summary: 'Share an account with other ledgers',
       description:
-        'Sets every ledger that has the account (`ledgers`, its home included) and which one is its home, in the account’s home. Only credit cards can be shared (400). A ledger added gets the account under an institution of the same name. Nothing already recorded moves and no balance changes: each ledger’s balance on it is what it holds, and new transactions from sync and CSV go to the home. With `home`, another ledger in the list becomes the home: the bank link, recorded balances and the account’s settings go with it, and no balance changes. A ledger taken out that holds transactions on it needs `rows` (400 otherwise): `home` moves them to the home, `keep` keeps them in that ledger on a new manual account, and the account’s total is the bank’s whole balance again. Adds come first, then the home change, then the ledgers taken out. Refused in a ledger the account is shared with (409 naming its home), and with the home or a ledger added archived (400). Try it with `dryRun=true` first: it answers the counts, each ledger’s balance before and after, and `notices` to read.' +
-        ' A key limited to some ledgers must be allowed in every ledger added or made the home, and to take a ledger out in every ledger that has the account (403 otherwise). It gets no count or balance of a ledger it can’t use.',
+        'Sets every ledger that has the account (`ledgers`, its home included) and which one is its home, in the account’s home. Only credit cards can be shared (400). An account of any type, linked to a bank or not, can move to another ledger: list that ledger alone, with `rows` saying `home` for this ledger. Its transactions, the recurring items with payments on it (`recurringItemsMoved`), its opening balance, recorded balances and bank link go there, the next sync and CSV land there, nothing of it stays here, and its transfers stay linked with their other sides (`transfers`), across the two ledgers, as do its refunds and paybacks with the records they are linked to (`links`). A ledger added gets the account under an institution of the same name. Nothing already recorded moves and no balance changes: each ledger’s balance on it is what it holds, and new transactions from sync and CSV go to the home. With `home`, another ledger in the list becomes the home: the bank link, recorded balances and the account’s settings go with it, and no balance changes. A ledger taken out that holds transactions on it needs `rows` (400 otherwise): `home` moves them to the home, `keep` keeps them in that ledger on a new manual account, and the account’s total is the bank’s whole balance again. Adds come first, then the home change, then the ledgers taken out. Refused in a ledger the account is shared with (409 naming its home), and with the home or a ledger added archived (400). Try it with `dryRun=true` first: it answers the counts, each ledger’s balance before and after, and `notices` to read.' +
+        ' A key limited to some ledgers must be allowed in every ledger added or made the home, and to take a ledger out in every ledger that has the account, and in a ledger that holds the other side of a transfer that moves (403 otherwise). It gets no count or balance of a ledger it can’t use.',
       body: accountSharingSetSchema,
       response: sharingChangeSchema,
       dryRun: true,

@@ -1,6 +1,6 @@
 import type { HTTPException } from 'hono/http-exception'
 import { describe, expect, it } from 'vitest'
-import { transactionCreateSchema, transferCandidatesQuerySchema, type ApiKeyCreated } from '@chipmunk/shared'
+import { activityQuerySchema, transactionCreateSchema, transactionUpdateSchema, transferCandidatesQuerySchema, type ApiKeyCreated } from '@chipmunk/shared'
 import { createApp } from '../app'
 import { clearForDemo } from '../db/seed-demo'
 import { runDailyJobs } from '../jobs'
@@ -8,7 +8,9 @@ import { categoryId, fileLegacy, makeAccount } from '../test/helpers'
 import { expectNoCrossLedgerReferences, sharedWorld, TESTER } from '../test/shared-accounts'
 import { addTx } from '../test/transaction-twins'
 import { deleteAccount } from './accounts'
+import { diff, listActivity, recordActivity } from './activity'
 import { applyRemoteTransactions } from './bank/apply'
+import { applySwitch } from './bank/switching'
 import { leaveSharedList } from './catalog'
 import type { AppContext } from './context'
 import { moveTransactions } from './moves'
@@ -304,36 +306,48 @@ describe('ending a link across ledgers', () => {
     w.sound()
   })
 
-  it('moving a linked record to another ledger ends the link, also into the ledger that holds its other side', () => {
+  it('moving a linked record to another ledger keeps the link, and into the ledger that holds its other side makes it an ordinary transfer', () => {
     const w = world()
     w.share(w.trip)
-    // Personal's record on Visa is linked with Family's on Joint, and goes to Trip.
+    // Personal's record on Visa is linked with Family's on Joint, and goes to Trip: a third ledger holds the other side.
     const onCard = w.bank(w.personal, w.visa, 4_000)
     const paid = w.bank(w.family, w.joint, -4_000)
     updateTransaction(w.personal, onCard, { transferPairId: paid }, w.across)
-    expect(moveTransactions(w.personal, w.ctxOf, { ids: [onCard], to: w.trip.ledger.id }, TESTER).dropped.pairs).toEqual([{ id: onCard, pairId: paid }])
-    expect(w.row(w.trip, onCard)).toMatchObject({ pair: null, linked: 0 })
-    expect(w.row(w.family, paid)).toEqual(w.free)
-    expect(w.activity(w.family)).toContain('TRANSFER -$40.00 on 2026-09-20 is no longer a transfer: its other side in Personal moved to another ledger')
+    expect(moveTransactions(w.personal, w.ctxOf, { ids: [onCard], to: w.trip.ledger.id }, TESTER).transfers).toEqual([{ id: onCard, pairId: paid, ledger: 'family' }])
+    expect(w.row(w.trip, onCard)).toMatchObject({ pair: paid, linked: 1, account: null, category: categoryId(w.trip, 'Credit card payment') })
+    expect(w.row(w.family, paid)).toMatchObject({ pair: onCard, linked: 1, account: null, category: categoryId(w.family, 'Credit card payment') })
+    expect(getTransaction(w.family, paid).transferLedger).toEqual({ slug: 'trip', name: 'Trip' })
+    expect(w.activity(w.family).at(-1)).toBe('The other side of the transfer TRANSFER -$40.00 on 2026-09-20 moved from Personal to Trip, and the two stay linked')
+    expect([w.spent(w.family), w.income(w.trip)]).toEqual([0, 0])
     w.sound()
 
-    // Into the ledger that holds its other side: the link ends as on any move.
+    // A key that can't use the ledger of the other side can't move it: that ledger's record is written.
+    const keyed: AppContext = { ...w.trip, usable: [w.trip.ledger.id, w.personal.ledger.id] }
+    expect(status(() => moveTransactions(keyed, w.ctxOf, { ids: [onCard], to: w.personal.ledger.id }, TESTER))).toEqual([
+      403,
+      'TRANSFER ($40.00 on 2026-09-20) is a transfer with a record in a ledger this key can’t use. Moving it needs a key that can use that ledger too, or do it in the app.',
+    ])
+    expect([w.row(w.trip, onCard)!.pair, w.row(w.family, paid)!.pair]).toEqual([paid, onCard])
+
+    // Into the ledger that holds its other side: the two are one ledger's records, an ordinary matched transfer.
     const again = w.bank(w.personal, w.visa, 6_000)
     const paidAgain = w.bank(w.family, w.joint, -6_000)
     updateTransaction(w.family, paidAgain, { transferPairId: again }, w.across)
-    moveTransactions(w.personal, w.ctxOf, { ids: [again], to: w.family.ledger.id }, TESTER)
-    expect(w.activity(w.family)).toContain('TRANSFER -$60.00 on 2026-09-20 is no longer a transfer: its other side in Personal moved to another ledger')
-    // Family's own matching then runs on what came, as after any move: the two are one ledger's records now.
-    expect([getTransaction(w.family, again).transferLedger, getTransaction(w.family, paidAgain).transferLedger]).toEqual([null, null])
+    expect(moveTransactions(w.personal, w.ctxOf, { ids: [again], to: w.family.ledger.id }, TESTER).transfers).toEqual([{ id: again, pairId: paidAgain, ledger: 'family' }])
+    expect([w.row(w.family, again)!.pair, w.row(w.family, paidAgain)!.pair]).toEqual([paidAgain, again])
+    expect(getTransaction(w.family, again)).toMatchObject({ transferLedger: null, transferAccountId: w.joint, transferMatched: true })
+    expect(getTransaction(w.family, paidAgain)).toMatchObject({ transferLedger: null, transferAccountId: w.visa, transferMatched: true })
+    expect(w.activity(w.family).filter((s) => s.includes('no longer a transfer'))).toEqual([])
     w.sound()
 
-    // A ledger that stops sharing the card sends its records home: their links end too.
+    // A ledger that stops sharing the card sends its records home: their links stay too, inside Personal now.
     const theirs = w.bank(w.family, w.visa, 2_000)
     const mine = w.bank(w.personal, w.chequing, -2_000)
     updateTransaction(w.personal, mine, { transferPairId: theirs }, w.across)
     removeMember(w.personal, w.ctxOf, w.visa, w.family.ledger.id, TESTER, { rows: 'home' })
-    expect(w.activity(w.personal)).toContain('TRANSFER -$20.00 on 2026-09-20 is no longer a transfer: its other side in Family moved to another ledger')
+    expect([w.row(w.personal, theirs)!.pair, w.row(w.personal, mine)!.pair]).toEqual([mine, theirs])
     expect([getTransaction(w.personal, theirs).transferLedger, getTransaction(w.personal, mine).transferLedger]).toEqual([null, null])
+    expect(w.activity(w.personal).filter((s) => s.includes('no longer a transfer'))).toEqual([])
     w.sound()
   })
 
@@ -349,6 +363,19 @@ describe('ending a link across ledgers', () => {
     expect(w.row(w.personal, out)).toEqual({ ...w.free, deleted: 1 })
     expect(w.row(w.family, into)).toEqual(w.free)
     expect(w.activity(w.family).at(-1)).toBe('TRANSFER $100.00 on 2026-09-20 is no longer a transfer: its other side in Personal was removed by the bank')
+    w.sound()
+  })
+})
+
+describe('switching the account to another bank connection', () => {
+  it('removing a record in the review lets its other side go, as the bank removing it does', () => {
+    const w = world()
+    const { out, into } = w.linked()
+    const input = { bankAccountId: 'other', from: '2026-09-01', version: 'v', pairs: [], skip: [], remove: [out] }
+    expect(applySwitch(w.personal, w.ctxOf, w.chequing, 'plaid', [], input)).toMatchObject({ removed: 1 })
+    expect(w.row(w.personal, out)).toEqual({ ...w.free, deleted: 1 })
+    expect(w.row(w.family, into)).toEqual(w.free)
+    expect(w.activity(w.family).at(-1)).toBe('TRANSFER $100.00 on 2026-09-21 is no longer a transfer: its other side in Personal was deleted')
     w.sound()
   })
 })
@@ -472,5 +499,83 @@ describe('the records offered as a transfer’s other side', () => {
     ])
     expect(offered(w.personal, w.visa).map((c) => c.id)).toEqual([mine])
     w.sound()
+  })
+})
+
+describe('a side set to zero', () => {
+  it('is refused, across ledgers and inside one', () => {
+    const w = world()
+    const NOTHING = 'The fee and discount leave nothing to transfer. A transfer’s amount is more than zero.'
+    const out = addTx(w.personal, w.chequing, '2026-09-20', -10_000, 'To Joint')
+    const into = w.bank(w.family, w.joint, 10_000, '2026-09-21')
+    updateTransaction(w.personal, out, { transferPairId: into }, w.across)
+    expect(status(() => updateTransaction(w.personal, out, { amountMinor: 0 }, w.across))).toEqual([400, NOTHING])
+    expect(getTransaction(w.personal, out)).toMatchObject({ amountMinor: -10_000, transferPairId: into })
+
+    const savings = makeAccount(w.personal, 'Savings', 'savings')
+    const leaves = addTx(w.personal, w.chequing, '2026-09-20', -5_000, 'To Savings')
+    const arrives = w.bank(w.personal, savings, 5_000)
+    updateTransaction(w.personal, leaves, { transferPairId: arrives })
+    expect(status(() => updateTransaction(w.personal, leaves, { amountMinor: 0 }))).toEqual([400, NOTHING])
+    expect(getTransaction(w.personal, leaves)).toMatchObject({ amountMinor: -5_000, transferPairId: arrives })
+  })
+})
+
+describe('giving a transfer across ledgers an other side in this ledger', () => {
+  const FORM = { date: '2026-09-20', datetime: null, notes: null, tags: [] }
+
+  it('to another account of this ledger ends the link with the other ledger’s record, which stays and counts again', () => {
+    for (const origin of ['manual', 'sync'] as const) {
+      const w = world()
+      const savings = makeAccount(w.personal, 'Savings', 'savings')
+      const out = addTx(w.personal, w.chequing, '2026-09-20', -10_000, 'TRANSFER', { origin })
+      const into = w.bank(w.family, w.joint, 10_000, '2026-09-21')
+      updateTransaction(w.personal, out, { transferPairId: into }, w.across)
+      updateTransaction(w.personal, out, transactionUpdateSchema.parse({ accountId: w.chequing, ...FORM, transferAccountId: savings }), w.across)
+      expect(getTransaction(w.personal, out)).toMatchObject({ transferAccountId: savings, transferLedger: null })
+      expect(w.row(w.family, into)).toEqual(w.free)
+      expect(w.income(w.family)).toBe(10_000)
+      expect(w.activity(w.family).at(-1)).toBe('TRANSFER $100.00 on 2026-09-21 is no longer a transfer: its other side in Personal was unlinked')
+      w.sound()
+    }
+  })
+
+  it('“A new record” on an account both ledgers have adds it in this ledger and lets the other ledger’s record go', () => {
+    const w = world()
+    const out = addTx(w.personal, w.chequing, '2026-09-20', -10_000, 'TRANSFER')
+    const into = w.bank(w.family, w.visa, 10_000)
+    updateTransaction(w.personal, out, { transferPairId: into }, w.across)
+    const now = updateTransaction(w.personal, out, transactionUpdateSchema.parse({ accountId: w.chequing, ...FORM, transferAccountId: w.visa, transferNew: true }), w.across)
+    expect(now).toMatchObject({ transferAccountId: w.visa, transferLedger: null, transferPairAdded: true })
+    expect(getTransaction(w.personal, now.transferPairId!)).toMatchObject({ accountId: w.visa, amountMinor: 10_000, transferPairId: out })
+    expect(w.row(w.family, into)).toEqual(w.free)
+    w.sound()
+  })
+})
+
+describe('a bulk change a key is refused', () => {
+  it('changes nothing: the records before the refused one are left as they were', () => {
+    const w = world()
+    const mine = w.only(w.personal)
+    const plain = addTx(w.personal, w.chequing, '2026-09-19', -1_234, 'Cafe')
+    const { out } = w.linked()
+    expect(status(() => bulkUpdate(mine, { ids: [plain, out], delete: true }, w.across))).toEqual([403, BOTH])
+    expect([w.row(w.personal, plain)!.deleted, w.row(w.personal, out)!.deleted]).toEqual([0, 0])
+  })
+})
+
+describe('the activity a key limited to one of the two ledgers reads', () => {
+  it('has nothing of the other ledger that the record hides from it, and is whole for the app', () => {
+    const w = world()
+    const out = w.bank(w.personal, w.chequing, -10_000)
+    const into = w.bank(w.family, w.joint, 10_000)
+    const before = getTransaction(w.personal, out)
+    const after = updateTransaction(w.personal, out, { transferPairId: into }, w.across)
+    recordActivity(w.personal, TESTER, { action: 'update', entity: 'transaction', entityId: out, summary: 'Edited', ...diff(before, after)! })
+    // A bulk entry lists its records, and an account of this ledger is the key's to read.
+    recordActivity(w.personal, TESTER, { action: 'bulk_update', entity: 'transaction', summary: 'Changed', after: [{ id: out, transferAccountId: w.joint }, { id: 99, transferAccountId: w.visa }] })
+    const read = (ctx: AppContext) => listActivity(ctx, activityQuerySchema.parse({ entity: 'transaction' })).items.map((a) => a.after)
+    expect(read(w.personal)).toMatchObject([[{ transferAccountId: w.joint }, { transferAccountId: w.visa }], { transferPairId: into, transferLedger: { slug: 'family', name: 'Family' }, transferAccountId: w.joint }])
+    expect(read(w.only(w.personal))).toMatchObject([[{ transferAccountId: null }, { transferAccountId: w.visa }], { transferPairId: into, transferLedger: null, transferAccountId: null }])
   })
 })

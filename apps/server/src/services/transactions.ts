@@ -38,7 +38,7 @@ import { upsertTags } from './categories'
 import type { UsableLedgers } from './bank/service'
 import type { AppContext, CtxOf } from './context'
 import { payeeKeyOf, payeeNamerFor } from './payee-namer'
-import { linksFor } from './links'
+import { guardLinksAcross, linksFor, releaseLinksAcross, sumLinksAcross } from './links'
 import { bond, bondNamed, isPersonTransfer, releaseLinks, setTransferCategory, transferCandidates, transferCategoryId } from './matching'
 import { addPayment, cadenceInfo, getRecurring, giveBackPaidBefore, matchRecurring, paidOff, recalculateRecurring, setItemCategory, updateRecurring } from './recurring'
 import { checkSplitEdit, refuseSplitDelete, splitPartOf, splitsFor, type SplitEdit } from './splits'
@@ -164,6 +164,7 @@ export interface Across {
 }
 const NEEDS_BOTH =
   'This record is linked as a transfer with a record in another ledger. Changing, unlinking or deleting it needs a key that can use both ledgers, or do it in the app.'
+const RESTORE_NEEDS_BOTH = 'This record was deleted as a transfer with a record in another ledger. Restoring it needs a key that can use both ledgers, or do it in the app.'
 const NOT_THIS_KEYS = 'This key can’t use the ledger that record or account is in, so it can’t link a transfer there. Use a key that can use both ledgers, or do it in the app.'
 const forbidden = (message: string): never => {
   throw new HTTPException(403, { message })
@@ -182,10 +183,12 @@ const isSynced = (ctx: AppContext, accountId: number) =>
     'SELECT 1 FROM bank_accounts b JOIN ledger_accounts a ON a.id = b.account_id AND a.ledger_id = @ledger AND a.home_ledger_id = @ledger WHERE b.account_id = ?',
     accountId,
   )
-/** Money in that's the refund of one purchase (and linked to nothing else): it has that one's name. */
-const isRefundOfOne = (ctx: AppContext, id: number) =>
+/** Money in that's the refund of one purchase (and linked to nothing else): it has that one's name. Not of a purchase another ledger holds: it has its own name. */
+export const isRefundOfOne = (ctx: AppContext, id: number) =>
   !!ctx.q.pluck(
-    "SELECT count(*) = 1 AND min(l.kind) = 'refund' FROM transaction_links l JOIN transactions t ON t.id = l.money_in_id WHERE t.ledger_id = @ledger AND t.id = ?",
+    `SELECT count(*) = 1 AND min(l.kind) = 'refund' AND count(b.id) = 1 FROM transaction_links l JOIN transactions t ON t.id = l.money_in_id
+       LEFT JOIN transactions b ON b.id = l.money_out_id AND b.ledger_id = t.ledger_id
+     WHERE t.ledger_id = @ledger AND t.id = ?`,
     id,
   )
 
@@ -380,26 +383,24 @@ export function linkCandidates(ctx: AppContext, id: number, opts: { kind: LinkKi
     else if (isIn) params.push(addDays(self.date, -PAYBACK_BEFORE_DAYS), addDays(self.date, PAYBACK_AFTER_DAYS))
     else params.push(addDays(self.date, -PAYBACK_AFTER_DAYS), addDays(self.date, PAYBACK_BEFORE_DAYS))
   }
-  // What's left of each to link: its amount, less its links to others (not this one).
-  const [mine, theirs] = isIn ? ['money_in_id', 'money_out_id'] : ['money_out_id', 'money_in_id']
+  // What's left of each to link: its amount, less its links to others (not this one), whichever ledger holds those. A bill's
+  // are the link lines in its ledger, and money in's are its linked amount.
+  const linked = isIn
+    ? 'coalesce((SELECT sum(x.amount_minor) FROM transaction_lines x WHERE x.ledger_id = t.ledger_id AND x.owner_id = t.id AND x.link_kind IS NOT NULL AND x.id != ? AND x.deleted_at IS NULL), 0)'
+    : '(t.linked_minor - coalesce((SELECT sum(l.amount_minor) FROM transaction_links l WHERE l.money_in_id = t.id AND l.money_out_id = ?), 0))'
   const rows = ctx.q.all<TxRow & { left_minor: number; income: number }>(
     `SELECT * FROM (
-       SELECT ${ROW}, abs(t.amount_minor) - coalesce((SELECT sum(l.amount_minor) FROM transaction_links l
-         JOIN transactions o ON o.id = l.${mine} WHERE l.${theirs} = t.id AND l.${mine} != ? AND o.ledger_id = t.ledger_id AND o.deleted_at IS NULL), 0) AS left_minor,
+       SELECT ${ROW}, abs(t.amount_minor) - ${linked} AS left_minor,
          coalesce((SELECT c.is_income FROM ledger_categories c WHERE c.id = t.category_id AND c.ledger_id = t.ledger_id), 0) AS income
        FROM transactions t WHERE ${where.join(' AND ')})
      WHERE left_minor > 0 ORDER BY sort_key DESC LIMIT ${looking ? LOOKING_ROWS : AROUND_ROWS}`,
     self.id,
     ...params,
   )
-  // What's left of this one to link.
+  // What's left of this one to link, its links with records of any ledger counted.
   const myLeft =
     Math.abs(self.amount_minor) -
-    ctx.q.pluck<number>(
-      `SELECT coalesce(sum(l.amount_minor), 0) FROM transaction_links l JOIN transactions o ON o.id = l.${theirs}
-       WHERE o.ledger_id = @ledger AND l.${mine} = ? AND o.deleted_at IS NULL`,
-      self.id,
-    )!
+    ctx.accountWide.links({ ids: [self.id] }).reduce((sum, l) => ((isIn ? l.in : l.out).id === self.id && !(isIn ? l.out : l.in).deleted ? sum + l.amountMinor : sum), 0)
   const days = (r: TxRow) => Math.abs(Date.parse(r.date) - Date.parse(self.date))
   const ranked = rows
     .map((r) => {
@@ -480,18 +481,27 @@ export function recurringPaymentCandidates(ctx: AppContext, itemId: number, opts
   return ranked.map(({ likely }, i) => ({ transaction: list[i]!, likely }))
 }
 
-/** A transaction's links, each with the transaction on its other side. */
-export function linkedTransactions(ctx: AppContext, id: number): LinkedTransaction[] {
+/**
+ * A transaction's links, each with the transaction on its other side. One another ledger holds is
+ * read through that ledger's context (with `across`), as that ledger has it, for a caller who may
+ * use it: the link says which ledger (`link.ledger`). One in a ledger the caller can't use is left out.
+ */
+export function linkedTransactions(ctx: AppContext, id: number, across?: Across): LinkedTransaction[] {
   getRow(ctx, id, true)
   const links = linksFor(ctx, [id]).get(id) ?? []
   if (!links.length) return []
-  const rows = ctx.q.all<TxRow>(
-    `SELECT ${ROW} FROM transactions t WHERE t.ledger_id = @ledger AND t.id IN (SELECT value FROM json_each(?))`,
-    JSON.stringify(links.map((l) => l.transactionId)),
-  )
-  const byId = new Map(dtos(ctx, rows).map((t) => [t.id, t]))
+  const read = (at: AppContext, ids: Array<number | null>) =>
+    dtos(at, at.q.all<TxRow>(`SELECT ${ROW} FROM transactions t WHERE t.ledger_id = @ledger AND t.id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids)))
+  const byId = new Map(read(ctx, links.filter((l) => !l.ledger).map((l) => l.transactionId)).map((t) => [t.id, t]))
+  if (across) {
+    const elsewhere = new Set(links.flatMap((l) => (l.ledger && l.transactionId !== null ? [l.transactionId] : [])))
+    const held = ctx.accountWide.otherSides([...elsewhere])
+    for (const ledgerId of new Set(held.map((o) => o.ledgerId))) {
+      for (const t of read(ctxThere(ctx, across, ledgerId), held.filter((o) => o.ledgerId === ledgerId).map((o) => o.id))) byId.set(t.id, t)
+    }
+  }
   return links.flatMap((link) => {
-    const transaction = byId.get(link.transactionId)
+    const transaction = byId.get(link.transactionId ?? -1)
     return transaction ? [{ link, transaction }] : []
   })
 }
@@ -566,9 +576,11 @@ function listWhere(q: Omit<QueryInput, 'limit' | 'cursor'>) {
   if (q.needsReview) where.push('t.needs_review = 1')
   if (q.notCounted) where.push('t.not_counted = 1')
   // By label, the list is what the summary counts (COUNTABLE): no transfer's side, nothing marked Not counted or looking like a
-  // transfer, and money in linked in full only when a bill it pays back counts.
+  // transfer, and money in linked in full only when a bill it pays back counts. In this ledger: linked in full to a bill another
+  // ledger holds, it keeps a category of its own and counts there.
   const counted = `t.transfer_pair_id IS NULL AND t.not_counted = 0 AND t.transfer_hint = 0
-    AND (t.category_source IS NOT 'linked' OR ${linkedTo('b.not_counted = 0 AND b.transfer_hint = 0')})`
+    AND (t.category_source IS NOT 'linked' OR ${linkedTo('b.not_counted = 0 AND b.transfer_hint = 0')})
+    AND (t.linked_minor = 0 OR t.amount_minor != t.linked_minor OR t.category_source IS 'linked')`
   if (q.labelId === 'none') {
     // Spending in categories without a label, as the summary counts it: with refunds and paybacks of it.
     const unlabelled = `SELECT c.id FROM ledger_categories c WHERE c.ledger_id = @ledger AND c.is_income = 0 AND c.exclude_from_totals = 0
@@ -623,17 +635,20 @@ export function listTransactions(ctx: AppContext, q: QueryInput): TransactionPag
  * their amounts added up as a day's heading adds them (a transfer's sides left out), and what they
  * spent and brought in by the reports' rules (see reports.ts), so a transfer or a category left out
  * of totals counts in `count` but not in that money. The money is on the day its transaction is
- * listed: a payback's on its own date, not its bill's as in reports.
+ * listed: a payback's on its own date, not its bill's as in reports. Money in another ledger holds
+ * that pays a bill back is no row of this list, so it comes off on its bill's day.
  */
 export function listTransactionDays(ctx: AppContext, q: z.output<typeof transactionDaysQuerySchema>): TransactionDays {
   const { where, params, named } = listWhere(q)
+  // The lines of the listed rows: their own, and the ones of money in another ledger holds, by their bill.
+  const lines = (on: string) =>
+    `SELECT l.date, CASE WHEN ${IS_SPENDING} THEN -t.amount_minor ELSE 0 END AS spent, CASE WHEN ${IS_INCOME} THEN t.amount_minor ELSE 0 END AS income
+     FROM listed l JOIN transaction_lines t ON ${on} LEFT JOIN ledger_categories c ON c.id = t.category_id AND c.ledger_id = t.ledger_id
+     WHERE t.ledger_id = @ledger AND ${COUNTABLE}`
   const days = ctx.q.all<TransactionDays['days'][number]>(
     `WITH listed AS (SELECT t.id, t.date, t.amount_minor, t.transfer_pair_id FROM transactions t WHERE ${where.join(' AND ')}),
-     money AS (SELECT l.date,
-         sum(CASE WHEN ${IS_SPENDING} THEN -t.amount_minor ELSE 0 END) AS spent,
-         sum(CASE WHEN ${IS_INCOME} THEN t.amount_minor ELSE 0 END) AS income
-       FROM listed l JOIN transaction_lines t ON t.id = l.id LEFT JOIN ledger_categories c ON c.id = t.category_id AND c.ledger_id = t.ledger_id
-       WHERE t.ledger_id = @ledger AND ${COUNTABLE} GROUP BY l.date)
+     money AS (SELECT date, sum(spent) AS spent, sum(income) AS income FROM (${lines('t.id = l.id')}
+       UNION ALL ${lines('t.owner_id = l.id AND t.link_kind IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions m WHERE m.id = t.id AND m.ledger_id = @ledger)')}) GROUP BY date)
      SELECT l.date, count(*) AS count, sum(CASE WHEN l.transfer_pair_id IS NULL THEN l.amount_minor ELSE 0 END) AS totalMinor,
        coalesce(m.spent, 0) AS spentMinor, coalesce(m.income, 0) AS incomeMinor
      FROM listed l LEFT JOIN money m ON m.date = l.date GROUP BY l.date ORDER BY l.date`,
@@ -775,7 +790,7 @@ export const NO_TRANSFER_CATEGORY = `category_id = CASE WHEN ${MOVES_MONEY} THEN
  * category, fee and discount (it may be a transfer still). With `reject`, a person ended it: the
  * other side goes back to an expense or income with no category (it can't keep a transfer
  * category), and the pair is remembered as not one (transfer_rejections), so matching never bonds
- * them again. Without it (a move to another ledger), the other side keeps the category it has.
+ * them again. Without it, the other side keeps the category it has.
  * With `deleteEntered`, the other side is deleted (soft, so it can be restored) when the app added
  * it for this transfer (pairAdded): 409 when it's a split payment (refuseSplitDelete). A record
  * that was there on its own always stays. Returns the other side's id, or null when it isn't bonded.
@@ -1373,6 +1388,10 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
   if (farSide && !unlinksTransfer && !(far && across) && (amountChanges || differs(input.transferFeeMinor, row.transfer_fee_minor) || differs(input.transferDiscountMinor, row.transfer_discount_minor) || givesPairFees)) {
     forbidden(NEEDS_BOTH)
   }
+  // Money in that pays back a bill another ledger holds counts there, by its date and whether it counts.
+  if (row.amount_minor > 0 && (amountChanges || (input.date !== undefined && input.date !== row.date) || (input.notCounted !== undefined && input.notCounted !== !!row.not_counted))) {
+    guardLinksAcross(ctx, [id])
+  }
   const dateChanges = (input.date !== undefined && input.date !== row.date) || (datetime !== undefined && datetime !== row.datetime)
   const payeeChanges = input.payee !== undefined && input.payee !== row.payee
   const statusChanges = input.status !== undefined && input.status !== row.status
@@ -1490,12 +1509,14 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
     // What leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount. Checked only when
     // this request changed an amount, a fee, a discount or the link: a pair a bank sync left unbalanced holds nothing else up.
     if ((moneyChanges || makes || picks) && end.transfer_pair_id) {
-      // A record another ledger holds is read there: the one just chosen, or the one it had.
-      const endFar = picks ? ctx.accountWide.otherSides([end.transfer_pair_id]).find((o) => o.ledgerId !== ctx.ledger.id) : far
+      // A record another ledger holds is read there: the one just chosen, or the one it had. One just made is this ledger's.
+      const endFar = picks || makes ? ctx.accountWide.otherSides([end.transfer_pair_id]).find((o) => o.ledgerId !== ctx.ledger.id) : far
       const other = getRow(endFar && across ? ctxThere(ctx, across, endFar.ledgerId) : ctx, end.transfer_pair_id, true)
       const [out, into] = end.amount_minor < 0 ? [end, other] : [other, end]
       const leaves = out.amount_minor < 0 ? transferAmount(out.amount_minor, out.transfer_fee_minor, out.transfer_discount_minor) : 0
       const arrives = into.amount_minor > 0 ? transferAmount(into.amount_minor, into.transfer_fee_minor, into.transfer_discount_minor) : 0
+      // A side of zero is neither: nothing leaves and nothing arrives, which balances.
+      if (leaves === arrives && leaves <= 0) badRequest(NOTHING_TO_TRANSFER)
       if (leaves !== arrives) {
         const names = accountNames(ctx, true)
         const nameOf = (r: TxRow) => (r === other && endFar ? `${endFar.accountName} in ${endFar.name}` : names.get(r.account_id))
@@ -1607,13 +1628,16 @@ export function acceptAllSuggestions(ctx: AppContext): number {
  * unless that side is a record the app added for the transfer, which goes with it. One another
  * ledger holds always stays there, let go through `across` (403 for a key that can't use that ledger). Not a split
  * payment or a split row, nor a transfer whose other side would go with it and is a split
- * payment: 409 (refuseSplitDelete).
+ * payment: 409 (refuseSplitDelete). Its refund and payback links stay, as inside a ledger: money in
+ * another ledger holds that paid it back counts again there until it is restored (sumLinksAcross:
+ * 403 for a key that can't use that ledger).
  */
 export function deleteTransaction(ctx: AppContext, id: number, across?: Across) {
   const row = getRow(ctx, id)
   refuseSplitDeletes(ctx, row)
   const itemWasPaidOff = row.recurring_item_id ? paidOff(ctx, row.recurring_item_id) : false
   const stamp = new Date().toISOString()
+  guardLinksAcross(ctx, [id])
   if (row.transfer_pair_id && !pairAdded(row)) {
     // The other side is a record of its own, which stays.
     ctx.q.transaction(() => {
@@ -1622,14 +1646,35 @@ export function deleteTransaction(ctx: AppContext, id: number, across?: Across) 
     })
     return
   }
-  ctx.q.run('UPDATE transactions SET deleted_at = ? WHERE ledger_id = @ledger AND id IN (?, ?)', stamp, id, row.transfer_pair_id ?? -1)
+  ctx.q.transaction(() => {
+    ctx.q.run('UPDATE transactions SET deleted_at = ? WHERE ledger_id = @ledger AND id IN (?, ?)', stamp, id, row.transfer_pair_id ?? -1)
+    sumLinksAcross(ctx, [id])
+  })
   if (row.recurring_item_id) recalculateRecurring(ctx, row.recurring_item_id, { removed: true, followAmount: true, wasPaidOff: itemWasPaidOff })
 }
 
-/** Restores it, with the other side of a transfer that was deleted with it. A transfer that was waiting for its other side looks for it again. */
-export function restoreTransaction(ctx: AppContext, id: number): Transaction {
+/**
+ * Restores it, with the other side of a transfer that was deleted with it. Another ledger holds that
+ * side once one of the two went there with its account: it is restored there through `across`, and
+ * its ledger's activity says so, so the two come back paired across the ledgers. A key that can't
+ * use that ledger restores neither (403, and without `across`): one side alone would be half a
+ * transfer. A transfer that was waiting for its other side looks for it again.
+ */
+export function restoreTransaction(ctx: AppContext, id: number, across?: Across): Transaction {
   const row = getRow(ctx, id, true)
-  ctx.q.run('UPDATE transactions SET deleted_at = NULL, removed_at = NULL WHERE ledger_id = @ledger AND id IN (?, ?)', id, row.transfer_pair_id ?? -1)
+  const far = row.deleted_at && row.transfer_pair_id ? ctx.accountWide.otherSides([row.transfer_pair_id]).find((o) => o.ledgerId !== ctx.ledger.id && o.deleted) : undefined
+  if (far && (!across || !mayUse(ctx, far.ledgerId))) forbidden(RESTORE_NEEDS_BOTH)
+  guardLinksAcross(ctx, [id])
+  ctx.q.transaction(() => {
+    ctx.q.run('UPDATE transactions SET deleted_at = NULL, removed_at = NULL WHERE ledger_id = @ledger AND id IN (?, ?)', id, row.transfer_pair_id ?? -1)
+    if (far) {
+      const there = across!.ctxOf(far.ledgerId)
+      there.q.run('UPDATE transactions SET deleted_at = NULL, removed_at = NULL WHERE ledger_id = @ledger AND id = ?', far.id)
+      const t = getTransaction(there, far.id)
+      recordActivity(there, across!.actor, { action: 'restore', entity: 'transaction', entityId: far.id, summary: `Restored ${t.payee} ${formatMoney(t.amountMinor, t.currency)} on ${t.date} with its other side in ${ctx.ledger.name}` })
+    }
+    sumLinksAcross(ctx, [id])
+  })
   if (!row.transfer_pair_id && row.transfer_account_id !== null) bondNamed(ctx, id)
   if (row.recurring_item_id) recalculateRecurring(ctx, row.recurring_item_id, { followAmount: true })
   return getTransaction(ctx, id)
@@ -1659,31 +1704,34 @@ export function bulkUpdate(ctx: AppContext, input: BulkInput, across?: Across): 
     }
   }
   let updated = 0
-  for (const id of input.ids) {
-    const row = ctx.q.get<{ id: number; deleted_at: string | null; category_source: string | null; with_account: number }>(
-      'SELECT id, deleted_at, category_source, transfer_pair_id IS NOT NULL OR transfer_account_id IS NOT NULL AS with_account FROM transactions WHERE id = ? AND ledger_id = @ledger',
-      id,
-    )
-    if (!row || row.deleted_at) continue
-    if (input.delete) {
-      deleteTransaction(ctx, id, across)
+  // All of them or none: one that is refused (a link with a ledger the key can't use, say) leaves the ones before it as they were.
+  ctx.q.transaction(() => {
+    for (const id of input.ids) {
+      const row = ctx.q.get<{ id: number; deleted_at: string | null; category_source: string | null; with_account: number }>(
+        'SELECT id, deleted_at, category_source, transfer_pair_id IS NOT NULL OR transfer_account_id IS NOT NULL AS with_account FROM transactions WHERE id = ? AND ledger_id = @ledger',
+        id,
+      )
+      if (!row || row.deleted_at) continue
+      if (input.delete) {
+        deleteTransaction(ctx, id, across)
+        updated++
+        continue
+      }
+      // Money in linked in full keeps what it pays back's category. A transfer stays one: an expense or
+      // income category would take its other side off, which is for one edit at a time.
+      const keepsTransfer = !!row.with_account && !toTransferCategory
+      if (input.categoryId !== undefined && row.category_source !== 'linked' && !keepsTransfer) updateTransaction(ctx, id, { categoryId: input.categoryId }, across)
+      if (input.notCounted !== undefined && !row.with_account) updateTransaction(ctx, id, { notCounted: input.notCounted })
+      if (input.acceptSuggestions) acceptSuggestion(ctx, id)
+      if (input.addTags?.length || input.removeTags?.length) {
+        const current = (tagsFor(ctx, [id]).get(id) ?? []).map((t) => t.name)
+        const remove = new Set((input.removeTags ?? []).map((t) => t.replace(/^#/, '').toLowerCase()))
+        const next = [...new Set([...current.filter((t) => !remove.has(t)), ...(input.addTags ?? [])])]
+        setTags(ctx, id, next)
+      }
       updated++
-      continue
     }
-    // Money in linked in full keeps what it pays back's category. A transfer stays one: an expense or
-    // income category would take its other side off, which is for one edit at a time.
-    const keepsTransfer = !!row.with_account && !toTransferCategory
-    if (input.categoryId !== undefined && row.category_source !== 'linked' && !keepsTransfer) updateTransaction(ctx, id, { categoryId: input.categoryId }, across)
-    if (input.notCounted !== undefined && !row.with_account) updateTransaction(ctx, id, { notCounted: input.notCounted })
-    if (input.acceptSuggestions) acceptSuggestion(ctx, id)
-    if (input.addTags?.length || input.removeTags?.length) {
-      const current = (tagsFor(ctx, [id]).get(id) ?? []).map((t) => t.name)
-      const remove = new Set((input.removeTags ?? []).map((t) => t.replace(/^#/, '').toLowerCase()))
-      const next = [...new Set([...current.filter((t) => !remove.has(t)), ...(input.addTags ?? [])])]
-      setTags(ctx, id, next)
-    }
-    updated++
-  }
+  })
   return { updated }
 }
 
@@ -1720,12 +1768,15 @@ export function withChanges(ctx: AppContext, ids: number[], fn: () => void): Omi
  * Purges soft-deleted transactions older than `days` (called by the nightly job). Not the rows
  * kept only for their bank ids (bank_id_only): those stay as long as their account does. A record
  * another ledger holds that still names one of them as its transfer's other side is let go first
- * (endLinksAcross, with `across`): deleting a side ends its link, so this finds none.
+ * (endLinksAcross, with `across`): deleting a side ends its link, so this finds none. A refund or
+ * payback link stays with a deleted record, so the ones with records other ledgers hold are let go
+ * here, before the rows go (releaseLinksAcross).
  */
 export function purgeDeleted(ctx: AppContext, days = 30, across?: Across) {
   const cutoff = new Date(ctx.now().getTime() - days * 86_400_000).toISOString()
   ctx.q.transaction(() => {
     endLinksAcross(ctx, across, 'was deleted', ctx.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND deleted_at IS NOT NULL AND deleted_at < ? AND bank_id_only = 0', cutoff))
+    releaseLinksAcross(ctx, across, 'was deleted', ctx.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND deleted_at IS NOT NULL AND deleted_at < ? AND bank_id_only = 0', cutoff))
     releaseLinks(ctx, 'deleted_at IS NOT NULL AND deleted_at < ? AND bank_id_only = 0', cutoff)
     ctx.q.run('DELETE FROM transactions WHERE ledger_id = @ledger AND deleted_at IS NOT NULL AND deleted_at < ? AND bank_id_only = 0', cutoff)
   })

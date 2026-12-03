@@ -152,11 +152,10 @@ function matchCards(ctx: AppContext, since: string): MatchResult {
       from,
       to,
     )
-  /** What's already been paid back of a purchase: refunds and paybacks. */
+  /** What's already been paid back of a purchase: refunds and paybacks, whichever ledger holds the money in (a link's lines are in its bill's ledger). */
   const refunded = (purchaseId: number) =>
     ctx.q.pluck<number>(
-      `SELECT coalesce(sum(l.amount_minor), 0) FROM transaction_links l JOIN transactions m ON m.id = l.money_in_id
-       WHERE m.ledger_id = @ledger AND l.money_out_id = ? AND m.deleted_at IS NULL`,
+      'SELECT coalesce(sum(amount_minor), 0) FROM transaction_lines WHERE ledger_id = @ledger AND owner_id = ? AND link_kind IS NOT NULL AND deleted_at IS NULL',
       purchaseId,
     )!
   const linkRefund = (values: { id: number; purchase: number; amount: number }) =>

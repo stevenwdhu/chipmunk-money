@@ -300,14 +300,15 @@ describe('POST /transactions/move', () => {
     expect(dry.body).toEqual({
       moved: 1,
       carried: 0,
-      unlinked: 0,
-      unpaired: 0,
+      links: [],
       recategorized: 0,
+      recategorizedFrom: [],
       recurringDetached: 0,
       recurringItems: [],
       tagsCreated: 0,
       matched: { refunds: 0, transfers: 0, payments: 0, cleared: 0 },
-      dropped: { links: [], partlyLinked: [], pairs: [], recurring: [] },
+      transfers: [],
+      dropped: { waiting: [], recurring: [] },
       dryRun: true,
     })
     expect((await w.call('GET', `${w.base(w.personal)}/transactions/${w.p1}`)).status).toBe(200)

@@ -193,6 +193,8 @@ function reportLines(sqlite: SQLite): string {
 /** Triggers, indexes and views of the baseline that a later migration drops on purpose, and why. */
 const DROPPED: Record<string, string> = {
   'trigger keep_ledger_transactions': '0002: a transaction can move to another ledger that has its account, which tx_move_keeps_refs guards instead.',
+  'trigger guard_transaction_links_insert': '0010: a refund or payback link belongs to its two records, which two ledgers may hold once one has moved.',
+  'trigger guard_transaction_links_update': '0010: the same, for a link whose record is changed.',
 }
 
 /** Whether a write was refused by a trigger (a guard), not for some other reason such as a missing column. */
@@ -312,7 +314,6 @@ function upgradeProblems(migrations: string): string[] {
     ["an account with another ledger's institution", run("INSERT INTO accounts (ledger_id, name, type, institution_id) VALUES ('A', 'x', 'cash', ?)", B.institution)],
     ['a transaction moved to another ledger', run("UPDATE transactions SET ledger_id = 'B' WHERE id = ?", A.purchase)],
     ['an account moved to another ledger', run("UPDATE accounts SET ledger_id = 'B' WHERE id = ?", A.account)],
-    ["a refund linked to another ledger's purchase", run("INSERT INTO transaction_links (kind, money_in_id, money_out_id, amount_minor) VALUES ('refund', ?, ?, 1)", A.refund, B.purchase)],
     // 0009 made the transactions guards again without the transfer pair: the rest of them holds.
     ["a transaction with another ledger's recurring item", run('UPDATE transactions SET recurring_item_id = ? WHERE id = ?', B.item, A.purchase)],
     ["a transaction with another ledger's import batch", run('UPDATE transactions SET import_batch_id = ? WHERE id = ?', B.batch, A.purchase)],
@@ -327,6 +328,12 @@ function upgradeProblems(migrations: string): string[] {
     run("INSERT INTO transactions (ledger_id, account_id, date, amount_minor, payee, payee_key, transfer_pair_id) VALUES ('A', ?, '2026-09-01', -100, 'x', 'x', ?)", A.account, B.purchase)()
   } catch (err) {
     problems.push(`a transfer paired with another ledger's row was refused: ${(err as Error).message}`)
+  }
+  // 0010: a refund or payback link's two records may be held by two ledgers.
+  try {
+    run("INSERT INTO transaction_links (kind, money_in_id, money_out_id, amount_minor) VALUES ('payback', ?, ?, 1)", A.transferIn, B.purchase)()
+  } catch (err) {
+    problems.push(`a link with another ledger's purchase was refused: ${(err as Error).message}`)
   }
   try {
     transaction(A.account)()
@@ -365,7 +372,7 @@ function rebuildTable(name: string, opts: { legacyRename?: boolean; view?: strin
 }
 
 describe('upgrading a database from the baseline', () => {
-  it('keeps every row, foreign key, account and guard, and lets a transfer pair be another ledger’s (0009)', () => {
+  it('keeps every row, foreign key, account, guard and report line, and lets a transfer pair (0009) and a link’s other record (0010) be another ledger’s', () => {
     expect(upgradeProblems(env.migrations)).toEqual([])
   })
 

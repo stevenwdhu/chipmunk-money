@@ -3,6 +3,7 @@ import { arrivalSuggestion } from '../categorize'
 import type { BankRow } from '../account-rows'
 import type { AppContext, CtxOf } from '../context'
 import type { ActivityActor } from '../activity'
+import { sumLinksAcross } from '../links'
 import { followBankSide } from '../matching'
 import { matchRecurring, paidOff, recalculateRecurring } from '../recurring'
 import { isSplitIntoCategories, learnOwn } from '../category-splits'
@@ -212,6 +213,7 @@ export function applyRemoteTransactions(
   const restore = (row: LocalRow) => {
     const at = holder(row)
     one(at.q.run('UPDATE transactions SET deleted_at = NULL, removed_at = NULL WHERE id = @id AND ledger_id = @ledger AND deleted_at IS NOT NULL', { id: row.id }), 'restore', row.id)
+    sumLinksAcross(at, [row.id])
     const itemId = at.q.pluck<number | null>('SELECT recurring_item_id FROM transactions WHERE id = @id AND ledger_id = @ledger', { id: row.id })
     if (itemId) gaining.set(row.ledgerId, (gaining.get(row.ledgerId) ?? new Set()).add(itemId))
   }
@@ -387,6 +389,8 @@ export function applyRemoteTransactions(
         at.q.run(`UPDATE transactions SET transfer_fee_minor = 0, transfer_discount_minor = 0, ${NO_TRANSFER_CATEGORY} WHERE id = ? AND ledger_id = @ledger`, p.id)
       }
       one(at.q.run('UPDATE transactions SET deleted_at = @now, removed_at = @now WHERE id = @id AND ledger_id = @ledger AND deleted_at IS NULL', { now, id: p.id }), 'removal', p.id)
+      // Its refund and payback links stay, as when a person deletes it: money in another ledger holds that paid it back counts again there.
+      sumLinksAcross(at, [p.id])
       counted(p.ledgerId, 'removed')
     }
 

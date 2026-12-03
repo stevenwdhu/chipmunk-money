@@ -928,9 +928,10 @@ for (const world of WORLDS) {
 /**
  * Refused with the same status, but saying why: a transfer may be with a record another ledger holds,
  * so the app, which can use every ledger, is told to choose the record there. A key limited to this
- * ledger gets one answer for both (cross-ledger-transfers.test.ts).
+ * ledger gets one answer for both (cross-ledger-transfers.test.ts). The same for a refund or payback
+ * link with a record another ledger holds, which only a move makes (cross-ledger-links.test.ts).
  */
-const TOLD_WHERE = new Set(['POST transactions transferAccountId'])
+const TOLD_WHERE = new Set(['POST transactions transferAccountId', 'links transactionId', 'links together transactionId'])
 
 type Id = (kind: NumberKind) => number
 

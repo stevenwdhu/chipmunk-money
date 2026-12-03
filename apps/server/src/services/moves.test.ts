@@ -243,7 +243,7 @@ describe('moving transactions: categories', () => {
 })
 
 describe('moving transactions: links, pairs, recurring items, tags', () => {
-  it('carries a refund over with its purchase, and lets it go when one moves alone', () => {
+  it('carries a refund over with its purchase, and keeps the link across the two ledgers when one moves alone', () => {
     const w = world()
     const { personal, family } = w
     const groceries = categoryId(personal, 'Groceries')
@@ -252,18 +252,18 @@ describe('moving transactions: links, pairs, recurring items, tags', () => {
     setLinks(personal, refund, [{ transactionId: purchase, kind: 'refund', amountMinor: 2000 }])
     expect(getTransaction(personal, refund)).toMatchObject({ categoryId: groceries, categorySource: 'linked' })
 
-    // The refund alone: the dry run says its link goes, and changes nothing.
+    // The refund alone: the dry run says its link is kept, with its purchase in Personal, and changes nothing.
     const before = w.everything(personal, family)
     expect(w.move(personal, [refund], family, { dryRun: true })).toMatchObject({
       moved: 1,
       carried: 0,
-      unlinked: 1,
-      dropped: { links: [{ moneyIn: refund, moneyOut: purchase, kind: 'refund', amountMinor: 2000 }], partlyLinked: [] },
+      links: [{ moneyIn: refund, moneyOut: purchase, kind: 'refund', amountMinor: 2000, ledger: 'personal' }],
+      dropped: { waiting: [], recurring: [] },
     })
     expect(w.everything(personal, family)).toEqual(before)
 
     // Together, the link comes along and the refund still follows its purchase.
-    expect(w.move(personal, [purchase, refund], family)).toMatchObject({ moved: 2, carried: 1, unlinked: 0 })
+    expect(w.move(personal, [purchase, refund], family)).toMatchObject({ moved: 2, carried: 1, links: [{ moneyIn: refund, moneyOut: purchase, ledger: 'family' }] })
     expect(getTransaction(family, refund)).toMatchObject({
       links: [{ kind: 'refund', transactionId: purchase, amountMinor: 2000 }],
       categoryId: groceries,
@@ -271,14 +271,18 @@ describe('moving transactions: links, pairs, recurring items, tags', () => {
     })
     w.check()
 
-    // Back home alone: unlinked, it keeps its category as yours.
-    expect(w.move(family, [refund], personal)).toMatchObject({ moved: 1, unlinked: 1 })
-    expect(getTransaction(personal, refund)).toMatchObject({ links: [], categoryId: groceries, categorySource: 'user' })
-    expect(getTransaction(family, purchase).links).toEqual([])
+    // Back home alone: still linked, across the two ledgers, and it keeps its category as yours (cross-ledger-links.test.ts).
+    expect(w.move(family, [refund], personal)).toMatchObject({ moved: 1, carried: 0, links: [{ moneyIn: refund, moneyOut: purchase, ledger: 'family' }] })
+    expect(getTransaction(personal, refund)).toMatchObject({
+      links: [{ kind: 'refund', transactionId: purchase, amountMinor: 2000, ledger: { slug: 'family', name: 'Family' } }],
+      categoryId: groceries,
+      categorySource: 'user',
+    })
+    expect(getTransaction(family, purchase).links).toMatchObject([{ kind: 'refund', transactionId: refund, amountMinor: 2000, ledger: { slug: 'personal' } }])
     w.check()
   })
 
-  it('says when a payback is left partly linked, its rest counting as income where it stays', () => {
+  it('keeps every link of a payback when one of its bills moves, and lets go of none', () => {
     const w = world()
     const { personal, family } = w
     const dinner = w.row(personal, '2026-09-20', -6000, { payee: 'Bistro', category: 'Dine out' })
@@ -289,18 +293,22 @@ describe('moving transactions: links, pairs, recurring items, tags', () => {
       { transactionId: lunch, kind: 'payback', amountMinor: 1000 },
     ])
     const dry = w.move(personal, [dinner], family, { dryRun: true })
-    expect(dry.dropped).toEqual({
-      links: [{ moneyIn: payback, moneyOut: dinner, kind: 'payback', amountMinor: 3000 }],
-      partlyLinked: [{ id: payback, ledger: 'personal', payee: 'Jane e-Transfer', leftMinor: 3000 }],
-      pairs: [],
-      recurring: [],
+    expect(dry.dropped).toEqual({ waiting: [], recurring: [] })
+    expect(dry.links).toEqual([{ moneyIn: payback, moneyOut: dinner, kind: 'payback', amountMinor: 3000, ledger: 'personal' }])
+    expect(w.move(personal, [dinner], family)).toMatchObject({ links: dry.links })
+    // Linked in full to two bills still, one of them Family's now: no category of its own, as before.
+    expect(getTransaction(personal, payback)).toMatchObject({
+      links: [
+        { transactionId: dinner, amountMinor: 3000, ledger: { slug: 'family' } },
+        { transactionId: lunch, amountMinor: 1000, ledger: null },
+      ],
+      categoryId: null,
+      categorySource: 'linked',
     })
-    expect(w.move(personal, [dinner], family)).toMatchObject({ unlinked: 1 })
-    expect(getTransaction(personal, payback)).toMatchObject({ links: [{ transactionId: lunch, amountMinor: 1000 }], categoryId: null, categorySource: null })
     w.check()
   })
 
-  it('unpairs a card payment on both sides, and the other ledger pairs it with its own withdrawal', () => {
+  it('keeps a card payment paired with its withdrawal, across the two ledgers, and the other ledger’s matching leaves it alone', () => {
     const w = world()
     const { personal, family } = w
     const chequing = makeAccount(personal, 'TD Chequing')
@@ -312,17 +320,37 @@ describe('moving transactions: links, pairs, recurring items, tags', () => {
 
     expect(w.move(personal, [payment], family)).toMatchObject({
       moved: 1,
-      unpaired: 1,
-      dropped: { pairs: [{ id: payment, pairId: withdrawal }] },
-      matched: { transfers: 1, refunds: 0, payments: 0, cleared: 0 },
+      transfers: [{ id: payment, pairId: withdrawal, ledger: 'personal' }],
+      dropped: { waiting: [] },
+      matched: { transfers: 0, refunds: 0, payments: 0, cleared: 0 },
     })
-    expect(getTransaction(family, payment)).toMatchObject({ transferPairId: theirs, categoryId: categoryId(family, 'Credit card payment'), categorySource: 'user' })
-    expect(getTransaction(family, theirs).transferPairId).toBe(payment)
-    // Left behind, it's no longer a transfer, keeps its category as yours, and isn't remembered as a rejected pair.
-    expect(getTransaction(personal, withdrawal)).toMatchObject({ transferPairId: null, categoryId: categoryId(personal, 'Credit card payment'), categorySource: 'user' })
+    // Still the withdrawal's other side, a matched transfer across the two ledgers, each in its own ledger's category.
+    expect(getTransaction(family, payment)).toMatchObject({
+      transferPairId: withdrawal,
+      transferLedger: { slug: 'personal', name: 'Personal' },
+      transferAccountId: chequing,
+      transferMatched: true,
+      categoryId: categoryId(family, 'Credit card payment'),
+      categorySource: 'user',
+    })
+    expect(getTransaction(personal, withdrawal)).toMatchObject({
+      transferPairId: payment,
+      transferLedger: { slug: 'family', name: 'Family' },
+      transferAccountId: w.visa,
+      transferMatched: true,
+      categoryId: categoryId(personal, 'Credit card payment'),
+    })
+    // Family's own withdrawal is nobody's other side: the payment has one.
+    expect(getTransaction(family, theirs).transferPairId).toBeNull()
     expect(
       personal.q.pluck('SELECT count(*) FROM transfer_rejections WHERE out_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND id = ?)', withdrawal),
     ).toBe(0)
+    w.check()
+
+    // Back to Personal, where its other side is: an ordinary transfer inside the ledger again.
+    expect(w.move(family, [payment], personal).transfers).toEqual([{ id: payment, pairId: withdrawal, ledger: 'personal' }])
+    expect(getTransaction(personal, payment)).toMatchObject({ transferPairId: withdrawal, transferLedger: null, transferAccountId: chequing, transferMatched: true })
+    expect(getTransaction(personal, withdrawal)).toMatchObject({ transferPairId: payment, transferLedger: null, transferAccountId: w.visa })
     w.check()
   })
 
@@ -850,7 +878,7 @@ describe('moving transactions: a recurring item goes with its payments', () => {
 })
 
 describe('moving a transfer', () => {
-  it('takes the other account off a row that moves and off the side that stays, and the fee off both: neither is a transfer any more', async () => {
+  it('keeps an entered transfer as a matched one across ledgers, with both fees, and a waiting one no longer waits where its account isn’t', async () => {
     const w = world()
     const chequing = makeAccount(w.personal, 'Chequing')
     const out = await createTransaction(
@@ -865,12 +893,33 @@ describe('moving a transfer', () => {
     w.personal.q.run('UPDATE transactions SET transfer_account_id = ?, transfer_fee_minor = 10 WHERE id = ? AND ledger_id = @ledger', chequing, waiting)
     expect(getTransaction(w.personal, waiting).transferWaiting).toBe(true)
 
-    w.move(w.personal, [paid, waiting], w.family)
-    // Family doesn't have Chequing: neither row names it there.
-    expect(getTransaction(w.family, paid)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 0, amountMinor: 9_950 })
+    expect(out).toMatchObject({ transferEntered: true })
+    expect(w.move(w.personal, [paid, waiting], w.family)).toMatchObject({
+      transfers: [{ id: paid, pairId: out.id, ledger: 'personal' }],
+      dropped: { waiting: [{ id: waiting, accountId: chequing }] },
+    })
+    // The two records and their link, held by two ledgers: a matched transfer, each side with its fee.
+    expect(getTransaction(w.family, paid)).toMatchObject({
+      transferPairId: out.id,
+      transferLedger: { slug: 'personal', name: 'Personal' },
+      transferAccountId: chequing,
+      transferMatched: true,
+      transferEntered: false,
+      transferFeeMinor: 50,
+      amountMinor: 9_950,
+      categoryId: categoryId(w.family, 'Credit card payment'),
+    })
+    expect(getTransaction(w.personal, out.id)).toMatchObject({
+      transferPairId: paid,
+      transferLedger: { slug: 'family', name: 'Family' },
+      transferAccountId: w.visa,
+      transferMatched: true,
+      transferEntered: false,
+      transferFeeMinor: 100,
+      categoryId: categoryId(w.personal, 'Credit card payment'),
+    })
+    // Family doesn't have Chequing: the one that waited on it waits for nothing there, without its fee.
     expect(getTransaction(w.family, waiting)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 0, amountMinor: 2_000 })
-    // The side that stays keeps its category (nobody said it isn't a transfer), and is an expense now.
-    expect(getTransaction(w.personal, out.id)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 0, categoryId: categoryId(w.personal, 'Credit card payment') })
     w.check()
   })
 })
@@ -893,7 +942,7 @@ describe('moving transactions: dry runs and balances', () => {
     const before = w.everything(personal, family)
     const dry = w.move(personal, ids, family, { dryRun: true })
     expect(w.everything(personal, family)).toEqual(before)
-    expect(dry).toMatchObject({ moved: 2, unlinked: 1, unpaired: 1 })
+    expect(dry).toMatchObject({ moved: 2, links: [{ moneyIn: refund, moneyOut: purchase, ledger: 'personal' }], transfers: [{ id: payment, ledger: 'personal' }] })
     // What it said is what it does.
     expect(w.move(personal, ids, family)).toEqual(dry)
     expect(family.q.column("SELECT summary FROM activity WHERE ledger_id = @ledger AND action = 'move'")).toEqual(['Personal moved 2 transactions to this ledger'])

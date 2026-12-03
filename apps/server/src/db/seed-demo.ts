@@ -10,6 +10,7 @@ import { createCustomReport } from '../services/custom-reports'
 import { addPayment, confirmRecurring, createRecurring, detectRecurring, dismissRecurring, listRecurring } from '../services/recurring'
 import { today } from '../services/settings'
 import { refuseWhileSharing } from '../services/sharing'
+import { releaseLinksAcross } from '../services/links'
 import { endLinksAcross, insertTransaction } from '../services/transactions'
 import type { Storage } from '../storage'
 import { clearLedger, safetyCopy } from './maintenance'
@@ -49,6 +50,7 @@ export function clearForDemo(storage: Storage, ctx: AppContext): string | null {
     for (const id of splitOff) leaveSplitOffBankIds(ctx, storage.ctxOf, id)
     // Transfers with records other ledgers hold end there first: those records stay, counted again.
     endLinksAcross(ctx, { ctxOf: storage.ctxOf, actor: { name: 'web', apiKeyId: null } }, 'went with the ledger’s data')
+    releaseLinksAcross(ctx, { ctxOf: storage.ctxOf, actor: { name: 'web', apiKeyId: null } }, 'went with the ledger’s data')
     clearLedger(storage.sqlite, ctx.ledger.id, KEPT_FOR_DEMO)
   })()
   return backup

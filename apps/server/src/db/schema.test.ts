@@ -181,10 +181,9 @@ describe('guard triggers', () => {
     expect(() => w.run("UPDATE payee_category_stats SET category_id = ? WHERE ledger_id = 'C'", w.shared.food)).toThrow(CROSS)
   })
 
-  it('keep both sides of links, rejections, tags and recurring payments in one ledger', () => {
+  it('keep both sides of rejections, tags and recurring payments in one ledger, and let a link’s two records be in two', () => {
     const w = world()
     const pairs: Array<[string, string, [number, number], [number, number]]> = [
-      ['transaction_links', "INSERT INTO transaction_links (kind, money_in_id, money_out_id, amount_minor) VALUES ('payback', ?, ?, 1)", [w.a.transferIn, w.b.purchase], [w.a.transferIn, w.a.payment]],
       ['transfer_rejections', 'INSERT INTO transfer_rejections (in_id, out_id) VALUES (?, ?)', [w.a.transferIn, w.b.payment], [w.a.transferIn, w.a.payment]],
       ['transaction_tags', 'INSERT INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)', [w.a.payment, w.b.tag], [w.a.payment, w.a.tag]],
       ['recurring_not_payments', 'INSERT INTO recurring_not_payments (item_id, transaction_id) VALUES (?, ?)', [w.a.item, w.b.payment], [w.a.item, w.a.refund]],
@@ -195,8 +194,19 @@ describe('guard triggers', () => {
       expect(() => w.run(sql, ...cross), table).toThrow(CROSS)
       w.run(sql, ...same)
     }
-    expect(() => w.run('UPDATE transaction_links SET money_out_id = ? WHERE money_in_id = ?', w.b.purchase, w.a.refund)).toThrow(CROSS)
-    expect(() => w.run('UPDATE transaction_links SET money_in_id = ? WHERE money_in_id = ?', w.b.refund, w.a.refund)).toThrow(CROSS)
+    // 0010: a refund or payback link belongs to its two records, which two ledgers may hold. Its money in is summed all the same,
+    // and takes no name from another ledger's purchase.
+    w.run("UPDATE transactions SET name = 'Theirs' WHERE id = ?", w.b.payment)
+    w.run("INSERT INTO transaction_links (kind, money_in_id, money_out_id, amount_minor) VALUES ('refund', ?, ?, 1)", w.a.transferIn, w.b.payment)
+    expect(w.all('SELECT linked_minor AS linked, name FROM transactions WHERE id = ?', w.a.transferIn)).toEqual([{ linked: 1, name: null }])
+    // The line is in the bill's ledger, and the bill's changes write nothing in the money in's ledger but its sum, which is the app's to do.
+    expect(w.all('SELECT ledger_id AS ledger, amount_minor AS amount FROM transaction_lines WHERE id = ? AND link_kind IS NOT NULL', w.a.transferIn)).toEqual([{ ledger: 'B', amount: 1 }])
+    w.run("UPDATE transactions SET name = 'Renamed', category_id = ?, deleted_at = 'now' WHERE id = ?", w.shared.fun, w.b.payment)
+    expect(w.all('SELECT linked_minor AS linked, name, category_id AS category FROM transactions WHERE id = ?', w.a.transferIn)).toEqual([{ linked: 1, name: null, category: null }])
+    w.run('UPDATE transactions SET deleted_at = NULL WHERE id = ?', w.b.payment)
+    w.run('DELETE FROM transaction_links WHERE money_in_id = ? AND money_out_id = ?', w.a.transferIn, w.b.payment)
+    w.run('UPDATE transaction_links SET money_out_id = ? WHERE money_in_id = ?', w.b.purchase, w.a.refund)
+    w.run('UPDATE transaction_links SET money_out_id = ? WHERE money_in_id = ?', w.a.purchase, w.a.refund)
     expect(() => w.run('UPDATE transfer_rejections SET out_id = ? WHERE in_id = ?', w.b.purchase, w.a.refund)).toThrow(CROSS)
     expect(() => w.run('UPDATE transaction_tags SET tag_id = ? WHERE transaction_id = ?', w.b.tag, w.a.purchase)).toThrow(CROSS)
     expect(() => w.run('UPDATE recurring_not_payments SET transaction_id = ? WHERE item_id = ?', w.b.purchase, w.a.item)).toThrow(CROSS)

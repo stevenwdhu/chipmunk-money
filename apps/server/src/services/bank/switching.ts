@@ -8,10 +8,11 @@ import type { SwitchRow } from '../account-rows'
 import { isSplitIntoCategories, learnOwn } from '../category-splits'
 import type { AppContext, CtxOf } from '../context'
 import { deleteTransaction, insertTransaction } from '../transactions'
+import { sumLinksAcross } from '../links'
 import { followBankPayee } from '../payee-names'
 import { matchRecurring } from '../recurring'
 import { followPayment, splitLedgers, undoSplitFirst } from '../splits'
-import { logPayloads } from './apply'
+import { logPayloads, syncActor } from './apply'
 import type { RemoteTransaction } from './types'
 
 /**
@@ -212,7 +213,10 @@ export function applySwitch(
   const frozenId = `UPDATE transactions SET external_id = @externalId, updated_at = @now WHERE id = @id AND ledger_id = @ledger`
   const forget = (l: SwitchRow) =>
     one(holderOf(l).q.run('UPDATE transactions SET external_id = NULL WHERE id = @id AND ledger_id = @ledger', { id: l.id }), 'kept bank id', l.id)
-  const markDeleted = (id: number) => ctx.q.run('UPDATE transactions SET deleted_at = @now WHERE id = @id AND ledger_id = @ledger', { id, now })
+  const markDeleted = (id: number) => {
+    ctx.q.run('UPDATE transactions SET deleted_at = @now WHERE id = @id AND ledger_id = @ledger', { id, now })
+    sumLinksAcross(ctx, [id])
+  }
   const skip = new Set(input.skip)
   const remove = new Set(input.remove)
 
@@ -303,8 +307,8 @@ export function applySwitch(
       }
       if (remove.has(l.id)) {
         if (l.splitPayment) throw new Error(`The switch can't delete transaction ${l.id}, a split payment (refuseSplitRemoval)`)
-        // Deleted where it's held.
-        deleteTransaction(holderOf(l), l.id)
+        // Deleted where it's held. A transfer's other side another ledger holds is let go there, as when the bank removes one.
+        deleteTransaction(holderOf(l), l.id, { ctxOf, actor: syncActor(provider) })
         result.removed++
       } else {
         // Kept as yours: no other service's id, so syncs leave it alone.

@@ -158,6 +158,13 @@ describe('stopping sharing with a ledger that keeps its transactions', () => {
         kept: 6,
         account: { id: own, name: 'Visa', balanceMinor: -10_750 },
         recurringItems: 1,
+        recurringItemsMoved: [],
+        transfers: 0,
+        links: 0,
+        recategorized: 0,
+        recategorizedFrom: [],
+        matched: { refunds: 0, transfers: 0, payments: 0, cleared: 0 },
+        waiting: 0,
         importBatches: 1,
         splits: [],
       },
@@ -349,11 +356,18 @@ describe('a ledger’s transfers that name the account it stops sharing', () => 
     w.check(own)
   })
 
-  it('name none when its rows go home', async () => {
+  it('keep their other side when its rows go home, across the two ledgers, and the one that waited no longer waits', async () => {
     const { w, out, waiting } = await transfers()
-    w.set(w.personal, { ledgers: ['personal'], rows: { family: 'home' } })
-    for (const id of [out.id, waiting]) expect(getTransaction(w.family, id)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false })
-    expect(getTransaction(w.personal, out.transferPairId!)).toMatchObject({ transferPairId: null, transferAccountId: null })
+    const paid = out.transferPairId!
+    const change = w.set(w.personal, { ledgers: ['personal'], rows: { family: 'home' } })
+    expect(change.removed).toMatchObject([{ moved: 1, transfers: 1, waiting: 1 }])
+    expect(change.notices).toEqual([
+      '1 transfer in Family was waiting for its other side and no longer waits: the account it named and the record are no longer in one ledger. It keeps its transfer category.',
+    ])
+    // The payment and the record on the card still name each other: a matched transfer held by two ledgers.
+    expect(getTransaction(w.family, out.id)).toMatchObject({ transferPairId: paid, transferLedger: { slug: 'personal', name: 'Personal' }, transferAccountId: w.visa, transferMatched: true, transferEntered: false })
+    expect(getTransaction(w.personal, paid)).toMatchObject({ transferPairId: out.id, transferLedger: { slug: 'family', name: 'Family' }, transferMatched: true })
+    expect(getTransaction(w.family, waiting)).toMatchObject({ transferPairId: null, transferAccountId: null, transferWaiting: false })
     w.check()
   })
 })

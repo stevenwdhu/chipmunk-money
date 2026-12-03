@@ -12,7 +12,7 @@ import type { AppContext, CtxOf } from './context'
 import { remapAccountRefs } from './custom-reports'
 import { categorizeUncategorized } from './import'
 import { getInstitution, removeIfEmpty, resolveInstitution } from './institutions'
-import { MOVE_LIMIT, moveTransactions, sendAsDeleted } from './moves'
+import { MOVE_LIMIT, moveTransactions, sendAsDeleted, type MoveResult } from './moves'
 import { today } from './settings'
 import { leaveSplits, type LeftSplit } from './splits'
 
@@ -23,7 +23,9 @@ import { leaveSplits, type LeftSplit } from './splits'
  * home only. Nothing moves when a ledger is added: each ledger holds the rows it held. The home can
  * change to a ledger the account is shared with, and nothing already recorded moves then either. A
  * ledger that stops sharing it gives its rows to the home, or keeps them on an account of its own.
- * setSharing does all three in one go.
+ * setSharing does all three in one go. A list of one ledger that isn't the home is a move: the
+ * account, of any type, ends in that ledger alone, with its transactions and their recurring items,
+ * and its transfers stay linked with their other sides.
  */
 
 /** "3 transactions", "1 recurring item". */
@@ -127,20 +129,23 @@ function partsToday(ctx: AppContext, accountId: number, usable: UsableLedgers): 
 /**
  * Shares the account with one more ledger, in a transaction. It gets the account under an
  * institution of its own with the home institution's name (found, or added), after its other
- * accounts. Refused (400) unless the account is a credit card, or when the ledger is archived.
+ * accounts. Refused (400) unless the account is a credit card, or when the ledger is archived. In a
+ * `move` the account ends in that ledger alone and is never left shared, so any type goes, archived there if it is archived.
  */
-function addLedger(ctx: AppContext, ctxOf: CtxOf, account: Account, home: AccountLedger, ledgerId: string, actor: ActivityActor) {
-  if (account.type !== 'credit') badRequest(`Only credit cards can be shared for now, and ${account.name} isn’t one.`)
+function addLedger(ctx: AppContext, ctxOf: CtxOf, account: Account, home: AccountLedger, ledgerId: string, actor: ActivityActor, move = false) {
+  if (account.type !== 'credit' && !move) badRequest(`Only credit cards can be shared for now, and ${account.name} isn’t one.`)
   const member = ctxOf(ledgerId)
   if (ledgerArchived(ctx, ledgerId)) badRequest(`${member.ledger.name} is archived, so ${account.name} can’t be shared with it.`)
 
   ctx.q.transaction(() => {
     const placed = resolveInstitution(member, { institution: account.institution })
     const sort = member.q.pluck<number>('SELECT coalesce(max(sort), -1) FROM ledger_accounts WHERE ledger_id = @ledger')! + 1
-    member.q.run('INSERT INTO account_ledgers (ledger_id, account_id, institution_id, sort) VALUES (@ledger, @accountId, @institutionId, @sort)', {
+    member.q.run('INSERT INTO account_ledgers (ledger_id, account_id, institution_id, sort, archived_at) VALUES (@ledger, @accountId, @institutionId, @sort, @archivedAt)', {
       accountId: account.id,
       institutionId: placed.id,
       sort,
+      // A move leaves the account as it was: the home change gives it this row's archive, so an archived account stays archived.
+      archivedAt: move ? (ctx.q.pluck<string | null>('SELECT archived_at FROM ledger_accounts WHERE ledger_id = @ledger AND id = ?', account.id) ?? null) : null,
     })
     if (placed.created) {
       const i = getInstitution(member, placed.id)
@@ -259,14 +264,27 @@ export interface Left {
   rows: RowsChoice | null
   /** Live transactions it moved home: with "keep", its pending ones with a bank id, which the bank will post again. */
   moved: number
-  /** Deleted transactions it sent home, still deleted: with "keep", its pending ones with a bank id. */
+  /** Deleted transactions it sent home, still deleted, each with its transfer, links and category kept for a restore: with "keep", its pending ones with a bank id. */
   sentAsDeleted: number
   /** With "keep": its transactions now on its own account, deleted ones included. */
   kept: number
   /** With "keep": its own account they're on, made for them, and that account's balance. Null otherwise. */
   account: { id: number; name: string; balanceMinor: number } | null
-  /** Its recurring items that were on the account: on none now, or with "keep" on its own account. */
+  /** Its recurring items that stay in it and were on the account: on none now, or with "keep" on its own account. */
   recurringItems: number
+  /** In a move: the recurring items that went to the home with their payments (moveTransactions). */
+  recurringItemsMoved: MoveResult['recurringItems']
+  /** The transfers its rows that went home are a side of, deleted ones too, all kept. */
+  transfers: number
+  /** The refund and payback links of its rows that went home, deleted ones too, all kept. */
+  links: number
+  /** Its rows that went home whose category there isn't the one they had (by name), or that have none there, and the categories those had, by name. */
+  recategorized: number
+  recategorizedFrom: string[]
+  /** What the home's matching found among the rows that came, summed over the moves (MoveResult.matched). */
+  matched: MoveResult['matched']
+  /** Its transfers that were waiting for their other side and wait for nothing now: the account they named and the row are no longer in one ledger. */
+  waiting: number
   /** Its imports into the account (it had some only if it was the home once), deleted. */
   importBatches: number
   /**
@@ -279,10 +297,15 @@ export interface Left {
 
 /**
  * The leaving ledger's live rows on the account, in chunks of at most MOVE_LIMIT. Rows linked to
- * each other (a purchase and its refund) go in one chunk, so their links are carried home with them.
+ * each other (a purchase and its refund) go in one chunk, so their links are carried home with them,
+ * and so do the payments of one recurring item on the account, which a move takes together.
  */
 export function moveChunks(member: AppContext, accountId: number): number[][] {
-  const ids = member.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ? AND deleted_at IS NULL ORDER BY date, id', accountId)
+  const live = member.q.all<{ id: number; itemId: number | null }>(
+    'SELECT id, recurring_item_id AS itemId FROM transactions WHERE ledger_id = @ledger AND account_id = ? AND deleted_at IS NULL ORDER BY date, id',
+    accountId,
+  )
+  const ids = live.map((r) => r.id)
   if (ids.length <= MOVE_LIMIT) return ids.length ? [ids] : []
   const links = member.q.all<{ a: number; b: number }>(
     `SELECT l.money_in_id AS a, l.money_out_id AS b FROM transaction_links l
@@ -299,6 +322,12 @@ export function moveChunks(member: AppContext, accountId: number): number[][] {
     return r
   }
   for (const { a, b } of links) parent.set(root(a), root(b))
+  const firstOf = new Map<number, number>()
+  for (const r of live) {
+    if (r.itemId === null) continue
+    if (firstOf.has(r.itemId)) parent.set(root(r.id), root(firstOf.get(r.itemId)!))
+    else firstOf.set(r.itemId, r.id)
+  }
   const groups = new Map<number, number[]>()
   for (const id of ids) {
     const r = root(id)
@@ -354,7 +383,7 @@ interface Kept {
  *    today.
  * 2. Its pending rows with a bank id move home (moveTransactions, the categorizing deferred): the bank
  *    will post them under new ids, and only the account is synced. The ones a person deleted go
- *    home still deleted (sendAsDeleted), so that the posted one Plaid says replaces one stays deleted
+ *    home still deleted (a move with `trash`), so that the posted one Plaid says replaces one stays deleted
  *    too. One the bank removed stays with the rest (sent home it would pass for one a person
  *    deleted): the posted one that replaces it is new, in the home.
  * 3. A′ is made through its context: the account's name, type, currency, notes and opening date, its
@@ -387,7 +416,7 @@ function keepOnOwnAccount(home: AppContext, member: AppContext, ctxOf: CtxOf, ac
     "SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ? AND deleted_at IS NOT NULL AND removed_at IS NULL AND status = 'pending' AND external_id IS NOT NULL ORDER BY id",
     accountId,
   )
-  for (let i = 0; i < gone.length; i += MOVE_LIMIT) sentAsDeleted += sendAsDeleted(member, ctxOf, { ids: gone.slice(i, i + MOVE_LIMIT), to: home.ledger.id, actor })
+  for (let i = 0; i < gone.length; i += MOVE_LIMIT) sentAsDeleted += moveTransactions(member, ctxOf, { ids: gone.slice(i, i + MOVE_LIMIT), to: home.ledger.id, trash: true }, actor).moved
 
   const facts = home.accountWide.account(accountId)!
   const place = member.q.get<{ institutionId: number; sort: number; archivedAt: string | null }>(
@@ -478,8 +507,12 @@ function rebalance(home: AppContext, accountId: number, kept: Kept): number {
  *    holds the payment, so every row it then has on the account is an ordinary one. The rows it
  *    has only for their bank ids (bank_id_only) go home, as they are, whatever it chose. With "home":
  *    its live rows on the account move home (moveTransactions, in chunks, the
- *    categorizing deferred to the caller), its deleted ones go home still deleted (sendAsDeleted),
- *    and its recurring items on the account are on no account from then on. With "keep": they stay
+ *    categorizing deferred to the caller), their transfers kept, its deleted ones go home still
+ *    deleted, with their transfers, links and categories kept for a restore (a move with `trash`),
+ *    and its recurring items on the account are on no account from then on.
+ *    In a `move` (the account ends in the home alone) a recurring item goes home with its payments
+ *    on the account instead (its payments on other accounts stay, with the item), and only an item
+ *    with no payment that could go stays, on no account. With "keep": they stay
  *    in it, on an account of its own (keepOnOwnAccount), but for its pending ones with a bank id,
  *    which go home (the ones a person deleted still deleted, and not the ones the bank removed).
  * 3. Its imports into the account go (it has some only if it was the home once).
@@ -495,10 +528,12 @@ function leave(
   ledgerId: string,
   rows: RowsChoice | null,
   actor: ActivityActor,
+  opts: { move: boolean; usable: UsableLedgers },
 ): { left: Left; openingBase: number | null; deferred: number[] } {
   const accountId = account.id
   const leaving = home.accountWide.ledgers(accountId).find((l) => l.ledgerId === ledgerId)!
-  const member = ctxOf(ledgerId)
+  // The caller's ledgers go along: a transfer's other side in a third ledger is written only by a caller allowed there.
+  const member: AppContext = { ...ctxOf(ledgerId), usable: opts.usable }
 
   // 1. The opening ledger, measured before any row moves.
   let openingBase: number | null = null
@@ -517,7 +552,24 @@ function leave(
   let moved = 0
   let sentAsDeleted = 0
   let recurringItems = 0
+  let transfers = 0
+  let waiting = 0
+  // By its two records: a link whose records move in two chunks is one link.
+  const links = new Set<string>()
+  const recurringItemsMoved: MoveResult['recurringItems'] = []
+  let recategorized = 0
+  const recategorizedFrom = new Set<string>()
+  const matched: MoveResult['matched'] = { refunds: 0, transfers: 0, payments: 0, cleared: 0 }
   const deferred: number[] = []
+  /** What a move of its rows kept and changed, added to the report: the live rows' moves and the trash's alike. */
+  const tally = (result: MoveResult) => {
+    transfers += result.transfers.length
+    for (const l of result.links) links.add(`${l.moneyIn}:${l.moneyOut}`)
+    waiting += result.dropped.waiting.length
+    recategorized += result.recategorized
+    for (const name of result.recategorizedFrom) recategorizedFrom.add(name)
+    for (const k of ['refunds', 'transfers', 'payments', 'cleared'] as const) matched[k] += result.matched[k]
+  }
   const kept = rows === 'keep' ? keepOnOwnAccount(home, member, ctxOf, account, actor) : null
   if (kept) {
     moved = kept.moved
@@ -526,15 +578,23 @@ function leave(
     deferred.push(...kept.deferred)
   } else {
     for (const ids of moveChunks(member, accountId)) {
-      const result = moveTransactions(member, ctxOf, { ids, to: home.ledger.id, defer: true, plain: true }, actor)
+      const result = moveTransactions(member, ctxOf, { ids, to: home.ledger.id, defer: true, plain: !opts.move, account: accountId }, actor)
       moved += result.moved
+      tally(result)
+      recurringItemsMoved.push(...result.recurringItems)
       deferred.push(...result.deferred!)
     }
+    // Its rows in the trash go as they are, still deleted, each keeping what a restore brings back.
     const gone = member.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ? AND deleted_at IS NOT NULL ORDER BY id', accountId)
-    for (let i = 0; i < gone.length; i += MOVE_LIMIT) sentAsDeleted += sendAsDeleted(member, ctxOf, { ids: gone.slice(i, i + MOVE_LIMIT), to: home.ledger.id, actor })
+    for (let i = 0; i < gone.length; i += MOVE_LIMIT) {
+      const result = moveTransactions(member, ctxOf, { ids: gone.slice(i, i + MOVE_LIMIT), to: home.ledger.id, trash: true }, actor)
+      sentAsDeleted += result.moved
+      tally(result)
+    }
     recurringItems = member.q.run('UPDATE recurring_items SET account_id = NULL WHERE ledger_id = @ledger AND account_id = ?', accountId).changes
-    // Transfers that named the account are to or from outside this ledger now.
-    member.q.run('UPDATE transactions SET transfer_account_id = NULL WHERE ledger_id = @ledger AND transfer_account_id = ?', accountId)
+    // Transfers still waiting for a row on the account wait for nothing here now: this ledger can't name it. The ones
+    // with their other side are across ledgers by now, and name no account.
+    waiting += member.q.run('UPDATE transactions SET transfer_account_id = NULL WHERE ledger_id = @ledger AND transfer_account_id = ?', accountId).changes
   }
 
   // 3. Its imports.
@@ -549,7 +609,24 @@ function leave(
   const rebalanced = kept ? rebalance(home, accountId, kept) : 0
 
   const ownAccount = kept ? { ...kept.account, balanceMinor: getAccount(member, kept.account.id).balanceMinor } : null
-  const left: Left = { ledger: named(leaving), rows, moved, sentAsDeleted, kept: kept?.kept ?? 0, account: ownAccount, recurringItems, importBatches, splits }
+  const left: Left = {
+    ledger: named(leaving),
+    rows,
+    moved,
+    sentAsDeleted,
+    kept: kept?.kept ?? 0,
+    account: ownAccount,
+    recurringItems,
+    recurringItemsMoved,
+    transfers,
+    links: links.size,
+    recategorized,
+    recategorizedFrom: [...recategorizedFrom].sort(),
+    matched,
+    waiting,
+    importBatches,
+    splits,
+  }
   // Each ledger's log has the amount of a payment it holds itself, never of one another ledger holds.
   const splitsFor = (ledger: { slug: string }) => splits.map(({ paymentMinor, ...s }) => (s.holder.slug === ledger.slug ? { ...s, paymentMinor } : s))
   const after = (ledger: { slug: string }) => ({
@@ -558,6 +635,8 @@ function leave(
     moved,
     sentAsDeleted,
     recurringItems,
+    ...(transfers ? { transfersKept: transfers } : {}),
+    ...(links.size ? { linksKept: links.size } : {}),
     importBatches,
     ...(openingBase === null ? {} : { openingBaseMinor: openingBase }),
     ...(kept && ownAccount
@@ -694,7 +773,9 @@ export interface SharingChange {
 /**
  * Changes how an account of this ledger (its home) is shared, in one transaction: `ledgers` is every
  * ledger that will have it, the home included, and `home` the one that will be its home (the current
- * one when left out). A list with only the home ends the sharing. In this order:
+ * one when left out). A list with only the home ends the sharing. A list with one ledger that isn't
+ * the home moves the account there, whatever its type: it is added, becomes the home, and every
+ * ledger that had the account leaves. Any other list that adds a ledger needs a credit card. In this order:
  * 1. Ledgers added (addLedger).
  * 2. The home change (swapHome), when `home` names another ledger.
  * 3. Ledgers taken out (leave), through the home's context, the new one after a change. A ledger that
@@ -745,17 +826,19 @@ export function setSharing(
   }
   const removes = leaving.map((m) => ({ ledger: m, rows: rowsChoiceFor(homeCtx, account, m, input.rows?.[m.slug]) }))
 
+  // A move: the account ends in one ledger, another than its home, so it is never left shared.
+  const move = wanted.length === 1 && newHome.id !== home.ledgerId
   const before = partsToday(homeCtx, accountId, usable)
   const homeAfter = newHome.id === home.ledgerId ? homeCtx : ctxOf(newHome.id)
   let report: SharingChange
   const deferred: number[] = []
   const run = () => {
-    for (const l of adds) addLedger(homeCtx, ctxOf, account, home, l.id, opts.actor)
+    for (const l of adds) addLedger(homeCtx, ctxOf, account, home, l.id, opts.actor, move)
     const changed = newHome.id === home.ledgerId ? null : swapHome(homeCtx, ctxOf, account, newHome.id, opts.actor)
     const removed: Left[] = []
     let opening: SharingChange['opening'] = null
     for (const r of removes) {
-      const out = leave(homeAfter, ctxOf, account, r.ledger.ledgerId, r.rows, opts.actor)
+      const out = leave(homeAfter, ctxOf, account, r.ledger.ledgerId, r.rows, opts.actor, { move, usable })
       removed.push(out.left)
       deferred.push(...out.deferred)
       if (out.openingBase !== null) opening = { from: named(r.ledger), to: named(newHome), baseMinor: out.openingBase }
@@ -774,6 +857,21 @@ export function setSharing(
     }
     for (const l of removed) {
       for (const sp of l.splits) notices.push(splitNotice(l.ledger, sp))
+      if (l.waiting) {
+        const one = l.waiting === 1
+        notices.push(
+          `${count(l.waiting, 'transfer')} in ${l.ledger.name} ${one ? 'was' : 'were'} waiting for ${one ? 'its' : 'their'} other side and no longer ${one ? 'waits' : 'wait'}: the account ${one ? 'it' : 'they'} named and the record are no longer in one ledger. ${one ? 'It keeps its' : 'They keep their'} transfer category.`,
+        )
+      }
+      for (const i of l.recurringItemsMoved) {
+        if (!i.left) continue
+        const [stay, go] = [`the ${count(i.left, 'payment')} that ${i.left === 1 ? 'stays' : 'stay'} there`, count(i.payments, 'payment')]
+        notices.push(
+          i.staysActive
+            ? `The recurring item ${i.item} stays active in ${l.ledger.name} with ${stay}, and ${homeAfter.ledger.name} has it too, ended, with the ${go} that ${i.payments === 1 ? 'moves' : 'move'}.`
+            : `The recurring item ${i.item} goes to ${homeAfter.ledger.name} with ${go}, and also stays in ${l.ledger.name}, ended, with ${stay}.`,
+        )
+      }
       if (!l.account) continue
       if (l.moved) {
         const go = l.moved === 1 ? 'goes' : 'go'

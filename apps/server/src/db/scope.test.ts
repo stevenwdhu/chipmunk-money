@@ -203,14 +203,14 @@ function unscopedCalls(source: string): { reasons: string[]; problems: string[] 
 }
 
 /**
- * The ledgerMove and twoLedgers calls in one file's source, comments left out: each one's name, and
+ * The ledgerMove, twoLedgers and linkLedgers calls in one file's source, comments left out: each one's name, and
  * what's wrong with any other use (passed around, or imported under another name).
  */
 function twoLedgerCalls(source: string): { calls: string[]; problems: string[] } {
   const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
   const calls: string[] = []
   const problems: string[] = []
-  for (const m of code.matchAll(/\b(ledgerMove|twoLedgers)\b/g)) {
+  for (const m of code.matchAll(/\b(ledgerMove|twoLedgers|linkLedgers)\b/g)) {
     const rest = code.slice(m.index + m[0].length)
     const before = code.slice(0, m.index)
     if (/import\s*\{[^}]*$/.test(before) && !/^\s+as\b/.test(rest)) continue
@@ -264,10 +264,10 @@ describe('the two-ledger scopes', () => {
     for (const { rel, source } of sourceFiles()) {
       if (rel === 'src/db/scope.ts') continue
       const { calls, problems } = twoLedgerCalls(source)
-      expect(problems, `${rel}: ledgerMove and twoLedgers are only called`).toEqual([])
+      expect(problems, `${rel}: ledgerMove, twoLedgers and linkLedgers are only called`).toEqual([])
       found.push(...calls.map((name) => `${rel}: ${name}`))
     }
-    expect(found.sort()).toEqual(['src/db/move-rows.ts: ledgerMove', 'src/db/move-rows.ts: twoLedgers'])
+    expect(found.sort()).toEqual(['src/db/move-rows.ts: ledgerMove', 'src/db/move-rows.ts: linkLedgers', 'src/db/move-rows.ts: twoLedgers'])
   })
 
   it('finds a call, one passed around, one renamed, and one through the module, and skips comments', () => {

@@ -9,21 +9,23 @@ import { putParts, takeParts } from './category-splits'
 import { historySuggestion } from './categorize'
 import type { AppContext, CtxOf } from './context'
 import { categorizeUncategorized } from './import'
-import { releaseTransactionLinks, settleLinkedCategory } from './links'
-import { matchTransactions, transferCategoryId } from './matching'
+import { releaseLinksAcross, releaseTransactionLinks, settleLinkedCategory } from './links'
+import { matchTransactions, setTransferCategory, transferCategoryId } from './matching'
 import { deleteRecurring, detachPayments, itemToCarry, matchRecurring, itemsOf, matchingItem, recalculateRecurring, receiveItem } from './recurring'
 import { undoSplitFirst } from './splits'
-import { endLinksAcross, unpairTransfer } from './transactions'
+import { endLinksAcross, isRefundOfOne } from './transactions'
 
 /**
  * Moving transactions to another ledger that has their account: a shared account's home, or a
  * ledger it's shared with, either way. A moved row belongs to that ledger only, which treats it as
- * a new transaction: what the old ledger said about it (its links, transfer pair, tags and
- * category) is carried over where it fits there and let go where it doesn't, and the new ledger's
- * own matching and categorizing run on it. A recurring item goes with its payments: moving one of
+ * a new transaction: what the old ledger said about it (its tags and category) is carried
+ * over where it fits there and let go where it doesn't, and the new ledger's own matching and
+ * categorizing run on it. A transfer is always kept: its two records name each other as before,
+ * across the two ledgers when they hold one side each. So is a refund or payback link, which
+ * belongs to its two records: with one of them moved it joins records of two ledgers. A recurring item goes with its payments: moving one of
  * them moves them all, and the item. There's no undo: moving it back is another move, which works
- * it all out again. A ledger giving up an account sends its deleted rows on it away as they are,
- * still deleted (sendAsDeleted). And a new transaction on a shared account goes from the home to
+ * it all out again. A ledger giving up an account sends its rows in the trash along, still deleted,
+ * with their transfers, links and categories kept for a restore (a move with `trash`). And a new transaction on a shared account goes from the home to
  * the one ledger whose recurring item it's a payment of (routeToItems).
  */
 
@@ -47,6 +49,15 @@ export interface MoveInput {
    * For a ledger giving up an account, whose rows on it all go while its items stay its own.
    */
   plain?: boolean
+  /** A whole account's move, the account named: a recurring item goes with its payments on this account only, and its payments on other accounts stay. */
+  account?: number
+  /**
+   * The rows are in the trash, and stay there in `to`: for a ledger giving up an account, whose
+   * deleted rows on it stay restorable. Each keeps its transfer, links, category, parts and tags as a
+   * live row does, so restoring it brings them back. Recurring items let go of them (as `plain`),
+   * nothing is matched or categorized in `to`, and there is no activity: the caller's says how many went.
+   */
+  trash?: boolean
   /**
    * A new row following its recurring item (routeToItems), named here: the activity says so in both
    * ledgers, and the row moves only if that ledger's items take it (a 400 otherwise).
@@ -56,37 +67,41 @@ export interface MoveInput {
 
 export interface MoveResult {
   moved: number
-  /** Links kept, both their sides moving (a purchase with its refund). */
+  /** Links whose two records both moved (a purchase with its refund). */
   carried: number
-  /** Links let go, one side moving and the other staying. */
-  unlinked: number
-  /** Transfers no longer paired (each pair once). */
-  unpaired: number
+  /**
+   * The refund and payback links of the moved rows, all kept: `ledger` (a slug) holds the record
+   * that didn't move once the move is done, `to` when both moved.
+   */
+  links: Array<{ moneyIn: number; moneyOut: number; kind: LinkKind; amountMinor: number; ledger: string }>
   /** Moved rows whose category in `to` isn't the one they had (by name), or that have none there. */
   recategorized: number
+  /** The categories those had in `from`, by name, each once. */
+  recategorizedFrom: string[]
   /** Moved rows taken off a recurring item that stayed (`plain`). */
   recurringDetached: number
   /**
    * The recurring items that went with their payments: `payments` of each moved (the picked ones
-   * and the rest of them), `left` couldn't (the item stays with those, ended), and `joined` says
+   * and the rest of them), `left` didn't (the item stays with those too, active in the ledger that
+   * holds its newest payment and ended in the other: `staysActive` when that is `from`), and `joined` says
    * they're all payments of an item `to` already had for the payee (active, or ended and active again),
    * not of this one made there. One never comes to be beside an active item `to` has for the payee:
    * that move is refused.
    */
-  recurringItems: Array<{ itemId: number; item: string; payments: number; left: number; joined: boolean }>
+  recurringItems: Array<{ itemId: number; item: string; payments: number; left: number; joined: boolean; staysActive: boolean }>
   /** Tags `to` didn't have, added for the moved rows. */
   tagsCreated: number
   /** What `to`'s matching found afterwards (matchTransactions), `cleared` counted. */
   matched: { refunds: number; transfers: number; payments: number; cleared: number }
+  /**
+   * The transfers the moved rows are a side of, each once, all kept: `ledger` (a slug) holds the
+   * other side once the move is done.
+   */
+  transfers: Array<{ id: number; pairId: number; ledger: string }>
   /** What the move lets go of, row by row, for a dry run to say before it happens. */
   dropped: {
-    links: Array<{ moneyIn: number; moneyOut: number; kind: LinkKind; amountMinor: number }>
-    /**
-     * Money in that keeps some of its links but loses others: the rest of it, `leftMinor`, is no
-     * longer paid back and counts as income in the ledger that holds it (`ledger`, a slug).
-     */
-    partlyLinked: Array<{ id: number; ledger: string; payee: string; leftMinor: number }>
-    pairs: Array<{ id: number; pairId: number }>
+    /** Moved transfers that were waiting on an account `to` doesn't have: they wait for nothing there. */
+    waiting: Array<{ id: number; accountId: number }>
     recurring: Array<{ id: number; itemId: number; item: string }>
   }
   /** With `defer`: the rows to categorize in `to` once the caller has committed. Null otherwise. */
@@ -105,6 +120,11 @@ interface MovingRow {
   name: string | null
   deletedAt: string | null
   transferPairId: number | null
+  /** The account its transfer names, and what else a move must put back on a transfer's side. */
+  transferAccountId: number | null
+  transferLinked: number
+  feeMinor: number
+  discountMinor: number
   recurringItemId: number | null
   itemName: string | null
   categoryName: string | null
@@ -144,14 +164,15 @@ function refuseSplitRows(from: AppContext, rows: MovingRow[]): void {
 }
 
 /**
- * The rows, read and checked before anything changes: each held by `from` and not deleted, on an
+ * The rows, read and checked before anything changes: each held by `from` and not deleted (with `trash`, each deleted), on an
  * account `to` has, `to` not archived, and none of them part of a split. An id another ledger holds and one that doesn't exist get
  * the same 400, so the answer doesn't say which it is. So does a row kept only for its bank id.
  */
-function movingRows(from: AppContext, to: AppContext, ids: number[]): MovingRow[] {
+function movingRows(from: AppContext, to: AppContext, ids: number[], trash = false): MovingRow[] {
   const rows = from.q.all<MovingRow>(
     `SELECT t.id, t.account_id AS accountId, a.name AS accountName, a.type AS accountType, t.date, t.amount_minor AS amount, t.currency, t.payee,
-       t.name, t.deleted_at AS deletedAt, t.transfer_pair_id AS transferPairId, t.recurring_item_id AS recurringItemId,
+       t.name, t.deleted_at AS deletedAt, t.transfer_pair_id AS transferPairId, t.transfer_account_id AS transferAccountId, t.transfer_linked AS transferLinked,
+       t.transfer_fee_minor AS feeMinor, t.transfer_discount_minor AS discountMinor, t.recurring_item_id AS recurringItemId,
        (SELECT r.title FROM recurring_items r WHERE r.id = t.recurring_item_id AND r.ledger_id = t.ledger_id) AS itemName,
        (SELECT c.name FROM ledger_categories c WHERE c.id = t.category_id AND c.ledger_id = t.ledger_id) AS categoryName, ${SPLIT} AS split
      FROM transactions t JOIN ledger_accounts a ON a.id = t.account_id AND a.ledger_id = t.ledger_id
@@ -163,7 +184,9 @@ function movingRows(from: AppContext, to: AppContext, ids: number[]): MovingRow[
   const missing = ids.find((id) => !found.has(id))
   if (missing !== undefined) badRequest(`There’s no transaction ${missing} in ${from.ledger.name} to move.`)
   const deleted = rows.find((r) => r.deletedAt)
-  if (deleted) badRequest(`${describe(deleted)} is deleted. Restore it to move it.`)
+  if (deleted && !trash) badRequest(`${describe(deleted)} is deleted. Restore it to move it.`)
+  const live = trash && rows.find((r) => !r.deletedAt)
+  if (live) throw new Error(`Transaction ${live.id} isn't deleted, so it doesn't move with the trash`)
   const ledgersOf = new Map<number, ReturnType<AppContext['accountWide']['ledgers']>>()
   for (const r of rows) {
     if (!ledgersOf.has(r.accountId)) ledgersOf.set(r.accountId, from.accountWide.ledgers(r.accountId))
@@ -192,10 +215,16 @@ function categoryThere(to: AppContext, categoryId: number | null, name: string |
 /**
  * The picked rows with the rest of their recurring items' payments: a recurring item goes with any
  * of its payments, so the others that can move come along (live, on an account `to` has, not part of
- * a split). The ones that can't are counted (`left`, and `leftMinor` their amounts): the item stays
- * with those. A 400 when that makes more than MOVE_LIMIT.
+ * a split). With `accountId` (a whole account's move) only the ones on that account come along. The
+ * ones that stay are counted (`left`, `leftMinor` their amounts, and `leftNewest` the date of the
+ * newest): the item stays with those. A 400 when that makes more than MOVE_LIMIT.
  */
-function withItems(from: AppContext, to: AppContext, picked: number[]): { ids: number[]; items: Array<{ itemId: number; item: string; left: number; leftMinor: number }> } {
+function withItems(
+  from: AppContext,
+  to: AppContext,
+  picked: number[],
+  accountId?: number,
+): { ids: number[]; items: Array<{ itemId: number; item: string; left: number; leftMinor: number; leftNewest: string }> } {
   const found = from.q.all<{ itemId: number; item: string }>(
     `SELECT DISTINCT r.id AS itemId, coalesce(r.title, r.name) AS item FROM transactions t JOIN recurring_items r ON r.id = t.recurring_item_id AND r.ledger_id = t.ledger_id
      WHERE t.ledger_id = @ledger AND t.${THESE} AND t.deleted_at IS NULL ORDER BY r.id`,
@@ -204,17 +233,18 @@ function withItems(from: AppContext, to: AppContext, picked: number[]): { ids: n
   const ids = new Set(picked)
   const shared = new Map<number, boolean>()
   const items = found.map((i) => {
-    const payments = from.q.all<{ id: number; accountId: number; amount: number; split: number }>(
-      `SELECT t.id, t.account_id AS accountId, t.amount_minor AS amount, ${SPLIT} AS split FROM transactions t
+    const payments = from.q.all<{ id: number; accountId: number; date: string; amount: number; split: number }>(
+      `SELECT t.id, t.account_id AS accountId, t.date, t.amount_minor AS amount, ${SPLIT} AS split FROM transactions t
        WHERE t.ledger_id = @ledger AND t.recurring_item_id = ? AND t.deleted_at IS NULL AND t.bank_id_only = 0 ORDER BY t.id`,
       i.itemId,
     )
     for (const p of payments) {
+      if (accountId !== undefined && p.accountId !== accountId) continue
       if (!shared.has(p.accountId)) shared.set(p.accountId, from.accountWide.ledgers(p.accountId).some((l) => l.ledgerId === to.ledger.id))
       if (!p.split && shared.get(p.accountId)) ids.add(p.id)
     }
     const left = payments.filter((p) => !ids.has(p.id))
-    return { ...i, left: left.length, leftMinor: left.reduce((s, p) => s + p.amount, 0) }
+    return { ...i, left: left.length, leftMinor: left.reduce((s, p) => s + p.amount, 0), leftNewest: left.reduce((d, p) => (p.date > d ? p.date : d), '') }
   })
   if (ids.size > MOVE_LIMIT) {
     badRequest(`With the other payments of ${items.map((i) => i.item).join(', ')} that’s ${ids.size} transactions. Move at most ${MOVE_LIMIT} at a time.`)
@@ -269,12 +299,25 @@ function categoriesIn(from: AppContext, to: AppContext, rows: MovingRow[]): Map<
  * MOVE_LIMIT at a time. A caller limited to some ledgers must be allowed in both.
  *
  * 1. Checks each row (movingRows).
- * 2. Links: those between two moving rows are carried over. The others are let go, as for a row
- *    deleted for good (releaseTransactionLinks), and the money in on either side settles its category.
- * 3. A transfer is unpaired on both sides ("not a transfer", without remembering it as a rejected
- *    pair, which can't be kept across ledgers), and the rows' rejected pairs go.
+ * 2. Refund and payback links are kept, all of them. A row changes ledger only with no link
+ *    (tx_move_keeps_refs), so each is remembered and taken off for the move, and made again in step 9
+ *    with its amount: inside `to` when both its records are there then, and across ledgers when two
+ *    ledgers hold them. A record a third ledger holds is written by a caller allowed there (403
+ *    otherwise). Each money in settles its category in its own ledger: linked in full to one bill
+ *    there it takes that bill's category, and to one bill of another ledger it keeps its own. Its name
+ *    stays the one it had: a link taken off for the move renames nothing.
+ * 3. Transfers are kept. A row changes ledger only while no row names it (tx_move_keeps_refs), so
+ *    each link is remembered, its two rows stop naming each other for the move, and it is made again
+ *    in step 9: across ledgers (a matched transfer, each side in its own ledger's transfer category)
+ *    when two ledgers then hold the sides, as it was when both sides move together, and as an
+ *    ordinary matched transfer when the row joins its other side in `to`. Fees and discounts stay. A
+ *    side a third ledger holds is written through that ledger's context, by a caller allowed there
+ *    (403 otherwise). A transfer waiting on an account keeps waiting when `to` has the account, and
+ *    else waits for nothing (`dropped.waiting`). Rejected pairs go with the rows when both their
+ *    rows move, and are dropped otherwise: they only matter inside a ledger.
  * 4. Recurring items: an item goes with its payments, so the rest of an item's payments that can
- *    move were added to the rows at the start (withItems), and each item is read to be carried
+ *    move were added to the rows at the start (withItems: in a whole account's move, `account`, only
+ *    the ones on that account), and each item is read to be carried
  *    (itemToCarry). Then the items let go of the rows (detachPayments): nothing of an item may stay
  *    attached to a row as it changes ledger. With `plain` the items stay and that's all.
  * 5. Category in `to` (categoriesIn), from `to`'s history when it has none of its own there. A row
@@ -284,16 +327,19 @@ function categoriesIn(from: AppContext, to: AppContext, rows: MovingRow[]): Map<
  * 6. Tags go by name, made in `to` when it has none of that name.
  * 7. Bank payloads that point at them point at no row: only the home's rows have payloads.
  * 8. One UPDATE changes their ledger (moveRows, through ctx.accountWide).
- * 9. In `to`: the carried links and the tags, then the items that came: the payments are those of
+ * 9. In `to`: the transfers again, the carried links and the tags, then the items that came: the payments are those of
  *    its own active item for the payee (or, with none active, the one it ended) when it has one that
  *    takes them all and gives up none of its own, and neither is a plan. Else, with an active item
  *    for the payee there, nothing moves (a 400), and with none the item is made there as it was
  *    (receiveItem), its category by the rule of step 5 without the history. Then its matching (from
  *    the earliest moved date) and its recurring items, each moved row as a new one. In `from`: an item with no payment left is gone, one that kept some
- *    (they couldn't move) works them out again and is ended, and one that only let go (`plain`)
- *    works them out again.
+ *    works them out again, and one that only let go (`plain`) works them out again. An item two
+ *    ledgers then hold is active in the one with its newest payment (when those are of one date, the
+ *    one with more payments, and else `to`) and ended in the other, each with its own payments.
  * 10. Activity in both ledgers.
- * 11. Nothing refers across the two ledgers afterwards, or it all rolls back.
+ * 11. Nothing more refers across the two ledgers afterwards than did before, or it all rolls back.
+ * With `trash` the rows are deleted ones and stay deleted: steps 1 to 9 as for live rows, with no
+ * matching, no recurring item taking them and no activity.
  * After the commit, not in a dry run and not deferred: AI categorizes, in `to`, the moved rows
  * left without a category and the ones `to`'s matching uncategorized again (`cleared`), as after a
  * sync (and, as there, not money onto a card that isn't a reward). A moved id is then not found in
@@ -311,39 +357,69 @@ export function moveTransactions(fromCtx: AppContext, ctxOf: CtxOf, input: MoveI
   let result: MoveResult
   let categorize: number[] = []
   const run = () => {
-    const { ids, items } = input.plain ? { ids: picked, items: [] } : withItems(fromCtx, toCtx, picked)
-    const rows = movingRows(fromCtx, toCtx, ids)
+    const { ids, items } = input.plain || input.trash ? { ids: picked, items: [] } : withItems(fromCtx, toCtx, picked, input.account)
+    const rows = movingRows(fromCtx, toCtx, ids, input.trash)
     const moving = new Set(ids)
     const these = json(ids)
+    const crossedBefore = fromCtx.accountWide.crossings([from, to])
+    // Deleted for good by the ledger leaving, not by the bank: a sync never brings one back.
+    if (input.trash) fromCtx.q.run(`UPDATE transactions SET removed_at = NULL WHERE ledger_id = @ledger AND removed_at IS NOT NULL AND ${THESE}`, these)
 
-    // 2. Links, read from their money in (a link's two sides are in one ledger).
-    const links = fromCtx.q.all<{ moneyIn: number; moneyOut: number; kind: LinkKind; amountMinor: number }>(
-      `SELECT l.money_in_id AS moneyIn, l.money_out_id AS moneyOut, l.kind, l.amount_minor AS amountMinor
-       FROM transaction_links l JOIN transactions i ON i.id = l.money_in_id
-       WHERE i.ledger_id = @ledger AND (l.money_in_id IN (SELECT value FROM json_each(@ids)) OR l.money_out_id IN (SELECT value FROM json_each(@ids)))
-       ORDER BY l.id`,
+    // 2. Links: each is remembered and taken off, to be made again in step 9. Where each record is once the move is done:
+    // in `to` when it moves, else where it is now, which can be a third ledger for a link that spans two already.
+    const ledgerAfter = (side: { id: number; ledgerId: string }) => (moving.has(side.id) ? to : side.ledgerId)
+    const links = fromCtx.accountWide.links({ ids }).map((l) => ({ ...l, moneyIn: { id: l.in.id, ledgerId: ledgerAfter(l.in) }, moneyOut: { id: l.out.id, ledgerId: ledgerAfter(l.out) } }))
+    for (const l of links) {
+      const third = [l.moneyIn.ledgerId, l.moneyOut.ledgerId].find((id) => id !== from && id !== to)
+      if (third && fromCtx.usable && !fromCtx.usable.includes(third)) {
+        const row = rows.find((r) => r.id === l.in.id || r.id === l.out.id)!
+        throw new HTTPException(403, { message: `${describe(row)} is linked as a ${l.kind} with a record in a ledger this key can’t use. Moving it needs a key that can use that ledger too, or do it in the app.` })
+      }
+    }
+    const carried = links.filter((l) => moving.has(l.in.id) && moving.has(l.out.id))
+    const there = (ledgerId: string) => (ledgerId === to ? toCtx : ledgerId === from ? fromCtx : ctxOf(ledgerId))
+    // Each money in's name, to give back in step 9: with a link off, one left with a single refund takes its purchase's name (refunds_keep_name).
+    const names = new Map(links.map((l) => [l.in.id, there(l.in.ledgerId).q.pluck<string | null>('SELECT name FROM transactions WHERE ledger_id = @ledger AND id = ?', l.in.id) ?? null]))
+    fromCtx.accountWide.writeLinks({ remove: links.map((l) => l.id) })
+    // The money in that moves settles here: with no link for the move, it keeps its category as yours, to be found in `to`.
+    for (const id of new Set(links.map((l) => l.in.id))) if (moving.has(id)) settleLinkedCategory(fromCtx, id)
+
+    // 3. Transfers: each link is remembered and its rows stop naming each other, to be made again in step 9.
+    const sides = new Map(fromCtx.accountWide.otherSides(rows.flatMap((r) => (r.transferPairId ? [r.transferPairId] : []))).map((o) => [o.id, o]))
+    const transfers = rows.flatMap((r) => {
+      const far = r.transferPairId ? sides.get(r.transferPairId) : undefined
+      if (!far) return []
+      const together = far.ledgerId === from && moving.has(far.id)
+      const ledgerId = together ? to : far.ledgerId
+      if (ledgerId !== from && ledgerId !== to && fromCtx.usable && !fromCtx.usable.includes(ledgerId)) {
+        throw new HTTPException(403, { message: `${describe(r)} is a transfer with a record in a ledger this key can’t use. Moving it needs a key that can use that ledger too, or do it in the app.` })
+      }
+      return [{ row: r, far, together, there: ledgerId === to ? toCtx : ledgerId === from ? fromCtx : ctxOf(ledgerId) }]
+    })
+    const unname = 'UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL WHERE ledger_id = @ledger AND id = ?'
+    for (const t of transfers) {
+      fromCtx.q.run(unname, t.row.id)
+      if (!t.together) t.there.q.run(unname, t.far.id)
+    }
+    const rejections = fromCtx.q.all<{ inId: number; outId: number }>(
+      `SELECT x.in_id AS inId, x.out_id AS outId FROM transfer_rejections x
+       WHERE x.in_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND id IN (SELECT value FROM json_each(@ids))) AND x.out_id IN (SELECT value FROM json_each(@ids))`,
       { ids: these },
     )
-    const carried = links.filter((l) => moving.has(l.moneyIn) && moving.has(l.moneyOut))
-    const dropped = links.filter((l) => !(moving.has(l.moneyIn) && moving.has(l.moneyOut)))
-    const partlyLinked = leftPartlyLinked(fromCtx, toCtx, dropped, moving)
-    const moneyIn = [...new Set(links.map((l) => l.moneyIn))]
-    releaseTransactionLinks(fromCtx, THESE, these)
-    // Releasing settles the money in that stays. The money in that moves settles here: unlinked, it keeps its category as yours.
-    for (const id of moneyIn) if (moving.has(id)) settleLinkedCategory(fromCtx, id)
-
-    // 3. Transfers, each pair once (its second side is no longer paired when it comes up), and the rows' rejected pairs.
-    const pairs: MoveResult['dropped']['pairs'] = []
-    for (const r of rows) {
-      if (!r.transferPairId) continue
-      const pairId = unpairTransfer(fromCtx, r.id, { reject: false, across: { ctxOf, actor }, why: 'moved to another ledger' })
-      if (pairId !== null) pairs.push({ id: r.id, pairId })
-    }
     fromCtx.q.run(`DELETE FROM transfer_rejections WHERE in_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND ${THESE})`, these)
     fromCtx.q.run(`DELETE FROM transfer_rejections WHERE out_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND ${THESE})`, these)
 
     // 4. Recurring items: the ones that go are read first, then every item lets go of the rows.
-    const going = new Map(items.map((i) => [i.itemId, { ...i, carried: itemToCarry(fromCtx, i.itemId, ids), payments: rows.filter((r) => r.recurringItemId === i.itemId).map((r) => r.id) }]))
+    const going = new Map(
+      items.map((i) => {
+        const carried = itemToCarry(fromCtx, i.itemId, ids)
+        const payments = rows.filter((r) => r.recurringItemId === i.itemId)
+        // An item that also stays is active in the ledger with its newest payment, and ended in the other: when that is `from`, it comes to `to` ended.
+        const newest = payments.reduce((d, r) => (r.date > d ? r.date : d), '')
+        const staysActive = carried.active && i.left > 0 && (i.leftNewest > newest || (i.leftNewest === newest && i.left > payments.length))
+        return [i.itemId, { ...i, staysActive, carried: staysActive ? { ...carried, active: false, settings: { ...carried.settings, status: 'ended' } } : carried, payments: payments.map((r) => r.id) }]
+      }),
+    )
     const itemCategories = new Map(
       [...going.values()].map((i) => [i.itemId, fromCtx.q.pluck<string>('SELECT name FROM ledger_categories WHERE ledger_id = @ledger AND id = ?', i.carried.categoryId) ?? null]),
     )
@@ -373,12 +449,59 @@ export function moveTransactions(fromCtx: AppContext, ctxOf: CtxOf, input: MoveI
     // 8. The move.
     const moved = fromCtx.accountWide.moveRows({ to: toCtx, ids, fields })
 
-    // 9. In `to`, as new rows: their parts by category, links, tags, matching and recurring items.
+    // 9. In `to`, as new rows: their parts by category, transfers, links, tags, matching and recurring items.
     putParts(toCtx, parts, (categoryId, name) => categoryThere(toCtx, categoryId, name)?.id ?? null)
-    for (const l of carried) {
-      toCtx.q.run('INSERT INTO transaction_links (kind, money_in_id, money_out_id, amount_minor) VALUES (?, ?, ?, ?)', l.kind, l.moneyIn, l.moneyOut, l.amountMinor)
+    // The transfers again, before `to`'s matching could give a side another one. Two ledgers holding the
+    // sides makes it a matched transfer, which names no account. Both sides moving together keep what they had.
+    for (const t of transfers) {
+      const r = t.row
+      toCtx.q.run(
+        `UPDATE transactions SET transfer_pair_id = @pairId, transfer_account_id = @accountId, transfer_linked = @linked, transfer_fee_minor = @fee, transfer_discount_minor = @discount
+         WHERE ledger_id = @ledger AND id = @id`,
+        { id: r.id, pairId: t.far.id, accountId: t.together ? r.transferAccountId : null, linked: t.together ? r.transferLinked : 1, fee: r.feeMinor, discount: r.discountMinor },
+      )
+      if (!t.together) t.there.q.run('UPDATE transactions SET transfer_pair_id = ?, transfer_linked = 1 WHERE ledger_id = @ledger AND id = ?', r.id, t.far.id)
+      // Each side in its own ledger's transfer category, unless it is in one already.
+      const receives = r.amount > 0 ? r.accountType : t.far.accountType
+      for (const [at, id] of [[toCtx, r.id], [t.there, t.far.id]] as const) {
+        const categoryId = transferCategoryId(at, receives)
+        if (categoryId !== null) setTransferCategory(at, id, categoryId)
+      }
+      // A third ledger's record was written and reads differently now: its activity says so.
+      if (t.there !== toCtx && t.there !== fromCtx) {
+        const side = t.there.q.get<{ payee: string; amount: number; currency: string; date: string }>(
+          'SELECT payee, amount_minor AS amount, currency, date FROM transactions WHERE ledger_id = @ledger AND id = ?',
+          t.far.id,
+        )!
+        recordActivity(t.there, actor, {
+          action: 'update',
+          entity: 'transaction',
+          entityId: t.far.id,
+          summary: `The other side of the transfer ${side.payee} ${formatMoney(side.amount, side.currency)} on ${side.date} moved from ${fromCtx.ledger.name} to ${toCtx.ledger.name}, and the two stay linked`,
+          after: { transferPairId: r.id, ledger: toCtx.ledger.slug },
+        })
+      }
     }
-    for (const id of new Set(carried.map((l) => l.moneyIn))) settleLinkedCategory(toCtx, id)
+    // A transfer still waiting for its other side waits on in `to` when it has the account, with its fee and discount.
+    const waiting: MoveResult['dropped']['waiting'] = []
+    for (const r of rows) {
+      if (r.transferPairId || r.transferAccountId === null) continue
+      const { changes } = toCtx.q.run(
+        `UPDATE transactions SET transfer_account_id = @accountId, transfer_fee_minor = @fee, transfer_discount_minor = @discount
+         WHERE ledger_id = @ledger AND id = @id AND @accountId IN (SELECT id FROM ledger_accounts WHERE ledger_id = @ledger)`,
+        { id: r.id, accountId: r.transferAccountId, fee: r.feeMinor, discount: r.discountMinor },
+      )
+      if (!changes) waiting.push({ id: r.id, accountId: r.transferAccountId })
+    }
+    for (const x of rejections) toCtx.q.run('INSERT OR IGNORE INTO transfer_rejections (in_id, out_id) VALUES (?, ?)', x.inId, x.outId)
+    // The links again, each with its amount, whichever ledgers hold its records now. Each money in settles in its own ledger.
+    toCtx.accountWide.writeLinks({ add: links.map((l) => ({ id: l.id, kind: l.kind, moneyIn: l.in.id, moneyOut: l.out.id, amountMinor: l.amountMinor })) })
+    for (const [id, ledgerId] of new Map(links.map((l) => [l.moneyIn.id, l.moneyIn.ledgerId]))) {
+      const at = there(ledgerId)
+      settleLinkedCategory(at, id)
+      // Its name again, unless it is now the refund of one purchase beside it, whose name it has.
+      if (!isRefundOfOne(at, id)) at.q.run('UPDATE transactions SET name = @name WHERE ledger_id = @ledger AND id = @id AND name IS NOT @name', { id, name: names.get(id) ?? null })
+    }
     const tagsCreated = moveTags(toCtx, tags)
     // What `to` has for each item's payees (its other payees too), read before any item is made there:
     // items that come together are judged against what the ledger had, not against each other.
@@ -394,14 +517,17 @@ export function moveTransactions(fromCtx: AppContext, ctxOf: CtxOf, input: MoveI
       // one a move left behind, when the payments come back), active again if it takes them, and else the
       // item is made there.
       const { active, ended } = had.get(i.itemId)!
-      const own = active.length || !i.carried.active ? active : ended.filter((o) => !o.plan).slice(-1)
+      // One that stays active in `from` joins that ended one as it is, so a second move makes no second ended item.
+      const own = active.length || !(i.carried.active || i.staysActive) ? active : ended.filter((o) => !o.plan).slice(-1)
       const theirs = () => toCtx.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND recurring_item_id IN (SELECT value FROM json_each(?))', json(own.map((o) => o.id)))
       let joined = own.length > 0 && ![i.carried, ...own].some((o) => o.plan)
       try {
         if (joined) {
           toCtx.q.transaction(() => {
             const theirsBefore = theirs()
-            if (!active.length) toCtx.q.run(`UPDATE recurring_items SET status = 'active' WHERE ledger_id = @ledger AND ${THESE}`, json(own.map((o) => o.id)))
+            // An ended item takes no payments by itself: they are given to it.
+            if (i.staysActive && !active.length) toCtx.q.run(`UPDATE transactions SET recurring_item_id = ? WHERE ledger_id = @ledger AND ${THESE}`, own[0]!.id, json(i.payments))
+            else if (!active.length) toCtx.q.run(`UPDATE recurring_items SET status = 'active' WHERE ledger_id = @ledger AND ${THESE}`, json(own.map((o) => o.id)))
             for (const o of own) recalculateRecurring(toCtx, o.id, { followAmount: true })
             const have = new Set(theirs())
             if (![...theirsBefore, ...i.payments].every((id) => have.has(id))) throw ROLL_BACK
@@ -432,43 +558,54 @@ export function moveTransactions(fromCtx: AppContext, ctxOf: CtxOf, input: MoveI
           badRequest(`Not every payment of ${i.item} stays its payment without the ones that can’t move. Widen its price variation, then move them.`)
         }
       }
-      return { itemId: i.itemId, item: i.item, payments: i.payments.length, left: i.left, joined }
+      return { itemId: i.itemId, item: i.item, payments: i.payments.length, left: i.left, joined, staysActive: i.staysActive }
     })
     const earliest = rows.reduce((d, r) => (r.date < d ? r.date : d), rows[0]!.date)
-    const match = matchTransactions(toCtx, { earliest })
-    const taken = rows.map((r) => matchRecurring(toCtx, r.id))
+    // Rows in the trash are nothing to match, and no recurring item's payments.
+    const match = input.trash ? { refunds: 0, transfers: 0, payments: 0, cleared: [] } : matchTransactions(toCtx, { earliest })
+    const taken = input.trash ? [] : rows.map((r) => matchRecurring(toCtx, r.id))
     if (input.routed && taken[0] == null) badRequest(`${describe(rows[0]!)} isn’t a payment of ${input.routed} in ${toCtx.ledger.name} after all.`)
     // In `from`: an item that went with all its payments is gone, and the others work theirs out without these.
     for (const item of detached) {
       const went = going.get(item.itemId)
       if (went?.left === 0) deleteRecurring(fromCtx, item.itemId)
       else recalculateRecurring(fromCtx, item.itemId, { removed: true, followAmount: true, wasPaidOff: item.wasPaidOff })
-      // One that went and also stays, with what couldn't move, is ended here: the next payments are the other ledger's item's.
-      if (went?.left) fromCtx.q.run("UPDATE recurring_items SET status = 'ended' WHERE ledger_id = @ledger AND id = ?", item.itemId)
+      // One that went and also stays is ended here, unless its newest payment stayed: the next payments are the other ledger's item's.
+      if (went?.left && !went.staysActive) fromCtx.q.run("UPDATE recurring_items SET status = 'ended' WHERE ledger_id = @ledger AND id = ?", item.itemId)
     }
 
     // 10. Activity.
-    const after = { ids, carried: carried.length, unlinked: dropped.length, unpaired: pairs.length, recurringDetached: recurring.length, recurringItems: recurringItems.length }
+    // Each transfer once: both its sides are in the list when they moved together.
+    const kept = transfers.filter((t) => !t.together || t.row.id < t.far.id).map((t) => ({ id: t.row.id, pairId: t.far.id, ledger: t.there.ledger.slug }))
+    const keptLinks = links.map((l) => ({
+      moneyIn: l.in.id,
+      moneyOut: l.out.id,
+      kind: l.kind,
+      amountMinor: l.amountMinor,
+      ledger: there(moving.has(l.in.id) ? l.moneyOut.ledgerId : l.moneyIn.ledgerId).ledger.slug,
+    }))
+    const after = { ids, carried: carried.length, linksKept: links.length, transfersKept: kept.length, recurringDetached: recurring.length, recurringItems: recurringItems.length }
     const what = moved === 1 ? describe(rows[0]!) : count(moved, 'transaction')
     const withThem = recurringItems.length ? `, with the recurring item${recurringItems.length === 1 ? '' : 's'} ${recurringItems.map((i) => i.item).join(', ')}` : ''
-    recordActivity(fromCtx, actor, {
+    // Rows in the trash went with their account: the caller's activity says how many.
+    if (!input.trash) recordActivity(fromCtx, actor, {
       action: 'move',
       entity: 'transaction',
       summary: input.routed ? `${what} went to ${toCtx.ledger.name}, where it’s a payment of ${input.routed}` : `Moved ${what} to ${toCtx.ledger.name}${withThem}`,
       after: { to: toCtx.ledger.slug, ...after },
     })
     // A routed row comes in as a new one on the account: the ledger that gets it isn't told where its home is.
-    recordActivity(toCtx, actor, {
+    if (!input.trash) recordActivity(toCtx, actor, {
       action: 'move',
       entity: 'transaction',
       summary: input.routed ? `${what} is new on ${rows[0]!.accountName}, a payment of ${input.routed}` : `${fromCtx.ledger.name} moved ${what} to this ledger${withThem}`,
       after: input.routed ? after : { from: fromCtx.ledger.slug, ...after },
     })
 
-    // 11. Nothing crosses the two ledgers.
-    const crossing = fromCtx.accountWide.crossings([from, to])
-    if (Object.keys(crossing).length) {
-      throw new Error(`A move from ${from} to ${to} left references across ledgers: ${Object.entries(crossing).map(([k, n]) => `${n} ${k}`).join(', ')}`)
+    // 11. Nothing more crosses the two ledgers than did before: an oddity the move found there (a pair an old version left half made) isn't its to refuse.
+    const crossing = Object.entries(fromCtx.accountWide.crossings([from, to])).filter(([kind, n]) => n > (crossedBefore[kind] ?? 0))
+    if (crossing.length) {
+      throw new Error(`A move from ${from} to ${to} left references across ledgers: ${crossing.map(([k, n]) => `${n} ${k}`).join(', ')}`)
     }
 
     const named = new Map(
@@ -483,21 +620,22 @@ export function moveTransactions(fromCtx: AppContext, ctxOf: CtxOf, input: MoveI
     const recategorized = rows.filter((r) => {
       const now = named.get(r.id) ?? null
       return now === null ? r.categoryName !== null : now.toLowerCase() !== r.categoryName?.toLowerCase()
-    }).length
+    })
     const uncategorized = toCtx.q.column<number>(`SELECT id FROM transactions WHERE ledger_id = @ledger AND category_id IS NULL AND ${THESE}`, these)
-    categorize = [...new Set([...uncategorized, ...match.cleared])]
+    categorize = input.trash ? [] : [...new Set([...uncategorized, ...match.cleared])]
 
     result = {
       moved,
       carried: carried.length,
-      unlinked: dropped.length,
-      unpaired: pairs.length,
-      recategorized,
+      links: keptLinks,
+      recategorized: recategorized.length,
+      recategorizedFrom: [...new Set(recategorized.flatMap((r) => r.categoryName ?? []))],
       recurringDetached: recurring.length,
       recurringItems,
       tagsCreated,
       matched: { refunds: match.refunds, transfers: match.transfers, payments: match.payments, cleared: match.cleared.length },
-      dropped: { links: dropped, partlyLinked, pairs, recurring },
+      transfers: kept,
+      dropped: { waiting, recurring },
       deferred: input.defer ? categorize : null,
     }
     if (input.dryRun) throw ROLL_BACK
@@ -585,17 +723,20 @@ export function routeToItems(home: AppContext, ctxOf: CtxOf, ids: number[], acto
 
 /**
  * Sends transactions to another ledger that has their account as deleted rows: for a ledger that
- * gives up an account (stopping sharing it, being deleted) and whose rows on it must not come back.
+ * gives up an account (stopping sharing it, being deleted) and whose rows on it must not come back
+ * (the ones kept only for their bank ids, and the ones that go with a deleted ledger). Rows in the
+ * trash that stay restorable keep what they had instead: a move with `trash`.
  * A deleted row keeps its bank id, so the account's sync knows it and doesn't add it again. Unlike a
  * move, nothing of what the rows were in `from` is carried over or worked out again in `to`.
  *
  * In `from`: the live ones are deleted (soft), then every link they have goes (the money in that
- * stays settles its category), their transfers are unpaired on both sides, their rejected pairs and
+ * stays settles its category, one another ledger holds through that ledger's context), their transfers are unpaired on both sides, their rejected pairs and
  * tags go, their parts by category go, recurring items let go of them (dues and not-payments too)
  * and work out their payments again, and their bank payloads point at no row. Then one UPDATE
  * (moveRows) puts them in `to` with no category, recurring item, transfer pair or import batch. Up
  * to MOVE_LIMIT at a time, all of them held by `from`, and none part of a split (the caller lets
- * those go first, with leaveSplits). A transfer with a record a third ledger holds ends there too
+ * those go first, with leaveSplits). Unlike a move these transfers end, as deleting a side ends one:
+ * a deleted record is no transfer's side. One with a record another ledger holds ends there too
  * (endLinksAcross), in the name of `actor`. Run it inside the caller's transaction. Returns how many went.
  */
 export function sendAsDeleted(fromCtx: AppContext, ctxOf: CtxOf, input: { ids: number[]; to: string; actor?: ActivityActor }): number {
@@ -615,9 +756,11 @@ export function sendAsDeleted(fromCtx: AppContext, ctxOf: CtxOf, input: { ids: n
     // Deleted for good by the ledger leaving, not by the bank: a sync never brings one back.
     fromCtx.q.run(`UPDATE transactions SET removed_at = NULL WHERE ledger_id = @ledger AND removed_at IS NOT NULL AND ${THESE}`, these)
 
+    const across = { ctxOf, actor: input.actor ?? { name: 'web', apiKeyId: null } }
+    releaseLinksAcross(fromCtx, across, 'was deleted', ids)
     releaseTransactionLinks(fromCtx, THESE, these)
     // Both sides of each pair, the other one whichever account or state it's in: one another ledger holds first, in that ledger.
-    endLinksAcross(fromCtx, { ctxOf, actor: input.actor ?? { name: 'web', apiKeyId: null } }, 'moved to another ledger', ids)
+    endLinksAcross(fromCtx, across, 'was deleted', ids)
     fromCtx.q.run(`UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL, transfer_linked = 0 WHERE ledger_id = @ledger AND transfer_pair_id IN (SELECT value FROM json_each(?))`, these)
     fromCtx.q.run(`UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL, transfer_linked = 0 WHERE ledger_id = @ledger AND (transfer_pair_id IS NOT NULL OR transfer_account_id IS NOT NULL) AND ${THESE}`, these)
     fromCtx.q.run(`DELETE FROM transfer_rejections WHERE in_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND ${THESE})`, these)
@@ -656,35 +799,6 @@ export function sendAsBankIds(fromCtx: AppContext, ctxOf: CtxOf, input: { ids: n
     const sent = sendAsDeleted(fromCtx, ctxOf, { ids, to: input.to, actor: input.actor })
     toCtx.q.run(`UPDATE transactions SET bank_id_only = 1 WHERE ledger_id = @ledger AND external_id IS NOT NULL AND bank_id_only = 0 AND ${THESE}`, json(ids))
     return sent
-  })
-}
-
-/**
- * Money in, on either side of the links let go, that keeps some of its links: the ones to bills
- * still in its ledger once the move is done. What's left of it is no longer paid back.
- */
-function leftPartlyLinked(
-  from: AppContext,
-  to: AppContext,
-  dropped: Array<{ moneyIn: number }>,
-  moving: ReadonlySet<number>,
-): MoveResult['dropped']['partlyLinked'] {
-  const losing = [...new Set(dropped.map((l) => l.moneyIn))]
-  if (!losing.length) return []
-  const links = from.q.all<{ moneyIn: number; moneyOut: number; amountMinor: number; amount: number; payee: string; billDeleted: number }>(
-    `SELECT l.money_in_id AS moneyIn, l.money_out_id AS moneyOut, l.amount_minor AS amountMinor, i.amount_minor AS amount, i.payee,
-       b.deleted_at IS NOT NULL AS billDeleted
-     FROM transaction_links l JOIN transactions i ON i.id = l.money_in_id JOIN transactions b ON b.id = l.money_out_id
-     WHERE i.ledger_id = @ledger AND b.ledger_id = i.ledger_id AND l.money_in_id IN (SELECT value FROM json_each(?))`,
-    json(losing),
-  )
-  return losing.flatMap((id) => {
-    const mine = links.filter((l) => l.moneyIn === id)
-    // A link stays when both its sides end up in one ledger: both moving, or both staying.
-    const kept = mine.filter((l) => moving.has(l.moneyOut) === moving.has(id) && !l.billDeleted)
-    const leftMinor = mine[0]!.amount - kept.reduce((s, l) => s + l.amountMinor, 0)
-    if (!kept.length || leftMinor <= 0) return []
-    return [{ id, ledger: (moving.has(id) ? to : from).ledger.slug, payee: mine[0]!.payee, leftMinor }]
   })
 }
 

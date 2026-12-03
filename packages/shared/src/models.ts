@@ -118,6 +118,25 @@ export const accountSharingSchema = z
   .meta({ id: 'AccountSharing' })
 export type AccountSharing = z.output<typeof accountSharingSchema>
 
+/** A recurring item that went to another ledger with its payments. */
+const movedRecurringItemSchema = z.object({
+  itemId: id.describe('Its id in the ledger it left.'),
+  item: z.string().describe('Its name, or its payee.'),
+  payments: z.number().int().describe('Its payments that moved: the ones asked for and the rest of them.'),
+  left: z
+    .number()
+    .int()
+    .describe(
+      'Its payments that didn’t move (on an account the other ledger doesn’t have, part of a split, or when a whole account moved, on another account). With any, the item also stays where it was, with those: it is active in the ledger that holds its newest payment and ended in the other (`staysActive`).',
+    ),
+  staysActive: z
+    .boolean()
+    .describe(
+      'With `left`: the item stays active in the ledger it was in, which holds its newest payment (or, when the newest of each are of one date, more payments), and the one in the other ledger is ended. False when it is active in the ledger its payments went to, and ended where it was. An item that was ended already stays ended in both.',
+    ),
+  joined: z.boolean().describe('The other ledger had an active recurring item for the payee already (or, with none active, one it ended, which is active again), and the payments are all that one’s. Otherwise the other ledger had no active item for the payee, and the item is there as it was. With an active one that couldn’t take every payment, or would give up one of its own for the same due date, or when either is an instalment plan, the move is refused (400).'),
+})
+
 const leftSplitSchema = z.object({
   done: z
     .enum(['detachedSplit', 'droppedShare', 'detachedShare'])
@@ -135,13 +154,36 @@ const sharingLeftSchema = z.object({
   ledger: ledgerRef,
   rows: z.enum(['home', 'keep']).nullable().describe('What was said of its transactions on the account, or null when it had none.'),
   moved: z.number().int().describe('Transactions it moved to the home: with `keep`, its pending ones with a bank id, which the bank will post again.'),
-  sentAsDeleted: z.number().int().describe('Deleted transactions it sent to the home, still deleted.'),
+  sentAsDeleted: z
+    .number()
+    .int()
+    .describe('Deleted transactions it sent to the home, still deleted. Each keeps its transfer, its refund and payback links and its category (the home’s category of the same name), so restoring it there brings them back.'),
   kept: z.number().int().describe('With `keep`: its transactions now on its own account, deleted ones included.'),
   account: z
     .object({ id, name: z.string(), balanceMinor: minor })
     .nullable()
     .describe('With `keep`: the manual account made for them in that ledger, with its balance. Null otherwise.'),
-  recurringItems: z.number().int().describe('Its recurring items that were on the account: on no account now, or with `keep` on its own account.'),
+  recurringItems: z.number().int().describe('Its recurring items that stay in it and were on the account: on no account now, or with `keep` on its own account.'),
+  recurringItemsMoved: z
+    .array(movedRecurringItemSchema)
+    .describe('When the account moves to another ledger: the recurring items that went to the home with their payments, as a move of transactions answers them. Empty otherwise.'),
+  transfers: z
+    .number()
+    .int()
+    .describe('The transfers its transactions that went to the home are a side of, deleted ones included. All are kept: each record still names its other side, across the two ledgers when they hold one side each.'),
+  links: z
+    .number()
+    .int()
+    .describe('The refund and payback links of its transactions that went to the home, deleted ones included. All are kept, with their amounts: one whose two records are then in two ledgers counts in the ledger of the purchase or bill.'),
+  recategorized: z.number().int().describe('Its transactions that went to the home whose category there isn’t the one they had (by name), or that have none there.'),
+  recategorizedFrom: z.array(z.string()).describe('The categories those had in the ledger they left, by name, each once.'),
+  matched: z
+    .object({ refunds: z.number().int(), transfers: z.number().int(), payments: z.number().int(), cleared: z.number().int() })
+    .describe('What the home’s matching found among the transactions that came, as a move of transactions answers it (`matched`): refunds and transfers it linked, and card payments it marked as looking like a transfer.'),
+  waiting: z
+    .number()
+    .int()
+    .describe('Its transfers that were waiting for their other side and no longer do, because the account they named and the record are no longer in one ledger. They keep their transfer category.'),
   importBatches: z.number().int().describe('Its imports into the account (it has some only if it was the home once), which go.'),
   splits: z.array(leftSplitSchema).describe('The split payments it took part in, let go of before its transactions went.'),
 })
@@ -366,8 +408,18 @@ export const transactionLinkSchema = z
   .object({
     id,
     kind: z.enum(LINK_KINDS).describe('`refund`: money back from the merchant. `payback`: someone paying you back their share of a bill you paid.'),
-    transactionId: id.describe('The other side: for money in, the purchase or bill it pays back. For money out, money in that pays it back.'),
+    transactionId: id
+      .nullable()
+      .describe(
+        'The other side: for money in, the purchase or bill it pays back. For money out, money in that pays it back. It can be a record another ledger holds, once one of the two has moved (`ledger`). Null when it is in a ledger this key can’t use: then only the link and its amount are told.',
+      ),
     amountMinor: minor.describe('How much of the money in goes to that purchase or bill, as a positive number.'),
+    ledger: z
+      .object({ slug: z.string(), name: z.string() })
+      .nullable()
+      .describe(
+        'The ledger that holds the other side, when it isn’t this one: read that record through that ledger. The link counts in the ledger of the purchase or bill, where its category’s spending goes down, and the linked part of the money in is no income in its own ledger. Null when the other side is in this ledger, and when it is in a ledger this key can’t use.',
+      ),
   })
   .meta({ id: 'TransactionLink' })
 export type TransactionLink = z.output<typeof transactionLinkSchema>
@@ -525,33 +577,46 @@ export type TransactionPage = z.output<typeof transactionPageSchema>
 export const moveResultSchema = z
   .object({
     moved: z.number().int(),
-    carried: z.number().int().describe('Links kept, because both their sides moved (a purchase with its refund).'),
-    unlinked: z.number().int().describe('Links let go, because one side moved and the other stayed.'),
-    unpaired: z.number().int().describe('Transfers no longer paired with their other side, which stayed.'),
-    recategorized: z.number().int().describe('Moved transactions whose category there isn’t the one they had (by name), or that have none there.'),
-    recurringDetached: z.number().int().describe('Moved transactions taken off a recurring item that stayed. None in a move you make: the item goes with them (`recurringItems`).'),
-    recurringItems: z
+    carried: z.number().int().describe('Refund and payback links whose two records both moved (a purchase with its refund).'),
+    links: z
       .array(
         z.object({
-          itemId: id.describe('Its id in the ledger it left.'),
-          item: z.string().describe('Its name, or its payee.'),
-          payments: z.number().int().describe('Its payments that moved: the ones asked for and the rest of them.'),
-          left: z.number().int().describe('Its payments that couldn’t move (on an account the other ledger doesn’t have, or part of a split). With any, the item also stays where it was, with those, and is ended there: its next payments are the other ledger’s item’s.'),
-          joined: z.boolean().describe('The other ledger had an active recurring item for the payee already (or, with none active, one it ended, which is active again), and the payments are all that one’s. Otherwise the other ledger had no active item for the payee, and the item is there as it was. With an active one that couldn’t take every payment, or would give up one of its own for the same due date, or when either is an instalment plan, the move is refused (400).'),
+          moneyIn: id,
+          moneyOut: id.describe('The purchase or bill the money in pays back.'),
+          kind: z.enum(LINK_KINDS),
+          amountMinor: minor,
+          ledger: z.string().describe('The ledger that holds the record that didn’t move, by slug. The ledger they went to when both moved.'),
         }),
       )
+      .describe(
+        'The refund and payback links of the moved records. All are kept, with their amounts. With the two records in different ledgers afterwards the link counts in the ledger of the purchase or bill (its category’s spending goes down there), the linked part of the money in is no income in its own ledger, and the money in keeps its own category.',
+      ),
+    recategorized: z.number().int().describe('Moved transactions whose category there isn’t the one they had (by name), or that have none there.'),
+    recategorizedFrom: z.array(z.string()).describe('The categories those had in the ledger they left, by name, each once.'),
+    recurringDetached: z.number().int().describe('Moved transactions taken off a recurring item that stayed. None in a move you make: the item goes with them (`recurringItems`).'),
+    recurringItems: z
+      .array(movedRecurringItemSchema)
       .describe('The recurring items that went with their payments. Moving one payment of a recurring item moves all of them, and the item, and `moved` counts them all.'),
     tagsCreated: z.number().int().describe('Tags the ledger they went to didn’t have, added for them.'),
     matched: z
       .object({ refunds: z.number().int(), transfers: z.number().int(), payments: z.number().int(), cleared: z.number().int() })
       .describe('What the matching of the ledger they went to found afterwards, as POST /transactions/match counts it.'),
+    transfers: z
+      .array(
+        z.object({
+          id: id.describe('The moved record.'),
+          pairId: id.describe('The record that is its other side.'),
+          ledger: z.string().describe('The ledger that holds the other side once the move is done, by slug.'),
+        }),
+      )
+      .describe(
+        'The transfers the moved records are a side of, each once. All are kept: the two records name each other as before, with their fees and discounts. With the two in different ledgers afterwards it is a matched transfer across ledgers, each side in its own ledger’s transfer category. With both in the ledger they went to it is an ordinary transfer there, an entered one only when both sides moved together and it was one before.',
+      ),
     dropped: z
       .object({
-        links: z.array(z.object({ moneyIn: id, moneyOut: id, kind: z.enum(LINK_KINDS), amountMinor: minor })),
-        partlyLinked: z
-          .array(z.object({ id, ledger: z.string().describe('The ledger that holds it, by slug.'), payee: z.string(), leftMinor: minor }))
-          .describe('Money in that keeps some of its links and loses others: `leftMinor` of it is no longer paid back, and counts as income in the ledger that holds it.'),
-        pairs: z.array(z.object({ id, pairId: id })),
+        waiting: z
+          .array(z.object({ id, accountId: id.describe('The account it was waiting on.') }))
+          .describe('Moved transfers that were waiting for their other side on an account the other ledger doesn’t have: they no longer wait there, and keep their transfer category.'),
         recurring: z.array(z.object({ id, itemId: id, item: z.string() })),
       })
       .describe('What the move lets go of, one by one: for a dry run to say before it happens.'),

@@ -138,7 +138,6 @@ describe('crossLedgerReferences', () => {
       'transaction in a category its ledger doesn’t use': 1,
       'transaction with another ledger’s recurring item': 1,
       'transaction with another ledger’s import batch': 1,
-      'link across ledgers': 1,
       'rejected pair across ledgers': 1,
       'tag of another ledger': 1,
       'recurring due across ledgers': 1,
@@ -154,7 +153,13 @@ describe('crossLedgerReferences', () => {
     // Only what A and B hold is involved.
     expect(crossLedgerReferences(db, ['C'])).toEqual({})
     // Each crossing with a side in A, but not B's rows on an account or in a category B doesn't have: those are B's to answer for.
-    expect(Object.keys(crossLedgerReferences(db, ['A']))).toHaveLength(8)
+    expect(Object.keys(crossLedgerReferences(db, ['A']))).toHaveLength(7)
+    // A link's two records in two ledgers are as they should be (A's refund and its purchase, in B now). Half of one isn't: a record that is gone.
+    expect(crossLedgerReferences(db)['link whose record is gone']).toBeUndefined()
+    w.sqlite.pragma('foreign_keys = OFF')
+    w.run('DELETE FROM transactions WHERE id = ?', w.a.refund)
+    expect(crossLedgerReferences(db)['link whose record is gone']).toBe(1)
+    expect(crossLedgerReferences(db, ['B'])['link whose record is gone']).toBe(1)
   })
 })
 

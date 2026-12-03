@@ -13,6 +13,7 @@ import { MOVE_LIMIT, moveTransactions, sendAsBankIds, sendAsDeleted } from './mo
 import { today } from './settings'
 import { changeHome, changeWords, moveChunks, splitNotice, stepWords } from './sharing'
 import { leaveSplits } from './splits'
+import { releaseLinksAcross } from './links'
 import { endLinksAcross } from './transactions'
 
 /**
@@ -496,7 +497,9 @@ export function requireAnswers(ctx: AppContext, action: LedgerAction, answers: L
  * balance goes to the home, when this ledger carried it. Last, the accounts it kept its rows on when
  * it stopped sharing one leave their bank ids with the account they were split off from. Before any
  * of it, when the ledger is deleted or erased, its transfers with records other ledgers hold end
- * (endLinksAcross). Activity
+ * (endLinksAcross), but for the rows that move to another ledger, which keep theirs. After it, so
+ * do the transfers those moved rows have with rows that stayed here. Refund and payback links with
+ * records other ledgers hold go the same way, at the same two moments (releaseLinksAcross). Activity
  * in every ledger touched. Returns what was done, in words, and what to categorize once committed
  * (categorizeMoved).
  */
@@ -511,15 +514,37 @@ export function applyAnswers(
     requireAnswers(ctx, action, answers, opts.allowed)
     const applied: Applied = { changes: [], categorize: new Map() }
     // A ledger that goes takes its rows with it: the records other ledgers hold as their transfers' other sides are let go first,
-    // each in its own ledger (403 for a caller who can't use one of them).
-    if (action !== 'archive') {
-      const ended = endLinksAcross({ ...ctx, usable: opts.allowed ? [...opts.allowed] : null }, { ctxOf, actor: opts.actor }, action === 'delete' ? 'went with the ledger' : 'went with the ledger’s data')
+    // each in its own ledger (403 for a caller who can't use one of them). Not those of the rows that move to another
+    // ledger, which keep their transfers (moveTransactions).
+    const mine: AppContext = { ...ctx, usable: opts.allowed ? [...opts.allowed] : null }
+    const across = { ctxOf, actor: opts.actor }
+    const why = action === 'delete' ? 'went with the ledger' : 'went with the ledger’s data'
+    const unlinked = (ended: number) => {
       if (ended) applied.changes.push(`${ended} transfer${ended === 1 ? '' : 's'} with a record in another ledger ${ended === 1 ? 'is' : 'are'} unlinked. The other ledger’s records stay there and count again.`)
     }
+    const unlinkedLinks = (ended: number) => {
+      if (ended) applied.changes.push(`${ended} refund or payback link${ended === 1 ? '' : 's'} with a record in another ledger ${ended === 1 ? 'is' : 'are'} unlinked. The other ledger’s records stay there, and money in among them counts again.`)
+    }
+    if (action !== 'archive') {
+      const moving = new Set(
+        sharedAccountsOf(ctx)
+          .filter((a) => ![undefined, DELETE].includes(answers[rowsQuestion(a.id)]))
+          .flatMap((a) => ctx.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ? AND deleted_at IS NULL', a.id)),
+      )
+      const staying = [...new Set(ctx.accountWide.pairedElsewhere(ctx.ledger.id).map((s) => s.pairId))].filter((id) => !moving.has(id))
+      unlinked(endLinksAcross(mine, across, why, staying))
+      // The same for refund and payback links: those of the rows that go with the ledger are let go, those of the rows that move are kept.
+      unlinkedLinks(releaseLinksAcross(mine, across, why, ctx.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger').filter((id) => !moving.has(id))))
+    }
     for (const topic of TOPICS) {
-      const one = topic.apply(ctx, ctxOf, action, answers, opts.actor)
+      const one = topic.apply(mine, ctxOf, action, answers, opts.actor)
       applied.changes.push(...one.changes)
       for (const [ledgerId, ids] of one.categorize) applied.categorize.set(ledgerId, [...(applied.categorize.get(ledgerId) ?? []), ...ids])
+    }
+    // A row that moved left its other side here, in a ledger that goes: that link ends now, the moved record let go where it is.
+    if (action !== 'archive') {
+      unlinked(endLinksAcross(mine, across, why))
+      unlinkedLinks(releaseLinksAcross(mine, across, why))
     }
     return applied
   })

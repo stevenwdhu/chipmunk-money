@@ -18,8 +18,10 @@ export { checkPinned, LedgerScopeError } from './pins'
  *   is empty, so a raw write to ledger data aborts too. They fire for rows changed by the content
  *   triggers and by foreign key actions as well. Two scopes span two ledgers: a move's (ledgerMove),
  *   which lets through only a transaction changing from one to the other, and a home change's
- *   (twoLedgers), which lets through only the account tables of the two. Each is called at one
- *   place only, in move-rows.ts (scope.test.ts checks it).
+ *   (twoLedgers), which lets through only the account tables of the two. A third spans the ledgers
+ *   that hold the two records of refund and payback links (linkLedgers), and lets through only the
+ *   links and the transactions of those. Each is called at one place only, in move-rows.ts
+ *   (scope.test.ts checks it).
  * better-sqlite3 is synchronous, so nothing else runs on the connection while a scope is set.
  */
 
@@ -46,6 +48,12 @@ const isTables = (scope: ScopeValue): scope is TablesScope => !!scope && scope !
  * checked against the account's ledger.
  */
 const HOME_CHANGE_TABLES: ReadonlySet<string> = new Set(['accounts', 'account_ledgers', 'bank_payloads'])
+
+/**
+ * What writing a link writes: the link, and its money in, whose linked amount the links_sum_*
+ * triggers keep. transaction_links is a child of transactions, checked against both its records' ledgers.
+ */
+const LINK_TABLES: ReadonlySet<string> = new Set(['transaction_links', 'transactions'])
 
 interface Prepared {
   stmt: Database.Statement
@@ -183,6 +191,17 @@ export function ledgerMove<T>(sqlite: SQLite, move: { from: string; to: string }
 export function twoLedgers<T>(sqlite: SQLite, ledgers: { from: string; to: string }, fn: () => T): T {
   if (ledgers.from === ledgers.to) throw new Error('Two ledgers, not one')
   return withScope(sqlite, { ledgers: new Set([ledgers.from, ledgers.to]), tables: HOME_CHANGE_TABLES }, fn)
+}
+
+/**
+ * Runs fn with no pin checker and only the links and transactions of these ledgers writable: for
+ * writeLinks (move-rows.ts), whose statements write refund and payback links whose two records two
+ * ledgers hold. A link is a child of both records, so no one ledger's scope lets it through, and its
+ * triggers keep the money in's linked amount. Nothing else of those ledgers, and nothing of any
+ * other, can be written in it.
+ */
+export function linkLedgers<T>(sqlite: SQLite, ledgers: ReadonlySet<string>, fn: () => T): T {
+  return withScope(sqlite, { ledgers, tables: LINK_TABLES }, fn)
 }
 
 type Row = Record<string, unknown>

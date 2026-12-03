@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import type { AccountType, ISODate } from '@chipmunk/shared'
+import type { AccountType, ISODate, LinkKind } from '@chipmunk/shared'
 import type { SQLite } from '../db/client'
-import { changeHome, crossLedgerReferences, moveRows, type MovedCategory } from '../db/move-rows'
+import { changeHome, crossLedgerReferences, moveRows, writeLinks, type LinksWrite, type MovedCategory } from '../db/move-rows'
 import { allLedgers, type UnscopedQuery } from '../db/scope'
 import type { AppContext } from './context'
 
@@ -66,6 +66,16 @@ export interface OtherSide {
   /** The record it names as its other side. */
   pairId: number | null
   deleted: boolean
+}
+
+/** A refund or payback link with where its two records are, as `links` reads it. */
+export interface LinkHeld {
+  id: number
+  kind: LinkKind
+  amountMinor: number
+  /** The money in, and the purchase or bill it pays back (`out`): each one's id, ledger and whether it's deleted. */
+  in: { id: number; ledgerId: string; slug: string; name: string; deleted: boolean }
+  out: { id: number; ledgerId: string; slug: string; name: string; deleted: boolean }
 }
 
 /** What one ledger holds on the account: its live rows, counted and summed. */
@@ -690,6 +700,36 @@ const READS = {
   },
 
   /**
+   * The refund and payback links of these records (`ids`, either side) or of every record a ledger
+   * holds (`ledgerId`), whichever ledgers hold their two records, in the order they were made: each
+   * with its kind and amount, and for each record its id, its ledger and whether it's deleted.
+   * Nothing else of a record: the rest is read through its own ledger's context, by a caller allowed
+   * there. For links.ts and moves.ts, which show a record of another ledger only to a caller allowed
+   * in it, and write each record through its own ledger's context.
+   */
+  links(db: UnscopedQuery, of: { ids: readonly number[] } | { ledgerId: string }): LinkHeld[] {
+    if ('ids' in of && !of.ids.length) return []
+    return db
+      .all<{ id: number; kind: LinkKind; amountMinor: number } & Record<'inId' | 'outId' | 'inDeleted' | 'outDeleted', number> & Record<'inLedger' | 'inSlug' | 'inName' | 'outLedger' | 'outSlug' | 'outName', string>>(
+        `SELECT l.id, l.kind, l.amount_minor AS amountMinor,
+           i.id AS inId, i.ledger_id AS inLedger, li.slug AS inSlug, li.name AS inName, i.deleted_at IS NOT NULL AS inDeleted,
+           o.id AS outId, o.ledger_id AS outLedger, lo.slug AS outSlug, lo.name AS outName, o.deleted_at IS NOT NULL AS outDeleted
+         FROM transaction_links l JOIN transactions i ON i.id = l.money_in_id JOIN transactions o ON o.id = l.money_out_id
+           JOIN ledgers li ON li.id = i.ledger_id JOIN ledgers lo ON lo.id = o.ledger_id
+         WHERE ${'ids' in of ? 'l.money_in_id IN (SELECT value FROM json_each(@of)) OR l.money_out_id IN (SELECT value FROM json_each(@of))' : 'i.ledger_id = @of OR o.ledger_id = @of'}
+         ORDER BY l.id`,
+        { of: 'ids' in of ? JSON.stringify(of.ids) : of.ledgerId },
+      )
+      .map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        amountMinor: r.amountMinor,
+        in: { id: r.inId, ledgerId: r.inLedger, slug: r.inSlug, name: r.inName, deleted: !!r.inDeleted },
+        out: { id: r.outId, ledgerId: r.outLedger, slug: r.outSlug, name: r.outName, deleted: !!r.outDeleted },
+      }))
+  },
+
+  /**
    * The sum of a shared account's live rows in every ledger listed above `sortKey` in its all-ledgers
    * list (SORT_KEY): newer, later the same day, or pending. Split rows aren't listed, and they sum to zero, so
    * they're left out here too (NOT_SPLIT).
@@ -709,7 +749,7 @@ type Bound<F> = F extends (db: UnscopedQuery, ...args: infer A) => infer R ? (..
 export type AccountReads = { readonly [K in keyof typeof READS]: Bound<(typeof READS)[K]> }
 
 /**
- * The reads, and the two writes that span two ledgers, bound to one context's ledger (ctx.accountWide).
+ * The reads, and the writes that span two ledgers, bound to one context's ledger (ctx.accountWide).
  * It holds no connection of its own to hand out.
  */
 export type AccountWide = AccountReads & {
@@ -723,6 +763,11 @@ export type AccountWide = AccountReads & {
    * statements. Throws unless this ledger is the account's home.
    */
   readonly changeHome: (accountId: number, to: AppContext) => { payloadsCleared: number }
+  /**
+   * Writes refund and payback links that have a record this ledger holds, whichever ledger holds the
+   * other (writeLinks): links that go, links made, and links whose money in is summed again.
+   */
+  readonly writeLinks: (write: Omit<LinksWrite, 'ledger'>) => void
 }
 
 /** The reads of READS on this connection, each run with every ledger in scope. Built once per connection. */
@@ -734,7 +779,7 @@ export function accountReadsOn(sqlite: SQLite): AccountReads {
   return Object.freeze(bound) as AccountReads
 }
 
-/** One ledger's ctx.accountWide: the shared reads, and the two writes with this ledger as the one they act from, each in its own scope. */
+/** One ledger's ctx.accountWide: the shared reads, and the writes that span ledgers with this ledger as the one they act from, each in its own scope. */
 export function accountWideOf(sqlite: SQLite, reads: AccountReads, ledgerId: string): AccountWide {
   return Object.freeze({
     ...reads,
@@ -745,5 +790,6 @@ export function accountWideOf(sqlite: SQLite, reads: AccountReads, ledgerId: str
       if (home !== ledgerId) throw new Error(`Account ${accountId}'s home isn't ${ledgerId}`)
       return changeHome(sqlite, { accountId, from: ledgerId, to: to.ledger.id })
     },
+    writeLinks: (write: Omit<LinksWrite, 'ledger'>) => writeLinks(sqlite, { ...write, ledger: ledgerId }),
   })
 }

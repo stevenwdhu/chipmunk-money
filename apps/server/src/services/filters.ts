@@ -70,9 +70,9 @@ const UNCATEGORIZED = '(t.category_id IS NULL AND t.transfer_pair_id IS NULL)'
 export const OWNER_JOIN = 'JOIN transactions o ON o.id = t.owner_id AND o.ledger_id = t.ledger_id'
 /** A recurring item's payment: not a suggestion's, nor a dismissed one's (their payments keep the link). */
 export const RECURRING = `(SELECT id FROM recurring_items WHERE ledger_id = @ledger AND status IN ('active', 'ended'))`
-/** The owner's refunds and paybacks, from money in that isn't deleted. */
-const LINKED_IN = `coalesce((SELECT sum(l.amount_minor) FROM transaction_links l JOIN transactions m ON m.id = l.money_in_id
-  WHERE l.money_out_id = o.id AND m.ledger_id = o.ledger_id AND m.deleted_at IS NULL), 0)`
+/** The owner's refunds and paybacks, from money in that isn't deleted, whichever ledger holds it: a link's lines are in its bill's ledger. */
+const LINKED_IN = `coalesce((SELECT sum(x.amount_minor) FROM transaction_lines x
+  WHERE x.ledger_id = o.ledger_id AND x.owner_id = o.id AND x.link_kind IS NOT NULL AND x.deleted_at IS NULL), 0)`
 /** What the owner comes to (negative is money out): for a purchase, less its refunds and paybacks; for money in, less what's linked to bills. */
 const NET = `(o.amount_minor - o.linked_minor + ${LINKED_IN})`
 /** Your share of the owner: what a purchase cost less its refunds and paybacks, or what came in less what's linked to bills. */
@@ -181,7 +181,8 @@ export function reportScope(f: ReportFilter | null | undefined) {
  * For the transaction list (`transactions t`): its transactions with a line that counts, by the
  * filter, or (`filteredOut`) one the filter filters out of totals. Transfers and what's left out of
  * totals aren't the filter's to judge, so they stay listed, unless `side` asks for only what reports
- * count as spending or as income.
+ * count as spending or as income. So does money in linked in full to bills other ledgers hold: it
+ * counts there, and has no line here.
  */
 export function listScope(f: ReportFilter | null | undefined, opts: { filteredOut?: boolean; side?: FilterSide }) {
   const compiled = compileFilter(f)
@@ -191,9 +192,11 @@ export function listScope(f: ReportFilter | null | undefined, opts: { filteredOu
   if (opts.filteredOut) where.push(COUNTABLE, `(${compiled!.filtered})`)
   else if (compiled) where.push(opts.side ? `(${compiled.counted})` : `(NOT (${COUNTABLE}) OR (${compiled.counted}))`)
   else if (!opts.side) return null
+  const lineless =
+    opts.side || opts.filteredOut ? '' : ' OR (t.linked_minor != 0 AND t.amount_minor = t.linked_minor AND NOT EXISTS (SELECT 1 FROM transaction_lines x WHERE x.ledger_id = t.ledger_id AND x.id = t.id))'
   return {
-    sql: `t.id IN (SELECT t.id FROM transaction_lines t${compiled?.join ?? ''} LEFT JOIN ledger_categories c ON c.id = t.category_id AND c.ledger_id = t.ledger_id
-      WHERE t.ledger_id = @ledger AND ${where.join(' AND ')})`,
+    sql: `(t.id IN (SELECT t.id FROM transaction_lines t${compiled?.join ?? ''} LEFT JOIN ledger_categories c ON c.id = t.category_id AND c.ledger_id = t.ledger_id
+      WHERE t.ledger_id = @ledger AND ${where.join(' AND ')})${lineless})`,
     params: compiled?.params ?? {},
   }
 }
