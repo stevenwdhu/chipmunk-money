@@ -2,7 +2,9 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
-## Unreleased
+## v0.6.0 (2026-12-03)
+
+The database is upgraded by itself and no record is changed. One answer of the API changes (the entry marked Breaking).
 
 ### Added
 
