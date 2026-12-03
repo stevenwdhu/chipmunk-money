@@ -46,6 +46,7 @@ import {
   useShownCategory,
   useInvalidateLedger,
   useLedgers,
+  useTransferAccountName,
   useRecurring,
   useSettings,
   useTransactionMutations,
@@ -462,6 +463,8 @@ function markPayback() {
 // The All ledgers list: its rows say less than a ledger's own, and another ledger's is only looked at.
 const isDesktop = useIsDesktop()
 const ledgerOf = (slug: string) => ledgers.all.value.find((l) => l.slug === slug)
+/** A transfer's other account, with its ledger when another ledger holds the other side. */
+const otherName = useTransferAccountName(() => items.value.some((t) => t.transferLedger))
 const elsewhere = (tx: Item) => !!tx.across && !tx.across.here
 /** Another ledger's row, opened to look at. */
 const viewing = ref<AccountTransaction | null>(null)
@@ -675,8 +678,10 @@ async function accept(tx: Transaction) {
                 <CategoryParts :parts="tx.parts" />
               </TableCell>
               <TableCell v-else-if="col === 'category'" :style="columns.cellStyle(col)" class="max-w-0" @click.stop>
-                <span v-if="namesAccount(tx)" class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, accounts.get(tx.transferAccountId ?? -1)?.name)">
+                <span v-if="namesAccount(tx)" class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, otherName(tx))">
                   <ArrowLeftRight class="size-3.5 shrink-0" /><span class="truncate">{{ categories.get(tx.categoryId ?? -1)?.name ?? 'Transfer' }}</span>
+                  <!-- Its other side is a record another ledger holds. -->
+                  <LedgerMark v-if="tx.transferLedger" :ledger="ledgerOf(tx.transferLedger.slug)" size="sm" />
                 </span>
                 <!-- A refund's or payback's is what it pays back's: shown, not changed here. -->
                 <CategoryBadge

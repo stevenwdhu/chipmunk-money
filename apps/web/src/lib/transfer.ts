@@ -152,16 +152,17 @@ export const NOT_SELECTABLE = 'A transfer is changed one at a time'
  * A list with each transfer whose two sides are both in it as one row: the side that pays stays, and
  * `into` has the side it hides, by the paying side's id. A transfer you entered is one thing, so it
  * always folds. A matched one is two records: it folds when both are posted on the same day, and
- * not at all with `enteredOnly` (a computer's lists). A row of another ledger's list is left alone.
+ * not at all with `enteredOnly` (a computer's lists). A row of another ledger's list is left alone, and
+ * so is a side whose other side another ledger holds (`transferLedger`): that one is never in this list.
  */
-export function foldTransfers<T extends Pick<Transaction, 'id' | 'date' | 'status' | 'amountMinor' | 'transferPairId'> & { across?: unknown; transferEntered?: boolean }>(
+export function foldTransfers<T extends Pick<Transaction, 'id' | 'date' | 'status' | 'amountMinor' | 'transferPairId'> & { across?: unknown; transferEntered?: boolean; transferLedger?: unknown }>(
   all: T[],
   enteredOnly = false,
 ) {
   const byId = new Map(all.map((t) => [t.id, t]))
   const into = new Map<number, T>()
   for (const out of all) {
-    const other = out.amountMinor < 0 && !out.across && out.transferPairId !== null ? byId.get(out.transferPairId) : undefined
+    const other = out.amountMinor < 0 && !out.across && !out.transferLedger && out.transferPairId !== null ? byId.get(out.transferPairId) : undefined
     if (!other || other.across || other.transferPairId !== out.id || other.amountMinor < 0) continue
     if (!out.transferEntered && (enteredOnly || other.date !== out.date || out.status === 'pending' || other.status === 'pending')) continue
     into.set(out.id, other)
@@ -174,6 +175,11 @@ export function foldTransfers<T extends Pick<Transaction, 'id' | 'date' | 'statu
 export const transferWith = (tx: Pick<Transaction, 'amountMinor'>, account: string | undefined) =>
   `Transfer ${tx.amountMinor < 0 ? 'to' : 'from'} ${account ?? 'another account'}`
 
+/** A transfer's other account as lists name it: with its ledger when another ledger holds the other side ("Joint · Family"), as the server names it in a payee. */
+export const acrossName = (account: string | undefined, ledger: { name: string } | null) => (ledger ? [account, ledger.name].filter(Boolean).join(' · ') : account)
+
+type Across = { transferLedger?: Transaction['transferLedger'] }
+
 /** The line under the editor's title. */
 export function editorDescription(tx: Transaction | null) {
   const note = tx && feeNote(tx)
@@ -185,11 +191,15 @@ export function editorDescription(tx: Transaction | null) {
 /**
  * What saving does to a transfer's other side when it stops being the other side: the type is now
  * Expense or Income, or (`still`) it's a transfer with another account or another record. Only a
- * record the app added for the transfer is deleted. `account`: the other side's.
+ * record the app added for the transfer is deleted. `account`: the other side's, with its ledger when
+ * another ledger holds that record (acrossName). Such a record is never changed from here: it stays
+ * in its ledger and counts again there.
  */
-export function endingNote(tx: Pick<Transaction, 'transferEntered' | 'transferPairAdded'>, still: boolean, account: string) {
+export function endingNote(tx: Pick<Transaction, 'transferEntered' | 'transferPairAdded'> & Across, still: boolean, account: string) {
   if (tx.transferEntered) return `Saving deletes the other side of this transfer, the record in ${account}.`
   if (tx.transferPairAdded) return `Saving deletes the record in ${account}, which the app added for this transfer. This record stays.`
+  if (tx.transferLedger)
+    return still ? `The record in ${account} stops being the other side. It stays there and counts again.` : `Saving ends this transfer. Both records stay, and the one in ${account} counts again there.`
   return still
     ? `The record in ${account} stops being the other side. It stays and goes back to uncategorized.`
     : `Saving ends this transfer. Both records stay, and the one in ${account} goes back to uncategorized.`
@@ -200,15 +210,17 @@ export function endingNote(tx: Pick<Transaction, 'transferEntered' | 'transferPa
  * and lose the transfer's category. Only a record the app added for the transfer is deleted.
  * `account`: the other side's.
  */
-export function notTransferWords(tx: Pick<Transaction, 'transferPairAdded'>, account: string) {
+export function notTransferWords(tx: Pick<Transaction, 'transferPairAdded'> & Across, account: string) {
+  if (tx.transferLedger) return { note: `Both records stay. The one in ${account} counts again there.`, done: `No longer a transfer. The record in ${account} stays there and counts again.` }
   return tx.transferPairAdded
     ? { note: `Deletes the record in ${account}, which the app added for this transfer. This record stays, uncategorized.`, done: `No longer a transfer. The record in ${account} was deleted.` }
     : { note: 'Both records stay and go back to uncategorized.', done: 'No longer a transfer. Both records stay, uncategorized.' }
 }
 
 /** What Delete deletes, on its button and in the message after: both records when the other side is one the app added, else this one. */
-export function deleteWords(tx: Pick<Transaction, 'transferPairId' | 'transferPairAdded'>) {
+export function deleteWords(tx: Pick<Transaction, 'transferPairId' | 'transferPairAdded'> & Across) {
   if (!tx.transferPairId) return { button: 'Delete', done: 'Transaction deleted' }
+  if (tx.transferLedger) return { button: 'Delete this record', done: `Record deleted. Its other side stays in ${tx.transferLedger.name} and counts again there.` }
   return tx.transferPairAdded
     ? { button: 'Delete both records', done: 'Transfer deleted, both records' }
     : { button: 'Delete this record', done: 'Record deleted. Its other side stays, uncategorized.' }

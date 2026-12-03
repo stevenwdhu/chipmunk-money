@@ -12,6 +12,7 @@ import CategoryPartsEditor from '@/components/CategoryPartsEditor.vue'
 import CategoryPicker from '@/components/CategoryPicker.vue'
 import FieldLabel from '@/components/FieldLabel.vue'
 import InfoTip from '@/components/InfoTip.vue'
+import LedgerMark from '@/components/ledger/LedgerMark.vue'
 import PaybackDialog from '@/components/PaybackDialog.vue'
 import RefundPicker from '@/components/RefundPicker.vue'
 import MoveToMenu from '@/components/sharing/MoveToMenu.vue'
@@ -27,7 +28,9 @@ import {
   suggestCategory,
   useAccounts,
   useCategories,
+  useInvalidateAll,
   useLedgers,
+  useOtherAccounts,
   useRecurring,
   useRecurringMutations,
   usePayeeNameMutations,
@@ -47,6 +50,7 @@ import { couldBePaidBack, couldBeRefund } from '@/lib/links'
 import { titleOf } from '@/lib/payee'
 import { NOT_TRANSFER, TRANSFER_ONLY } from '@/lib/categories'
 import {
+  acrossName,
   balanceLine,
   bondedCategory,
   defaultTransferCategory,
@@ -84,6 +88,8 @@ const { active: accounts, byId: accountsById } = useAccounts()
 const { categories, byId: categoriesById } = useCategories()
 const settings = useSettings()
 const m = useTransactionMutations()
+/** A change to a transfer linked with a record in another ledger changes that ledger too. */
+const invalidateAll = useInvalidateAll()
 const ui = useUiStore()
 const isDesktop = useIsDesktop()
 
@@ -95,7 +101,7 @@ const payeeLocked = computed(() => !!editing.value && editing.value.origin !== '
 // ledger's share, or what this one gave) has its amount, date, account and payee from the split,
 // and the payment keeps its date, account and payee while it's split. The server refuses those
 // changes, so they can't be made here, and the reason is said.
-const { current: ledger } = useLedgers()
+const { current: ledger, all: ledgers } = useLedgers()
 const split = computed(() => editing.value?.split ?? null)
 const splitRow = computed(() => !!split.value && split.value.part !== 'payment')
 const splitLocked = computed(() => (split.value ? splitLock(split.value, ledger.value?.name ?? 'this ledger') : null))
@@ -335,8 +341,8 @@ const inSynced = computed(() => !!editing.value && (!!editedAccount.value?.bank 
 /** Its other side, entered here and so following it, is in an account that syncs with a bank: a new amount here is a new amount there. */
 const pairInSynced = computed(() => {
   const p = keptPair.value
-  // Entered here and not the bank's since: the server's rule for a side that follows, whatever this side is.
-  return !!p && handEntered(p) && !!accountsById.value.get(p.accountId)?.bank
+  // Entered here and not the bank's since: the server's rule for a side that follows, whatever this side is. Nothing follows into another ledger.
+  return !!p && !editing.value?.transferLedger && handEntered(p) && !!accountsById.value.get(p.accountId)?.bank
 })
 /** You said to overwrite the amount. Until then it can't be typed over. */
 const overwrite = ref(false)
@@ -388,7 +394,10 @@ const canSplit = computed(() => {
 
 // The note for a shared account whose balances another ledger carries: for the account picked, the
 // one it was on, and the other side of a transfer.
-const pair = useTransaction(() => editing.value?.transferPairId ?? null)
+const pair = useTransaction(
+  () => editing.value?.transferPairId ?? null,
+  () => editing.value?.transferLedger?.slug,
+)
 /** The other side's fee and discount, once it's read: not a change of yours. */
 function fillPair() {
   const p = pair.data.value
@@ -429,7 +438,20 @@ const fixedIn = computed(() => {
 })
 /** This side receives: it's the To side. */
 const ownIn = computed(() => fixedIn.value ?? direction.value === 'in')
-const otherAccount = computed(() => (kind.value === 'transfer' && transferAccountId.value ? accountsById.value.get(transferAccountId.value) : undefined))
+// The other side may be a record another ledger holds: its accounts are offered after this ledger's, and only a record that's there can be chosen.
+const others = useOtherAccounts()
+const otherGroups = computed(() =>
+  others.byLedger.value
+    .filter((g) => !g.ledger.archived || g.ledger.slug === editing.value?.transferLedger?.slug)
+    .map((g) => ({ ledger: g.ledger, accounts: g.accounts.filter((a) => !a.archived) }))
+    .filter((g) => g.accounts.length),
+)
+const accountOf = (id: number | null) => accountsById.value.get(id ?? -1) ?? others.byId.value.get(id ?? -1)?.account
+const otherAccount = computed(() => (kind.value === 'transfer' && transferAccountId.value ? accountOf(transferAccountId.value) : undefined))
+/** The ledger the other account is in, when this ledger doesn't have it. */
+const otherLedger = computed(() => (otherAccount.value && !accountsById.value.has(otherAccount.value.id) ? others.byId.value.get(otherAccount.value.id)?.ledger : undefined))
+const otherName = computed(() => acrossName(otherAccount.value?.name, otherLedger.value ?? null))
+const ledgerOf = (slug: string) => ledgers.value.find((l) => l.slug === slug)
 /** This record is a bank's or a file's: its total is what that says, and stays as it is inside a transfer. */
 const ownFixed = computed(() => !!editing.value && !handEntered(editing.value))
 /** It stays the transfer with the account it has now: its other side is still the other side. */
@@ -441,8 +463,8 @@ const keptPair = computed(() => {
   const p = pair.data.value
   return keeps.value && p && p.id === editing.value?.transferPairId ? p : null
 })
-/** The other side is a bank's or a file's: its total never changes from here. */
-const pairFixed = computed(() => !!keptPair.value && !handEntered(keptPair.value))
+/** The other side is a bank's or a file's, or a record another ledger holds: its total never changes from here. */
+const pairFixed = computed(() => !!keptPair.value && (!handEntered(keptPair.value) || !!editing.value?.transferLedger))
 /** A matched transfer's hand-entered other side keeps its own total until you change an amount, a fee or a discount: only then does saving work it out again. */
 const pairUntouched = computed(() => matched.value && !!keptPair.value && moneyFields() === initialMoney.value)
 /** What the one number typed is: this side's total, or (a transfer you enter) the transfer's amount, which each side's total follows. */
@@ -496,14 +518,16 @@ const apart = computed(() => {
  */
 const apartWaiting = computed(() => !!apart.value && (!!chosenRecord.value || moneyFields() !== initialMoney.value))
 const FIXED = 'From a bank or a file, so its amount stays as it is. A fee or a discount can still be set.'
+const FIXED_ACROSS = 'In another ledger, so its amount stays as it is. A fee or a discount can still be set.'
 /** The two sides in the order they show: From, then To. */
 const sides = computed(() => {
   const [c, t, f] = [chosenRecord.value, transfer.value, fees.value]
+  const across = c ? !!chosenOffer.value?.ledger : !!keptPair.value && !!editing.value?.transferLedger
   // The last line on, where saving puts a new record in place of the other side it has (transferChoiceFields): that one's total follows this side's.
   const fresh = !c && keeps.value && choice.value === 'new' && !editing.value?.transferPairAdded && offered.value.some((o) => o.exact)
   const otherTotal = c ? Math.abs(c.amountMinor) : fresh && t && f ? sideTotal(t.amount, !ownIn.value, f.pairFee, f.pairDiscount) : (t?.other ?? null)
-  const own = { key: 'own' as const, label: ownIn.value ? 'To' : 'From', fees: true, total: t?.own ?? null, fixed: ownFixed.value }
-  const other = { key: 'pair' as const, label: ownIn.value ? 'From' : 'To', fees: !!otherAccount.value, total: otherTotal, fixed: c ? !handEntered(c) : !fresh && pairFixed.value }
+  const own = { key: 'own' as const, label: ownIn.value ? 'To' : 'From', fees: true, total: t?.own ?? null, fixed: ownFixed.value, tip: FIXED }
+  const other = { key: 'pair' as const, label: ownIn.value ? 'From' : 'To', fees: !!otherAccount.value, total: otherTotal, fixed: c ? across || !handEntered(c) : !fresh && pairFixed.value, tip: across ? FIXED_ACROSS : FIXED }
   return ownIn.value ? [other, own] : [own, other]
 })
 /** The other side's fee and discount as saving sends them, or neither. */
@@ -522,7 +546,8 @@ const candidates = useTransferCandidates(candidateQuery)
 const offered = computed(() => (candidateQuery.value ? listed(candidates.data.value ?? [], keeps.value) : []))
 const choice = computed(() => transferChoice(offered.value, picked.value))
 /** The record that's on in the list, when it isn't the other side it has already: it keeps the total it has, and the two must balance. */
-const chosenRecord = computed(() => offered.value.find((c) => c.transaction.id === choice.value && !c.current)?.transaction ?? null)
+const chosenOffer = computed(() => offered.value.find((c) => c.transaction.id === choice.value && !c.current))
+const chosenRecord = computed(() => chosenOffer.value?.transaction ?? null)
 /** A record of the list as the other side: its total, with the fee and discount saving sends, else its own, as the server counts them. */
 // shortcut: a free record with a fee of its own that should get none stays apart, send zeros for it if records ever keep a fee when unlinked
 const asOther = (c: NonNullable<typeof chosenRecord.value>) => {
@@ -591,15 +616,16 @@ const endNote = computed(() => {
   const p = keptPair.value
   // Still that account: the other side stays unless another line of the list is on. Unread yet, nothing is said.
   if (keeps.value && (!p || !offered.value.length || choice.value === p.id || (choice.value === 'new' && tx.transferPairAdded))) return null
-  return endingNote(tx, kind.value === 'transfer', accountsById.value.get(tx.transferAccountId ?? -1)?.name ?? 'the other account')
+  return endingNote(tx, kind.value === 'transfer', acrossName(accountOf(tx.transferAccountId)?.name, tx.transferLedger) ?? 'the other account')
 })
 /** A transfer's category: the one you picked, else the one it or its other side has, else the one the server gives it. */
 const transferCategoryId = computed(() => {
   if (transferCategory.value !== null) return transferCategory.value
-  // What linking keeps: a legacy record's own, or the chosen record's.
-  const other = offered.value.find((c) => c.transaction.id === choice.value)?.transaction.categoryId ?? null
+  // What linking keeps: a legacy record's own, or the chosen record's. A record another ledger holds keeps its own ledger's.
+  const on = offered.value.find((c) => c.transaction.id === choice.value)
+  const other = on && !on.ledger ? on.transaction.categoryId : null
   const kept = bondedCategory((id) => categoriesById.value.get(id ?? -1)?.kind, editing.value?.categoryId ?? null, other)
-  return kept ?? defaultTransferCategory(categories.value, accountsById.value.get((ownIn.value ? accountId.value : transferAccountId.value) ?? -1)?.type)
+  return kept ?? defaultTransferCategory(categories.value, accountOf(ownIn.value ? accountId.value : transferAccountId.value)?.type)
 })
 /** Filed under a transfer category with no other account, from before a transfer needed one. It can stay so. */
 const legacy = computed(() => !!editing.value && isLegacy(editing.value, categoriesById.value.get(editing.value.categoryId ?? -1)))
@@ -755,6 +781,11 @@ async function save(addAnother = false): Promise<boolean> {
       errors.value = { transfer: 'The record chosen has another amount now. Set a fee or a discount for the difference, or choose another line.' }
       return false
     }
+    // The app links two records that are there, and never adds one to another ledger.
+    if (kind.value === 'transfer' && otherLedger.value && !keeps.value && on === 'new') {
+      errors.value = { transfer: `Choose the record in ${otherName.value} that is its other side. The app doesn’t add a record to another ledger.` }
+      return false
+    }
     const side = kind.value === 'transfer' ? transferChoiceFields(list, on, keeps.value && !!editing.value?.transferPairAdded) : {}
     const overwritten = overwrites(!!(side.transferPairId || side.transferNew))
     if (overwritten && !(await askOverwrite(overwritten))) return false
@@ -802,6 +833,7 @@ async function save(addAnother = false): Promise<boolean> {
         // And one name.
         saved.recurringItemId && saved.name !== before.name && 'Its recurring item and its other payments have the new name too.',
       ].filter(Boolean)
+      if (before.transferLedger || saved.transferLedger) void invalidateAll()
       toast.success('Transaction saved', { description: said.length ? said.join(' ') : undefined })
       // Nothing is learned from a split into categories.
       if (kind.value !== 'transfer' && saved.categorySource !== 'linked' && !saved.parts && (saved.categoryId !== before.categoryId || before.needsReview)) ui.askAboutPayee(saved)
@@ -820,6 +852,7 @@ async function save(addAnother = false): Promise<boolean> {
       ...sent(null),
       ...(kind.value !== 'transfer' && parts.value ? { parts: partsInput() } : {}),
     })
+    if (created.transferLedger) void invalidateAll()
     toast.success(`Added ${formatMoney(created.amountMinor)} · ${titleOf(created)}`, {
       action: { label: 'Undo', onClick: () => m.remove.mutate(created.id) },
     })
@@ -842,6 +875,7 @@ async function remove() {
   if (!tx) return
   try {
     await m.remove.mutateAsync(tx.id)
+    if (tx.transferLedger) void invalidateAll()
     toast(deleteWords(tx).done, { action: { label: 'Undo', onClick: () => m.restore.mutate(tx.id) } })
     emit('done')
   } catch (err) {
@@ -1055,7 +1089,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
       <AccountSelect id="tx-account" v-model="accountId" :disabled="!!split" />
       <p v-if="errors.account" class="text-xs text-destructive">{{ errors.account }}</p>
     </div>
-    <!-- A transfer: From, then To, and a button between them that swaps the two. One is this transaction's account, the other another account of the ledger. -->
+    <!-- A transfer: From, then To, and a button between them that swaps the two. One is this transaction's account, the other another account of the ledger, or one of another ledger for a record that's there. -->
     <div v-else class="flex min-w-0 flex-col gap-1">
       <!-- Keyed by place, so the button stays where it is (and keeps the focus) when the two swap. -->
       <template v-for="(s, i) in sides" :key="i">
@@ -1084,31 +1118,37 @@ const kinds: Array<{ value: Kind; label: string }> = [
             <p v-if="errors.account" class="text-xs text-destructive">{{ errors.account }}</p>
           </template>
           <template v-else>
-            <AccountSelect id="tx-transfer" v-model="transferAccountId" :exclude="accountId" :disabled="!!split" />
+            <AccountSelect id="tx-transfer" v-model="transferAccountId" :exclude="accountId" :disabled="!!split" :others="otherGroups" />
             <p v-if="errors.transfer" class="text-xs text-destructive">{{ errors.transfer }}</p>
             <!-- The records there that could be its other side, and a last line for none of them. A transfer you entered is one thing: with no other record to choose, there's nothing to ask. -->
             <fieldset v-if="otherAccount && offered.length && !(keeps && !matched && offered.every((c) => c.current))" class="grid min-w-0 gap-1">
-              <legend class="mb-1 text-xs text-muted-foreground">The other side in {{ otherAccount.name }}</legend>
+              <legend class="mb-1 text-xs text-muted-foreground">The other side in {{ otherName }}</legend>
               <div class="grid max-h-36 min-w-0 overflow-y-auto">
                 <template v-for="(c, i) in shown" :key="c.transaction.id">
                   <p v-if="!c.exact && shown[i - 1]?.exact !== false" class="py-1 text-xs text-muted-foreground">With another amount. The difference becomes a fee or a discount.</p>
                   <label class="flex min-w-0 items-center gap-2 py-1 text-sm">
                     <input type="radio" name="tx-other-side" class="shrink-0 accent-primary" :checked="choice === c.transaction.id" @change="pick(c.transaction.id)" />
                     <span class="shrink-0 text-muted-foreground">{{ shortDate(c.transaction.date, today) }}</span>
+                    <!-- A record another ledger holds says which. -->
+                    <span v-if="c.ledger" class="flex shrink-0 items-center" :title="c.ledger.name">
+                      <LedgerMark :ledger="ledgerOf(c.ledger.slug)" size="sm" /><span class="sr-only">{{ c.ledger.name }}</span>
+                    </span>
                     <span class="min-w-0 flex-1 truncate">{{ titleOf(c.transaction) }}</span>
                     <span v-if="c.transaction.status === 'pending'" class="shrink-0 text-xs text-muted-foreground">Pending</span>
                     <span class="shrink-0 tabular">{{ formatMoney(c.transaction.amountMinor, c.transaction.currency) }}</span>
                   </label>
                 </template>
               </div>
-              <label class="flex items-center gap-2 py-1 text-sm">
+              <!-- An account of another ledger: only a record that's there can be its other side. -->
+              <label v-if="!otherLedger" class="flex items-center gap-2 py-1 text-sm">
                 <input type="radio" name="tx-other-side" class="shrink-0 accent-primary" :checked="choice === 'new'" @change="pick('new')" />
                 {{ otherAccount.bank ? 'Wait for the bank’s record' : 'A new record' }}
               </label>
             </fieldset>
             <!-- Nothing there to link: say what saving does, so linking doesn't look like it did nothing. -->
             <p v-else-if="otherAccount && candidateQuery && candidates.isSuccess.value && !keeps && !editing?.transferWaiting" class="text-xs text-muted-foreground">
-              No matching record in {{ otherAccount.name }} within a month. {{ otherAccount.bank ? 'This one waits for the bank’s record.' : 'Saving adds one there.' }}
+              No matching record in {{ otherName }} within a month.
+              {{ otherLedger ? 'Add it in that ledger first: the app doesn’t add a record to another ledger.' : otherAccount.bank ? 'This one waits for the bank’s record.' : 'Saving adds one there.' }}
             </p>
             <p v-if="editing?.transferWaiting && otherAccount && otherAccount.id === editing.transferAccountId" class="text-xs text-muted-foreground">
               Waiting for the other side from {{ otherAccount.name }}
@@ -1153,7 +1193,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
               </span>
             </template>
             <template v-else>
-              <span class="flex items-center gap-1.5 text-muted-foreground">Total<InfoTip v-if="s.fixed" :text="FIXED" /></span>
+              <span class="flex items-center gap-1.5 text-muted-foreground">Total<InfoTip v-if="s.fixed" :text="s.tip" /></span>
               <span class="font-medium tabular">{{ s.total === null ? '—' : money(s.total) }}</span>
             </template>
           </div>

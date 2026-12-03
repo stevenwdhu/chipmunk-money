@@ -15,7 +15,7 @@ import TransferSum from '@/components/TransferSum.vue'
 import { categoryAcross, sharesAcross, sharesFor, SHARES_OVER, splitTitle, type ListRow } from '@/lib/sharing'
 import MoneyText from '@/components/MoneyText.vue'
 import { Checkbox } from '@/components/ui/checkbox'
-import { useAccounts, useLedgers, useShownCategory } from '@/composables/queries'
+import { useAccounts, useLedgers, useShownCategory, useTransferAccountName } from '@/composables/queries'
 import { shortDate } from '@/lib/format'
 import { useUiStore } from '@/stores/ui'
 
@@ -53,6 +53,9 @@ const ledgers = useLedgers()
 /** All ledgers: the row as that list has it, and the ledger that holds it. */
 const across = computed(() => props.tx.across)
 const holder = computed(() => ledgers.all.value.find((l) => l.slug === across.value?.ledger.slug))
+// A transfer whose other side another ledger holds says that account and its ledger, "Joint · Family".
+const otherName = useTransferAccountName(() => !!props.tx.transferLedger)
+const there = computed(() => ledgers.all.value.find((l) => l.slug === props.tx.transferLedger?.slug))
 const ui = useUiStore()
 /** Open in the editor panel beside the list. */
 const open = computed(() => ui.editorOpen && ui.editing?.id === props.tx.id)
@@ -133,6 +136,10 @@ const meta = computed(() => {
         </div>
         <div v-if="sent" class="truncate text-xs text-muted-foreground max-md:hidden">{{ sent }}</div>
         <!-- While the list is too narrow for their own columns: the category (All ledgers: the ledger that holds it, and its category there by name), then date and account. -->
+        <div v-if="tx.transferLedger" class="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <LedgerMark :ledger="there" size="sm" />
+          <span class="truncate">{{ tx.amountMinor < 0 ? 'To' : 'From' }} {{ otherName(tx) }}</span>
+        </div>
         <div v-if="into" class="mt-1 truncate text-xs text-muted-foreground">{{ account?.name }} → {{ accounts.get(into.accountId)?.name }}</div>
         <div v-else-if="across" class="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground @xl:hidden">
           <LedgerMark :ledger="holder" size="sm" />

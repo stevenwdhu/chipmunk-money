@@ -1,5 +1,5 @@
 import { computed, shallowRef, toValue, watch, type MaybeRefOrGetter } from 'vue'
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
+import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { UNGROUPED_COLOR } from '@chipmunk/shared'
 import type {
   Account,
@@ -123,7 +123,7 @@ import type {
 import { api } from '@/lib/api'
 import { currentLedger, lapi, ledgerPath } from '@/lib/ledger'
 import { toListRow, type ListRow } from '@/lib/sharing'
-import { hintCategory } from '@/lib/transfer'
+import { acrossName, hintCategory } from '@/lib/transfer'
 
 /** Query keys. Ledger data is keyed by the ledger's slug so caches for different ledgers never mix. */
 const lk = (...parts: string[]) => ['l', currentLedger.value, ...parts]
@@ -302,6 +302,36 @@ export function useAccounts() {
   /** The open accounts this ledger looks after: its own, and the shared ones it's the home of (CSV and the bank go there). */
   const managed = computed(() => active.value.filter(managedHere))
   return { ...q, byId, active, managed }
+}
+
+/**
+ * The accounts of the caller's other ledgers that this ledger doesn't have, under the first ledger
+ * that has each: to choose or name a transfer's other side there. Asked for only while `on`.
+ */
+export function useOtherAccounts(on: MaybeRefOrGetter<boolean> = true) {
+  const { all } = useLedgers()
+  const own = useAccounts()
+  const ledgers = computed(() => all.value.filter((l) => l.slug !== currentLedger.value))
+  const lists = useQueries({
+    // That ledger's own key, so whatever refreshes its accounts refreshes these.
+    queries: computed(() => ledgers.value.map((l) => ({ queryKey: ['l', l.slug, 'accounts'], queryFn: () => api.get<Account[]>(ledgerPath('/accounts', l.slug)), enabled: toValue(on) }))),
+  })
+  const byLedger = computed(() => {
+    const seen = new Set(own.byId.value.keys())
+    return ledgers.value.map((ledger, i) => ({ ledger, accounts: (lists.value[i]?.data ?? []).filter((a) => !seen.has(a.id) && !!seen.add(a.id)) }))
+  })
+  const byId = computed(() => new Map(byLedger.value.flatMap((g) => g.accounts.map((account) => [account.id, { account, ledger: g.ledger }] as const))))
+  return { byLedger, byId }
+}
+
+/** A transfer's other account by name: this ledger's, or with its ledger when another ledger holds the other side ("Joint · Family"). */
+export function useTransferAccountName(across: MaybeRefOrGetter<boolean>) {
+  const { byId } = useAccounts()
+  const others = useOtherAccounts(across)
+  return (tx: Pick<Transaction, 'transferAccountId' | 'transferLedger'>) => {
+    const id = tx.transferAccountId ?? -1
+    return acrossName(byId.value.get(id)?.name ?? others.byId.value.get(id)?.account.name, tx.transferLedger)
+  }
 }
 
 /** This ledger is the account's home, or the only ledger that has it. */
@@ -849,11 +879,12 @@ export function useBankData(id: MaybeRefOrGetter<number | null>) {
   })
 }
 
-/** One transaction (such as the purchase a refund is for); nothing while `id` is null. */
-export function useTransaction(id: MaybeRefOrGetter<number | null>) {
+/** One transaction (such as the purchase a refund is for); nothing while `id` is null. `ledger`: the ledger that holds it when that isn't this one (a transfer's other side). */
+export function useTransaction(id: MaybeRefOrGetter<number | null>, ledger?: MaybeRefOrGetter<string | undefined>) {
+  const slug = () => toValue(ledger) ?? currentLedger.value
   return useQuery({
-    queryKey: computed(() => [...keys.transactions(), 'one', toValue(id)]),
-    queryFn: () => lapi.get<Transaction>(`/transactions/${toValue(id)}`),
+    queryKey: computed(() => ['l', slug(), 'transactions', 'one', toValue(id)]),
+    queryFn: () => api.get<Transaction>(ledgerPath(`/transactions/${toValue(id)}`, slug())),
     enabled: computed(() => toValue(id) !== null),
     retry: false,
   })

@@ -12,7 +12,7 @@ import MoveToMenu from '@/components/sharing/MoveToMenu.vue'
 import TransactionLinks from '@/components/TransactionLinks.vue'
 import TransferSum from '@/components/TransferSum.vue'
 import { Button } from '@/components/ui/button'
-import { useAccounts, useLedgers, useShownCategory, useTransaction, useTransactionMutations } from '@/composables/queries'
+import { useAccounts, useInvalidateAll, useLedgers, useShownCategory, useTransaction, useTransactionMutations, useTransferAccountName } from '@/composables/queries'
 import { errorMessage } from '@/lib/api'
 import { billCount, couldBePaidBack, couldBeRefund } from '@/lib/links'
 import { payeeOf, titleOf } from '@/lib/payee'
@@ -29,6 +29,7 @@ const emit = defineEmits<{ done: [] }>()
 
 const ui = useUiStore()
 const m = useTransactionMutations()
+const invalidateAll = useInvalidateAll()
 const { byId: accounts } = useAccounts()
 const shownCategory = useShownCategory()
 const { current: ledger } = useLedgers()
@@ -64,14 +65,19 @@ const split = computed(() => tx.value.split)
 const ledgerName = computed(() => ledger.value?.name ?? 'this ledger')
 
 // A transfer with another account: From, then To, each with what leaves or reaches it.
-const pair = useTransaction(() => tx.value.transferPairId)
+const pair = useTransaction(
+  () => tx.value.transferPairId,
+  () => tx.value.transferLedger?.slug,
+)
+const otherName = useTransferAccountName(() => !!tx.value.transferLedger)
 const sides = computed(() => {
   const t = tx.value
   if (!namesAccount(t)) return null
   const other = pair.data.value?.id === t.transferPairId ? pair.data.value : undefined
   const name = (id: number | null | undefined) => accounts.value.get(id ?? -1)?.name ?? 'Another account'
   const own = { account: name(t.accountId), tx: t as Transaction | undefined, waiting: false }
-  const there = { account: name(other?.accountId ?? t.transferAccountId), tx: other, waiting: t.transferWaiting }
+  // The other side in another ledger: its account with that ledger, "Joint · Family".
+  const there = { account: t.transferLedger ? (otherName(t) ?? 'Another account') : name(other?.accountId ?? t.transferAccountId), tx: other, waiting: t.transferWaiting }
   return (t.amountMinor < 0 ? [own, there] : [there, own]).map((s, i) => ({ ...s, label: i ? 'To' : 'From' }))
 })
 
@@ -106,8 +112,10 @@ const deletes = computed(() => deleteWords(tx.value))
 async function remove() {
   const { id } = tx.value
   const { done } = deletes.value
+  const across = !!tx.value.transferLedger
   try {
     await m.remove.mutateAsync(id)
+    if (across) void invalidateAll()
     toast(done, { action: { label: 'Undo', onClick: () => m.restore.mutate(id) } })
     emit('done')
   } catch (err) {

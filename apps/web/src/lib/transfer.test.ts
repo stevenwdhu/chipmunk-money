@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  acrossName,
+  transferWith,
   balanceLine,
   defaultTransferCategory,
   hintCategory,
@@ -484,5 +486,34 @@ describe('notTransferWords', () => {
     expect(notTransferWords({ transferPairAdded: false }, 'Savings').note).toBe('Both records stay and go back to uncategorized.')
     expect(notTransferWords({ transferPairAdded: true }, 'Cash').note).toContain('Deletes the record in Cash')
     expect(notTransferWords({ transferPairAdded: true }, 'Cash').done).toContain('was deleted')
+  })
+})
+
+describe('a transfer whose other side another ledger holds', () => {
+  const family = { slug: 'family', name: 'Family' }
+  const linked = { transferPairId: 9, transferEntered: false, transferPairAdded: false, transferLedger: family }
+
+  it('names the other account with its ledger, and an account of this ledger as it is', () => {
+    expect(acrossName('Joint', family)).toBe('Joint · Family')
+    expect(acrossName(undefined, family)).toBe('Family')
+    expect(acrossName('Savings', null)).toBe('Savings')
+    expect(transferWith({ amountMinor: -100 }, acrossName('Joint', family))).toBe('Transfer to Joint · Family')
+  })
+
+  it('is never folded, whatever this list has under its other side’s id', () => {
+    const row = (id: number, amountMinor: number, transferPairId: number, transferLedger: typeof family | null) => ({ id, date: '2026-12-01', status: 'cleared' as const, amountMinor, transferPairId, transferLedger })
+    const all = [row(1, -100, 2, family), row(2, 100, 1, family)]
+    expect(foldTransfers(all).items).toEqual(all)
+    expect(foldTransfers([row(1, -100, 2, null), row(2, 100, 1, null)]).items).toHaveLength(1)
+  })
+
+  it('ending it or deleting this side leaves the other record in its ledger, counted again', () => {
+    expect(endingNote(linked, false, 'Joint · Family')).toBe('Saving ends this transfer. Both records stay, and the one in Joint · Family counts again there.')
+    expect(endingNote(linked, true, 'Joint · Family')).toBe('The record in Joint · Family stops being the other side. It stays there and counts again.')
+    expect(notTransferWords(linked, 'Joint · Family')).toEqual({
+      note: 'Both records stay. The one in Joint · Family counts again there.',
+      done: 'No longer a transfer. The record in Joint · Family stays there and counts again.',
+    })
+    expect(deleteWords(linked)).toEqual({ button: 'Delete this record', done: 'Record deleted. Its other side stays in Family and counts again there.' })
   })
 })

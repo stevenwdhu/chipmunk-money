@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch, type Component } from 'vue'
+import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { ArrowLeftRight, ChevronDown, HandCoins, PencilLine, Repeat, Undo2 } from '@lucide/vue'
 import { formatMoney, recurringLabel, type LinkedTransaction, type Transaction } from '@chipmunk/shared'
 import PaybackDialog from '@/components/PaybackDialog.vue'
 import { Button } from '@/components/ui/button'
-import { useAccounts, useLinkedTransactions, useRecurring, useTransaction, useTransactionMutations } from '@/composables/queries'
+import { useAccounts, useInvalidateAll, useLinkedTransactions, useRecurring, useTransaction, useTransactionMutations, useTransferAccountName } from '@/composables/queries'
 import { useToday } from '@/composables/useToday'
 import { useUiStore } from '@/stores/ui'
 import { errorMessage } from '@/lib/api'
@@ -29,9 +30,16 @@ const ui = useUiStore()
 const today = useToday()
 const { byId: accounts } = useAccounts()
 const m = useTransactionMutations()
+const invalidateAll = useInvalidateAll()
+const router = useRouter()
 const recurring = useRecurring()
 const item = computed(() => recurring.data.value?.find((i) => i.id === props.tx.recurringItemId))
-const other = useTransaction(() => (props.tx.transferMatched ? props.tx.transferPairId : null))
+// A transfer's other side is read from the ledger that holds it.
+const other = useTransaction(
+  () => (props.tx.transferMatched ? props.tx.transferPairId : null),
+  () => props.tx.transferLedger?.slug,
+)
+const otherName = useTransferAccountName(() => !!props.tx.transferLedger)
 const links = useLinkedTransactions(() => (props.tx.links.length ? props.tx.id : null))
 const isIn = computed(() => props.tx.amountMinor > 0)
 const money = (minor: number) => formatMoney(minor, props.tx.currency)
@@ -102,8 +110,10 @@ const sections = computed<Section[]>(() => {
   }
   if (props.tx.transferMatched) {
     const o = other.data.value
-    const lines = o ? [{ tx: o, name: shortPayee(o), meta: meta(o), amount: formatMoney(o.amountMinor, o.currency), of: null }] : []
-    const title = transferWith(props.tx, accounts.value.get(props.tx.transferAccountId ?? -1)?.name)
+    // In another ledger: its account there, with the ledger.
+    const where = (t: Transaction) => (props.tx.transferLedger ? [shortDate(t.date, today.value), otherName(props.tx)].filter(Boolean).join(' · ') : meta(t))
+    const lines = o ? [{ tx: o, name: shortPayee(o), meta: where(o), amount: formatMoney(o.amountMinor, o.currency), of: null }] : []
+    const title = transferWith(props.tx, otherName(props.tx))
     out.push({ key: 'transfer', icon: ArrowLeftRight, title, amount: null, lines, rest: null })
   }
   return out
@@ -132,11 +142,23 @@ async function resumeSyncing() {
 }
 
 /** "Not a transfer" on a matched transfer: what it does to the two records, said under it and after. */
-const ending = computed(() => notTransferWords(props.tx, accounts.value.get(props.tx.transferAccountId ?? other.data.value?.accountId ?? -1)?.name ?? 'the other account'))
+const ending = computed(() => notTransferWords(props.tx, otherName(props.tx) ?? accounts.value.get(other.data.value?.accountId ?? -1)?.name ?? 'the other account'))
+
+/** Opens a line's transaction. A transfer's other side in another ledger opens there, in its month's list. */
+async function openLine(l: Line) {
+  const there = l.tx.id === props.tx.transferPairId ? props.tx.transferLedger : null
+  if (!there) return ui.openView(l.tx)
+  if (ui.editorDirty) return void toast.error('Save your changes first to open it.')
+  ui.close()
+  await router.push({ name: 'transactions', params: { ledger: there.slug }, query: { month: l.tx.date.slice(0, 7), day: l.tx.date, jump: String(l.tx.id) } })
+  ui.openView(l.tx)
+}
 
 async function notTransfer() {
+  const across = !!props.tx.transferLedger
   try {
     await m.update.mutateAsync({ id: props.tx.id, transferPairId: null })
+    if (across) void invalidateAll()
     toast.success(ending.value.done)
     emit('unlinked')
   } catch (err) {
@@ -190,7 +212,7 @@ async function unlinkKind(kind: 'refund' | 'payback') {
           type="button"
           class="-mx-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 rounded-md px-2 py-1 text-left transition-colors hover:bg-muted"
           :title="`Open ${l.name}`"
-          @click="ui.openView(l.tx)"
+          @click="openLine(l)"
         >
           <span class="truncate">{{ l.name }}</span>
           <span class="tabular text-right">{{ l.amount }}</span>
