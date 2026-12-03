@@ -49,6 +49,7 @@ What happens on each sync (on your schedule, or **Sync now**):
 - Transactions you had entered or imported are matched instead of added twice.
 - A synced account's balance is always the bank's. Investment, loan and property accounts take the bank's balance instead of importing transactions. For the others, each sync moves the opening balance so the transactions add up to what the bank shows. Only manual accounts can have their balance set by hand.
 - Each sync is in **Activity** as *SimpleFIN sync*, *Plaid sync* or *Wealthsimple sync*.
+- An account [moved to another ledger](features.md#moving-an-account-to-another-ledger) stays linked to its bank, and its next sync lands in that ledger.
 - A service that doesn't answer within 30 seconds fails that sync with a message, and the next one tries again.
 
 After each sync and CSV import, the app also recognizes:

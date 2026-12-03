@@ -630,7 +630,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Update a transaction',
     description:
-      'Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused. A transfer linked with a record in another ledger: changing its amount, fee or category, or ending the link, needs a key that can use both ledgers, and never changes that record’s amount, date or payee.',
+      'Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused. A transfer linked with a record in another ledger: changing its amount, fee or category, or ending the link, needs a key that can use both ledgers, and never changes that record’s amount, date or payee. So does changing the amount, date or `notCounted` of money in linked as a refund or payback with a purchase or bill in another ledger, which counts it.',
     input: z.object({
       ledger,
       id: z.number().int(),
@@ -876,7 +876,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Delete transactions',
     description:
-      'Deletes transactions. They can be restored in the app for 30 days. A transfer entered in the app is one thing: both sides go. Of a transfer matched from records that were there, only the side you name goes, and the other is an expense or income again with no category. The same goes for one linked with a record in another ledger, which stays there and needs a key that can use both ledgers. Use `dryRun: true` to check first.',
+      'Deletes transactions. They can be restored in the app for 30 days. A transfer entered in the app is one thing: both sides go. Of a transfer matched from records that were there, only the side you name goes, and the other is an expense or income again with no category. The same goes for one linked with a record in another ledger, which stays there and needs a key that can use both ledgers. So does deleting either record of a refund or payback link across two ledgers. All of them are deleted, or none: when one is refused, nothing is deleted. Use `dryRun: true` to check first.',
     input: z.object({ ledger, ids: z.array(z.number().int()).min(1).max(1000), dryRun }),
     output: z.object({
       ledger: z.string(),
@@ -900,7 +900,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Move transactions to another ledger',
     description:
-      'Moves transactions on a shared account to another ledger that has it, where they count from then on. All of them move, or none. Each keeps its category when the other ledger has one of the same name, and its tags. A link is kept only when both its sides move. A transfer is no longer paired (the other ledger’s matching may pair it again). A recurring item goes with its payments: moving one payment of a recurring item moves all its payments that can move, and the item (`recurringItems`), so `moved` can be more than you asked for. Tell the user before you move one. When the other ledger has an active recurring item for the payee that these payments don’t fit, nothing moves, and the error says to end or change one of the two items first. A split payment and its shares can’t be moved. Needs a key that can use both ledgers. Use `dryRun: true` to see what would be let go and what would go along first.',
+      'Moves transactions on a shared account to another ledger that has it, where they count from then on. All of them move, or none. Each keeps its category when the other ledger has one of the same name, and its tags. Their transfers and their refund and payback links are kept, also when the other record stays: the two then name each other across the two ledgers, a transfer with each side in its own ledger’s transfer category, a link counted in the ledger of the purchase or bill. A transfer still waiting for its other side on an account the other ledger doesn’t have no longer waits. A recurring item goes with its payments: moving one payment of a recurring item moves all its payments that can move, and the item (`recurringItems`), so `moved` can be more than you asked for. When some of its payments stay, both ledgers have the item: it is active in the one that holds its newest payment and ended in the other (`staysActive`). Tell the user before you move one. When the other ledger has an active recurring item for the payee that these payments don’t fit, nothing moves, and the error says to end or change one of the two items first. A split payment and its shares can’t be moved. Needs a key that can use both ledgers, and every ledger that holds the other side of a transfer or link of theirs. Use `dryRun: true` to see what would go along first.',
     input: z.object({
       ledger,
       ids: z.array(z.number().int()).min(1).max(1000).describe('Transactions this ledger holds, on accounts shared with `to`.'),
@@ -913,16 +913,16 @@ export const TOOLS: ToolDef[] = [
       dryRun: z.boolean(),
       moved: z.number(),
       carried: z.number().describe('Links kept, because both their sides moved (a purchase with its refund).'),
-      unlinked: z.number().describe('Links let go, because one side moved and the other stayed.'),
-      unpaired: z.number().describe('Transfers no longer paired with their other side, which stayed.'),
       recategorized: z.number().describe('Moved transactions with another category there, or none.'),
+      recategorizedFrom: z.array(z.string()).describe('The categories those had in the ledger they left, by name, each once.'),
       recurringDetached: z.number().describe('Moved transactions taken off a recurring item that stayed. None when the item goes with them.'),
       recurringItems: z
         .array(
           z.object({
             item: z.string(),
             payments: z.number().describe('Its payments that moved: the ones asked for and the rest of them.'),
-            left: z.number().describe('Its payments that couldn’t move. With any, the item also stays where it was, with those, and is ended there.'),
+            left: z.number().describe('Its payments that didn’t move. With any, the item also stays where it was, with those.'),
+            staysActive: z.boolean().describe('With `left`: the item stays active in the ledger it was in, which holds its newest payment, and the one in `to` is ended. False: it is active in `to` and ended where it was.'),
             joined: z.boolean().describe('They’re payments of an item the other ledger already had for the payee: an active one, or one it ended, which is active again. Otherwise it had no active one, and the item is there as it was.'),
           }),
         )
@@ -931,17 +931,31 @@ export const TOOLS: ToolDef[] = [
       matched: z
         .object({ refunds: z.number(), transfers: z.number(), payments: z.number(), cleared: z.number() })
         .describe('What the other ledger’s matching found for them afterwards.'),
-      partlyLinked: z
-        .array(z.object({ id: z.number(), ledger: z.string(), payee: z.string(), left: z.string() }))
-        .describe('Money in that loses some of its links: `left` of it is no longer paid back, and counts as income in the ledger that holds it.'),
+      transfers: z
+        .array(z.object({ id: z.number(), pairId: z.number(), ledger: z.string().describe('The ledger that holds the other side afterwards, by slug.') }))
+        .describe('The transfers of the moved transactions, all kept.'),
+      links: z
+        .array(
+          z.object({
+            moneyIn: z.number(),
+            moneyOut: z.number().describe('The purchase or bill it pays back.'),
+            kind: z.enum(['refund', 'payback']),
+            amount: z.string(),
+            ledger: z.string().describe('The ledger that holds the record that didn’t move, by slug, or `to` when both moved.'),
+          }),
+        )
+        .describe('The refund and payback links of the moved transactions, all kept.'),
+      waiting: z.array(z.number()).describe('Moved transfers that no longer wait for their other side: the account they named isn’t in `to`. They keep their transfer category.'),
     }),
     annotations: WRITE,
     run: async (args, ctx) => {
       const l = await ctx.ledger(args.ledger)
       const to = await ctx.ledger(args.to)
       const r = await ctx.api.post<MoveResult>(`/ledgers/${l.slug}/transactions/move`, { ids: args.ids, to: to.slug }, { dryRun: args.dryRun })
-      const recurringItems = r.recurringItems.map(({ item, payments, left, joined }) => ({ item, payments, left, joined }))
-      const partlyLinked = r.dropped.partlyLinked.map((p) => ({ id: p.id, ledger: p.ledger, payee: p.payee, left: money(p.leftMinor) }))
+      const recurringItems = r.recurringItems.map(({ item, payments, left, staysActive, joined }) => ({ item, payments, left, staysActive, joined }))
+      const links = r.links.map((x) => ({ moneyIn: x.moneyIn, moneyOut: x.moneyOut, kind: x.kind, amount: money(x.amountMinor), ledger: x.ledger }))
+      const across = (ledger: string) => ledger !== to.slug
+      const keep = args.dryRun ? 'would stay' : 'stay'
       const found = [
         r.matched.refunds ? plural(r.matched.refunds, 'refund') : '',
         r.matched.transfers ? plural(r.matched.transfers, 'transfer') : '',
@@ -951,17 +965,17 @@ export const TOOLS: ToolDef[] = [
       const text = [
         `${args.dryRun ? 'Would move' : 'Moved'} ${plural(r.moved, 'transaction')} from ${l.name} to ${to.name}.`,
         r.carried ? `${plural(r.carried, 'link')} kept (both sides moved).` : '',
-        r.unlinked ? `${plural(r.unlinked, 'link')} let go (one side stayed).` : '',
-        r.unpaired ? `${plural(r.unpaired, 'transfer')} no longer paired with ${r.unpaired === 1 ? 'its' : 'their'} other side.` : '',
+        ...r.transfers.filter((x) => across(x.ledger)).map((x) => `#${x.id} ${keep} a transfer with #${x.pairId} in ${x.ledger}.`),
+        ...links.filter((x) => across(x.ledger)).map((x) => `#${x.moneyIn} ${keep} a ${x.kind} of ${x.amount} for #${x.moneyOut}, across ${to.name} and ${x.ledger}.`),
+        r.dropped.waiting.length ? `${plural(r.dropped.waiting.length, 'transfer')} no longer ${r.dropped.waiting.length === 1 ? 'waits' : 'wait'} for ${r.dropped.waiting.length === 1 ? 'its' : 'their'} other side: ${to.name} doesn’t have the account.` : '',
         r.recurringDetached ? `${r.recurringDetached} taken off a recurring item.` : '',
         ...recurringItems.map(
           (i) =>
-            `${i.item} is a recurring item: ${plural(i.payments, 'payment')} ${args.dryRun ? 'would go' : 'went'}${i.joined ? `, as payments of ${to.name}’s own item` : ' with the item'}${i.left ? `, and ${i.left} can’t move and ${i.left === 1 ? 'stays' : 'stay'} in ${l.name} with the item, which is ended there` : ''}.`,
+            `${i.item} is a recurring item: ${plural(i.payments, 'payment')} ${args.dryRun ? 'would go' : 'went'}${i.joined ? `, as payments of ${to.name}’s own item` : ' with the item'}${i.left ? `, and ${i.left} ${i.left === 1 ? 'stays' : 'stay'} in ${l.name} with the item, which ${i.staysActive ? `stays active there${i.joined ? '' : `, and is ended in ${to.name}`}` : 'is ended there'}` : ''}.`,
         ),
-        r.recategorized ? `${r.recategorized} with another category in ${to.name}, or none.` : '',
+        r.recategorized ? `${r.recategorized} with another category in ${to.name}, or none${r.recategorizedFrom.length ? ` (${args.dryRun ? 'now' : 'before'} in ${r.recategorizedFrom.join(', ')})` : ''}.` : '',
         r.tagsCreated ? `${plural(r.tagsCreated, 'tag')} added in ${to.name}.` : '',
         found.length ? `Matched in ${to.name}: ${found.join(', ')}.` : '',
-        ...partlyLinked.map((p) => `#${p.id} ${p.payee} in ${p.ledger}: ${p.left} of it is no longer paid back.`),
       ]
         .filter(Boolean)
         .join('\n')
@@ -973,14 +987,15 @@ export const TOOLS: ToolDef[] = [
           dryRun: args.dryRun,
           moved: r.moved,
           carried: r.carried,
-          unlinked: r.unlinked,
-          unpaired: r.unpaired,
           recategorized: r.recategorized,
+          recategorizedFrom: r.recategorizedFrom,
           recurringDetached: r.recurringDetached,
           recurringItems,
           tagsCreated: r.tagsCreated,
           matched: r.matched,
-          partlyLinked,
+          transfers: r.transfers,
+          links,
+          waiting: r.dropped.waiting.map((x) => x.id),
         },
       }
     },
@@ -2178,7 +2193,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'admin',
     title: 'Share an account with other ledgers',
     description:
-      'Sets which ledgers have an account, and which is its home: the ledger new transactions from sync and CSV go to, and where its settings are changed. Only credit cards can be shared. `ledgers` is every ledger that will have it, the home included. Adding a ledger moves nothing and changes no balance: it can then enter transactions on the account, and take ones moved to it (move_transactions). Taking a ledger out that holds transactions on the account needs `rows` for it. Only the home in `ledgers` stops the sharing. Call it in the account’s home, with a key that can use the home and every ledger added (every ledger that has the account, when one is taken out). Use `dryRun: true` first: it gives each ledger’s balance before and after. A ledger the key can’t use is given by name only, with no count or balance.',
+      'Sets which ledgers have an account, and which is its home: the ledger new transactions from sync and CSV go to, and where its settings are changed. Only credit cards can be shared. Any account, of any type and synced or not, can be moved to another ledger: give that one ledger alone in `ledgers`, and `rows` "home" for the ledger it leaves. Everything of it goes there: its transactions, recurring items, opening balance and recorded balances, and its bank link, so its next sync lands there. Its transfers and refund and payback links are kept, across the two ledgers when the other record stays, and so are those of its deleted transactions, which go along still deleted. A recurring item goes with its payments on the account: one with payments on other accounts also stays, active in the ledger that holds its newest payment and ended in the other (a notice says which). An archived account stays archived. `ledgers` is every ledger that will have it, the home included. Adding a ledger moves nothing and changes no balance: it can then enter transactions on the account, and take ones moved to it (move_transactions). Taking a ledger out that holds transactions on the account needs `rows` for it. Only the home in `ledgers` stops the sharing. Call it in the account’s home, with a key that can use the home and every ledger added (every ledger that has the account, when one is taken out). Use `dryRun: true` first: it gives each ledger’s balance before and after. A ledger the key can’t use is given by name only, with no count or balance.',
     input: z.object({
       ledger,
       account: nameOrId,
@@ -2215,6 +2230,15 @@ export const TOOLS: ToolDef[] = [
             moved: z.number().describe('Transactions it moved to the home.'),
             kept: z.number().describe('With "keep": its transactions now on its own account.'),
             account: z.object({ id: z.number(), name: z.string(), balance: z.string() }).nullable().describe('With "keep": the manual account made for them in that ledger.'),
+            recurringItems: z.array(z.string()).describe('When the account moves to another ledger: the recurring items that went to the home with their payments.'),
+            transfers: z.number().describe('Transfers of its transactions that went to the home, deleted ones included, all kept.'),
+            links: z.number().describe('Refund and payback links of its transactions that went to the home, deleted ones included, all kept.'),
+            recategorized: z.number().describe('Its transactions with another category in the home, or none.'),
+            recategorizedFrom: z.array(z.string()).describe('The categories those had in the ledger they left, by name, each once.'),
+            matched: z
+              .object({ refunds: z.number(), transfers: z.number(), payments: z.number(), cleared: z.number() })
+              .describe('What the home’s matching found among them: refunds and transfers it linked, card payments it marked as looking like a transfer, and pending records it cleared.'),
+            waiting: z.number().describe('Transfers that were waiting for their other side and no longer wait, because the account they named and the record are no longer in one ledger.'),
           }),
         )
         .describe('The ledgers that no longer have it.'),
@@ -2251,6 +2275,13 @@ export const TOOLS: ToolDef[] = [
         moved: x.moved,
         kept: x.kept,
         account: x.account && { id: x.account.id, name: x.account.name, balance: money(x.account.balanceMinor, cur) },
+        recurringItems: x.recurringItemsMoved.map((i) => i.item),
+        transfers: x.transfers,
+        links: x.links,
+        recategorized: x.recategorized,
+        recategorizedFrom: x.recategorizedFrom,
+        matched: x.matched,
+        waiting: x.waiting,
       }))
       const amounts = (parts: Record<string, number>) => Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, money(v, cur)]))
       const would = args.dryRun ? 'would be' : 'is'
@@ -2261,7 +2292,7 @@ export const TOOLS: ToolDef[] = [
         ...removed.map((x) =>
           x.account
             ? `${x.ledger}: ${plural(x.kept, 'transaction')} kept on its own account #${x.account.id} ${x.account.name} (${x.account.balance})${x.moved ? `, ${x.moved} pending moved to the home` : ''}.`
-            : `${x.ledger}: ${plural(x.moved, 'transaction')} moved to the home.`,
+            : `${x.ledger}: ${plural(x.moved, 'transaction')} moved to the home${x.recurringItems.length ? `, with the recurring ${x.recurringItems.length === 1 ? 'item' : 'items'} ${x.recurringItems.join(', ')}` : ''}${x.transfers || x.links ? `. Kept: ${[x.transfers ? plural(x.transfers, 'transfer') : '', x.links ? plural(x.links, 'refund or payback link') : ''].filter(Boolean).join(' and ')}` : ''}${x.recategorized ? `. ${x.recategorized} with another category there, or none${x.recategorizedFrom.length ? ` (${args.dryRun ? 'now' : 'before'} in ${x.recategorizedFrom.join(', ')})` : ''}` : ''}${x.matched.refunds || x.matched.transfers ? `. Linked by the home’s matching: ${[x.matched.refunds ? plural(x.matched.refunds, 'refund') : '', x.matched.transfers ? plural(x.matched.transfers, 'transfer') : ''].filter(Boolean).join(' and ')}` : ''}.`,
         ),
         ...r.notices,
       ].join('\n')

@@ -73,3 +73,20 @@ describe('a transfer with a record in another ledger', () => {
     expect(await ctx.withOtherSides(lk, [{ ...t, transferLedger: null, transferAccountId: 2 }])).toBe(lk)
   })
 })
+
+describe('a refund or payback link with a record in another ledger', () => {
+  it('names the other ledger, or only that a link exists for a ledger the key can’t use', () => {
+    const t = { id: 6, date: '2026-11-30', datetime: null, payee: 'Shop', name: null, amountMinor: 2500, currency: 'CAD', accountId: 1, categoryId: null, needsReview: false, categorySource: null, notes: null, tags: [], status: 'cleared', transferPairId: null, transferLedger: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 0, transferDiscountMinor: 0, notCounted: false, transferHint: false, externalId: null, split: null, parts: null }
+    const links = [
+      { id: 1, kind: 'refund', transactionId: 9, amountMinor: 1500, ledger: { slug: 'family', name: 'Family' } },
+      { id: 2, kind: 'payback', transactionId: null, amountMinor: 1000, ledger: null },
+      { id: 3, kind: 'refund', transactionId: 4, amountMinor: 0, ledger: null },
+    ]
+    const v = viewTransaction({ ...t, links } as unknown as Transaction, lk)
+    expect(v.links[0]).toMatchObject({ transactionId: 9, ledger: 'family' })
+    const line = transactionLine(v)
+    expect(line).toContain('refund $15.00 for #9 in family')
+    expect(line).toContain('payback $10.00 for a record in another ledger')
+    expect(line).toMatch(/for #4( ·|$)/)
+  })
+})

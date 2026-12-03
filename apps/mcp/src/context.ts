@@ -218,9 +218,16 @@ export const transactionView = z.object({
     .boolean()
     .describe('The app thinks it is one half of a transfer whose other side isn’t there. It has no category and isn’t counted until it is linked to the other account (`transferAccount`), given a category, or said not to be one (`transferHint: false` in update_transaction).'),
   links: z
-    .array(z.object({ kind: z.enum(['refund', 'payback']), transactionId: z.number(), amount: z.string() }))
+    .array(
+      z.object({
+        kind: z.enum(['refund', 'payback']),
+        transactionId: z.number().nullable().describe('The linked record. Null when it is in a ledger this key can’t use: then only the link and its amount are told.'),
+        ledger: z.string().nullable().describe('The ledger that holds the linked record, by slug, when it isn’t this one. Null otherwise, and for a ledger this key can’t use.'),
+        amount: z.string(),
+      }),
+    )
     .describe(
-      'Refunds (from the merchant) and paybacks (someone’s share of a bill you paid). For money in: the purchases or bills it pays back, and how much of it goes to each. Linked in full to one, it has that one’s category. For money out: what paid it back.',
+      'Refunds (from the merchant) and paybacks (someone’s share of a bill you paid). For money in: the purchases or bills it pays back, and how much of it goes to each. Linked in full to one in this ledger, it has that one’s category. For money out: what paid it back. A link with a record in another ledger counts in the ledger of the purchase or bill.',
     ),
   externalId: z.string().nullable(),
   split: z
@@ -284,7 +291,7 @@ export function viewTransaction(t: Transaction, lk: Lookups): TransactionView {
     transferDiscount: money(t.transferDiscountMinor, t.currency),
     notCounted: t.notCounted,
     transferHint: t.transferHint,
-    links: t.links.map((l) => ({ kind: l.kind, transactionId: l.transactionId, amount: money(l.amountMinor, t.currency) })),
+    links: t.links.map((l) => ({ kind: l.kind, transactionId: l.transactionId, ledger: l.ledger?.slug ?? null, amount: money(l.amountMinor, t.currency) })),
     externalId: t.externalId,
     split: viewSplit(t),
     parts: t.parts && t.parts.map((p) => ({ category: lk.categoryName(p.categoryId), categoryId: p.categoryId, amountMinor: p.amountMinor, amount: money(p.amountMinor, t.currency), note: p.note })),
@@ -308,7 +315,7 @@ export function transactionLine(t: TransactionView): string {
       ? `${t.category}${t.needsReview ? ` (suggested${t.suggestedBy ? ` from ${t.suggestedBy}` : ''})` : ''}`
       : 'uncategorized'
   const extra = [
-    ...t.links.map((l) => `${l.kind} ${l.amount} ${t.amountMinor > 0 ? 'for' : 'from'} #${l.transactionId}`),
+    ...t.links.map((l) => `${l.kind} ${l.amount} ${t.amountMinor > 0 ? 'for' : 'from'} ${l.transactionId === null ? 'a record in another ledger' : `#${l.transactionId}${l.ledger ? ` in ${l.ledger}` : ''}`}`),
     t.tags.length ? t.tags.map((x) => `#${x}`).join(' ') : '',
     t.notes ? `“${t.notes}”` : '',
     t.pending ? 'pending' : '',
