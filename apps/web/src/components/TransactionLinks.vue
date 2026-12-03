@@ -4,14 +4,15 @@ import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { ArrowLeftRight, ChevronDown, HandCoins, PencilLine, Repeat, Undo2 } from '@lucide/vue'
 import { formatMoney, recurringLabel, type LinkedTransaction, type Transaction } from '@chipmunk/shared'
+import LedgerMark from '@/components/ledger/LedgerMark.vue'
 import PaybackDialog from '@/components/PaybackDialog.vue'
 import { Button } from '@/components/ui/button'
-import { useAccounts, useInvalidateAll, useLinkedTransactions, useRecurring, useTransaction, useTransactionMutations, useTransferAccountName } from '@/composables/queries'
+import { useAccounts, useInvalidateAll, useLedgers, useLinkedTransactions, useRecurring, useTransaction, useTransactionMutations, useTransferAccountName } from '@/composables/queries'
 import { useToday } from '@/composables/useToday'
 import { useUiStore } from '@/stores/ui'
 import { errorMessage } from '@/lib/api'
 import { shortDate } from '@/lib/format'
-import { namesOf, shortPayee } from '@/lib/links'
+import { linkedAcross, linkInputs, namesOf, shortPayee } from '@/lib/links'
 import { notTransferWords, transferWith } from '@/lib/transfer'
 
 /**
@@ -32,6 +33,7 @@ const { byId: accounts } = useAccounts()
 const m = useTransactionMutations()
 const invalidateAll = useInvalidateAll()
 const router = useRouter()
+const ledgers = useLedgers()
 const recurring = useRecurring()
 const item = computed(() => recurring.data.value?.find((i) => i.id === props.tx.recurringItemId))
 // A transfer's other side is read from the ledger that holds it.
@@ -58,6 +60,8 @@ interface Line {
   amount: string
   /** All of it, when only part of it is linked. */
   of: string | null
+  /** The ledger that holds it, when that isn't this one: it's named there, and opens there. */
+  ledger: { slug: string; name: string } | null
 }
 /** One link of the card: a line saying what it is, and when opened, what it's linked to. */
 interface Section {
@@ -69,15 +73,16 @@ interface Section {
   /** Under the lines, after a rule: what's left of it. */
   rest: { label: string; amount: string } | null
 }
-const meta = (t: Transaction) => [shortDate(t.date, today.value), accounts.value.get(t.accountId)?.name].filter(Boolean).join(' · ')
+const meta = (t: Transaction, ledger?: { name: string } | null) => [shortDate(t.date, today.value), accounts.value.get(t.accountId)?.name, ledger?.name].filter(Boolean).join(' · ')
 const line = (l: LinkedTransaction): Line => {
   const full = Math.abs(l.transaction.amountMinor)
   return {
     tx: l.transaction,
     name: shortPayee(l.transaction),
-    meta: meta(l.transaction),
+    meta: meta(l.transaction, l.link.ledger),
     amount: money(l.link.amountMinor),
     of: l.link.amountMinor !== full ? `of ${formatMoney(full, l.transaction.currency)}` : null,
+    ledger: l.link.ledger,
   }
 }
 
@@ -112,7 +117,7 @@ const sections = computed<Section[]>(() => {
     const o = other.data.value
     // In another ledger: its account there, with the ledger.
     const where = (t: Transaction) => (props.tx.transferLedger ? [shortDate(t.date, today.value), otherName(props.tx)].filter(Boolean).join(' · ') : meta(t))
-    const lines = o ? [{ tx: o, name: shortPayee(o), meta: where(o), amount: formatMoney(o.amountMinor, o.currency), of: null }] : []
+    const lines = o ? [{ tx: o, name: shortPayee(o), meta: where(o), amount: formatMoney(o.amountMinor, o.currency), of: null, ledger: props.tx.transferLedger }] : []
     const title = transferWith(props.tx, otherName(props.tx))
     out.push({ key: 'transfer', icon: ArrowLeftRight, title, amount: null, lines, rest: null })
   }
@@ -144,9 +149,9 @@ async function resumeSyncing() {
 /** "Not a transfer" on a matched transfer: what it does to the two records, said under it and after. */
 const ending = computed(() => notTransferWords(props.tx, otherName(props.tx) ?? accounts.value.get(other.data.value?.accountId ?? -1)?.name ?? 'the other account'))
 
-/** Opens a line's transaction. A transfer's other side in another ledger opens there, in its month's list. */
+/** Opens a line's transaction. One another ledger holds (a transfer's other side, a refund's purchase) opens there, in its month's list. */
 async function openLine(l: Line) {
-  const there = l.tx.id === props.tx.transferPairId ? props.tx.transferLedger : null
+  const there = l.ledger
   if (!there) return ui.openView(l.tx)
   if (ui.editorDirty) return void toast.error('Save your changes first to open it.')
   ui.close()
@@ -168,9 +173,10 @@ async function notTransfer() {
 
 /** "Not a refund" or "Not a payback": its links of that kind go. It keeps its category, as yours. */
 async function unlinkKind(kind: 'refund' | 'payback') {
+  const across = linkedAcross(props.tx)
   try {
-    const keep = props.tx.links.filter((l) => l.kind !== kind).map((l) => ({ transactionId: l.transactionId, amountMinor: l.amountMinor, kind: l.kind }))
-    await m.setLinks.mutateAsync({ id: props.tx.id, links: keep })
+    await m.setLinks.mutateAsync({ id: props.tx.id, links: linkInputs(props.tx.links.filter((l) => l.kind !== kind)) })
+    if (across) void invalidateAll()
     toast.success(kind === 'refund' ? 'No longer a refund. It keeps its category.' : 'No longer a payback. It keeps its category.')
     emit('unlinked')
   } catch (err) {
@@ -216,7 +222,10 @@ async function unlinkKind(kind: 'refund' | 'payback') {
         >
           <span class="truncate">{{ l.name }}</span>
           <span class="tabular text-right">{{ l.amount }}</span>
-          <span class="truncate text-xs text-muted-foreground">{{ l.meta }}</span>
+          <span class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <LedgerMark v-if="l.ledger" :ledger="ledgers.all.value.find((x) => x.slug === l.ledger?.slug)" size="sm" />
+            <span class="truncate">{{ l.meta }}</span>
+          </span>
           <span class="tabular text-right text-xs text-muted-foreground">{{ l.of }}</span>
         </button>
         <div v-if="sec.rest" class="flex items-center justify-between gap-3 border-t pt-2">

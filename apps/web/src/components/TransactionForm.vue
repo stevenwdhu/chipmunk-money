@@ -46,7 +46,7 @@ import { errorMessage } from '@/lib/api'
 import { money, shortDate } from '@/lib/format'
 import { checkLines, partLines, type PartLine } from '@/lib/parts'
 import { currentLedger, lapi } from '@/lib/ledger'
-import { couldBePaidBack, couldBeRefund } from '@/lib/links'
+import { couldBePaidBack, couldBeRefund, linkedAcross } from '@/lib/links'
 import { titleOf } from '@/lib/payee'
 import { NOT_TRANSFER, TRANSFER_ONLY } from '@/lib/categories'
 import {
@@ -875,7 +875,7 @@ async function remove() {
   if (!tx) return
   try {
     await m.remove.mutateAsync(tx.id)
-    if (tx.transferLedger) void invalidateAll()
+    if (tx.transferLedger || linkedAcross(tx)) void invalidateAll()
     toast(deleteWords(tx).done, { action: { label: 'Undo', onClick: () => m.restore.mutate(tx.id) } })
     emit('done')
   } catch (err) {

@@ -5,15 +5,16 @@ import { toast } from 'vue-sonner'
 import { Loader2, RotateCcw, Search } from '@lucide/vue'
 import { formatMoney, parseMoney, type Transaction, type TransactionLink } from '@chipmunk/shared'
 import CategoryFilter from '@/components/CategoryFilter.vue'
+import LedgerMark from '@/components/ledger/LedgerMark.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { useAccounts, useCategories, useLinkCandidates, useLinkedTransactionsOf, useTransactionMutations } from '@/composables/queries'
+import { useAccounts, useCategories, useInvalidateAll, useLedgers, useLinkCandidates, useLinkedTransactionsOf, useTransactionMutations } from '@/composables/queries'
 import { useToday } from '@/composables/useToday'
 import { errorMessage } from '@/lib/api'
 import { shortDate } from '@/lib/format'
-import { billCount, namesOf, shortPayee } from '@/lib/links'
+import { billCount, linkedAcross, linkInputs, namesOf, shortPayee } from '@/lib/links'
 import { titleOf } from '@/lib/payee'
 import { cn } from '@/lib/utils'
 
@@ -23,6 +24,8 @@ import { cn } from '@/lib/utils'
  * money in that paid it back (several people can). Bills count only your share, in their own month.
  * Opened from a selection in the list, what was selected comes picked, and only the picked ones show.
  * Several money in selected pay back together: their amounts add up, and each takes its part of each bill.
+ * The list offers this ledger's records. One linked already that another ledger holds (it moved there) is
+ * listed with that ledger, and its share can be changed or it can be unpicked.
  */
 const props = defineProps<{
   tx: Transaction
@@ -38,6 +41,8 @@ const today = useToday()
 const { byId: accounts } = useAccounts()
 const { byId: categories, colorOf } = useCategories()
 const m = useTransactionMutations()
+const invalidateAll = useInvalidateAll()
+const ledgers = useLedgers()
 
 /** From the money in (it pays bills back), or from a bill (money in paid it back). */
 const fromMoneyIn = computed(() => props.tx.amountMinor > 0)
@@ -53,6 +58,9 @@ const categoryIds = ref<Array<number | 'none'>>([])
 const looking = computed(() => !!q.value || categoryIds.value.length > 0)
 const candidates = useLinkCandidates(() => (open.value ? props.tx.id : null), 'payback', q, categoryIds)
 const linked = useLinkedTransactionsOf(() => (open.value ? sources.value.filter((t) => t.links.length).map((t) => t.id) : []))
+/** The linked ones another ledger holds, each with that ledger. */
+const far = computed(() => new Map((linked.data.value ?? []).flatMap((l) => (l.link.ledger ? [[l.transaction.id, l.link.ledger] as const] : []))))
+const markOf = (id: number) => ledgers.all.value.find((l) => l.slug === far.value.get(id)?.slug)
 
 interface Row {
   transaction: Transaction
@@ -88,7 +96,7 @@ watch(
     remember()
     // Together, what they each give a bill adds up.
     const saved = new Map<number, number>()
-    for (const t of sources.value) for (const l of t.links) if (l.kind === 'payback') saved.set(l.transactionId, (saved.get(l.transactionId) ?? 0) + l.amountMinor)
+    for (const t of sources.value) for (const l of t.links) if (l.kind === 'payback' && l.transactionId !== null) saved.set(l.transactionId, (saved.get(l.transactionId) ?? 0) + l.amountMinor)
     const extra = (props.preselect ?? []).filter((t) => !saved.has(t.id))
     for (const t of extra) if (!seen.value.has(t.id)) seen.value.set(t.id, { transaction: t, leftMinor: null, likely: false })
     picked.value = [...saved.keys(), ...extra.map((t) => t.id)]
@@ -263,13 +271,16 @@ const invalid = computed(() => {
 })
 
 function details(t: Transaction) {
-  return [shortDate(t.date, today.value), accounts.value.get(t.accountId)?.name].filter(Boolean).join(' · ')
+  return [shortDate(t.date, today.value), accounts.value.get(t.accountId)?.name, far.value.get(t.id)?.name].filter(Boolean).join(' · ')
 }
 /**
  * Its category, to show: its own, or for money in that pays back several bills, those bills' (it counts in
  * each one's, as the category filter takes it). `color` null: none of its own.
  */
 function categoryOf(t: Transaction): { name: string; color: string | null; none: boolean } {
+  // Another ledger's record has that ledger's category, which this one may not have.
+  const there = far.value.get(t.id)
+  if (there) return { name: `In ${there.name}`, color: null, none: false }
   const bills = billCount(t)
   if (bills) return { name: `${bills} bills`, color: null, none: false }
   const c = t.categoryId ? categories.value.get(t.categoryId) : undefined
@@ -285,12 +296,13 @@ const dotStyle = (c: { color: string | null; none: boolean }) =>
 const COLUMNS = 'grid grid-cols-[1rem_minmax(0,1fr)_auto_6.5rem] gap-x-3 sm:grid-cols-[1rem_minmax(0,1fr)_10rem_6rem_6.5rem]'
 
 const saving = computed(() => m.setLinks.isPending.value || m.setLinksTogether.isPending.value)
-const keepRefunds = (t: Transaction) => refundsOf(t).map((l) => ({ transactionId: l.transactionId, amountMinor: l.amountMinor, kind: l.kind }))
+const keepRefunds = (t: Transaction) => linkInputs(refundsOf(t))
 const paybackLinks = (list: Array<{ id: number; minor: number }>) => list.map((a) => ({ transactionId: a.id, amountMinor: a.minor, kind: 'payback' as const }))
 
 async function save() {
   if (invalid.value) return (error.value = invalid.value)
   error.value = ''
+  const across = sources.value.some(linkedAcross)
   try {
     let updated: Transaction
     if (pooled.value) {
@@ -300,6 +312,7 @@ async function save() {
     } else {
       updated = await m.setLinks.mutateAsync({ id: props.tx.id, links: [...keepRefunds(props.tx), ...paybackLinks(amounts.value)] })
     }
+    if (across) void invalidateAll()
     const n = picked.value.length
     const bills = n === 1 ? 'a bill' : `${n} bills`
     toast.success(n ? (fromMoneyIn.value ? (pooled.value ? `${sources.value.length} paybacks for ${bills}` : `Payback for ${bills}`) : `Paid back by ${n === 1 ? 'one' : n}`) : 'No longer a payback')
@@ -375,8 +388,11 @@ async function save() {
           />
           <button type="button" class="grid min-w-0 gap-0.5 text-left" @click="toggle(r.transaction.id, !picked.includes(r.transaction.id))">
             <span class="truncate">{{ shortPayee(r.transaction) }}</span>
-            <span class="truncate text-xs text-muted-foreground">
-              {{ details(r.transaction) }}<template v-if="r.leftMinor !== null && r.leftMinor < Math.abs(r.transaction.amountMinor)"> · {{ money(r.leftMinor) }} left</template>
+            <span class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <LedgerMark v-if="far.has(r.transaction.id)" :ledger="markOf(r.transaction.id)" size="sm" />
+              <span class="truncate">
+                {{ details(r.transaction) }}<template v-if="r.leftMinor !== null && r.leftMinor < Math.abs(r.transaction.amountMinor)"> · {{ money(r.leftMinor) }} left</template>
+              </span>
             </span>
             <!-- On a phone, with no room for its column, its category is a line of its own. -->
             <span class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground sm:hidden">

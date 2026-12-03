@@ -1,4 +1,4 @@
-import { statementBalance, type Account, type AccountTransaction, type MoveResult, type RoutedTransaction, type Transaction, type TransactionListItem, type TransactionSplitShare } from '@chipmunk/shared'
+import { statementBalance, type Account, type AccountTransaction, type MoveResult, type RoutedTransaction, type SharingChange, type Transaction, type TransactionListItem, type TransactionSplitShare } from '@chipmunk/shared'
 import { money } from './format'
 
 type LedgerRef = { slug: string; name: string }
@@ -56,32 +56,65 @@ export const besidesAction = (changes: string[]) => changes.slice(0, -1)
 /** The same, for the toast under its title once it's done. */
 export const alsoDone = (changes: string[]) => besidesAction(changes).join(' ') || undefined
 
-/** Whether a move lets go of anything, or takes a recurring item along: said before it's confirmed. */
-export const dropsAnything = (r: MoveResult) =>
-  r.dropped.links.length + r.dropped.partlyLinked.length + r.dropped.pairs.length + r.dropped.recurring.length + r.recurringItems.length > 0
+/** Whether a move takes a recurring item along or lets go of anything: said before it's confirmed. Its transfers and links are kept, which is no reason to ask. */
+export const dropsAnything = (r: MoveResult) => r.dropped.waiting.length + r.dropped.recurring.length + r.recurringItems.length > 0
 
 /** A recurring item that goes with its payments, in a sentence or two. */
 function itemGoes(i: MoveResult['recurringItems'][number], from: string, to: string): string {
   const payments = i.payments === 1 ? 'its payment' : `its ${i.payments} payments`
   const goes = i.joined
-    ? `${i.item} is a recurring item, so ${payments} go too, as payments of ${to}’s own recurring item for it.`
-    : `${i.item} is a recurring item, so ${payments} and the item go too.`
-  return i.left ? `${goes} ${count(i.left, 'payment')} can’t move and ${i.left === 1 ? 'stays' : 'stay'} in ${from} with the item, which is ended there.` : goes
+    ? `${i.item} is a recurring item, so ${payments} ${i.payments === 1 ? 'goes' : 'go'} too, as ${i.payments === 1 ? 'a payment' : 'payments'} of ${to}’s own recurring item for it.`
+    : `${i.item} is a recurring item, so ${payments} and the item go too${i.left && i.staysActive ? `, and the item is ended in ${to}` : ''}.`
+  // One that also stays is active in the ledger with its newest payment.
+  return i.left ? `${goes} ${count(i.left, 'payment')} ${i.left === 1 ? 'stays' : 'stay'} in ${from} with the item, which ${i.staysActive ? 'stays active' : 'is ended'} there.` : goes
+}
+
+/** What the matching of the ledger records went to found among them: "1 transfer, 2 refunds". Empty with nothing. */
+const matchedWords = (m: MoveResult['matched']) =>
+  [m.transfers && count(m.transfers, 'transfer'), m.refunds && count(m.refunds, 'refund'), m.payments && `${count(m.payments, 'card payment')} marked as looking like a transfer`].filter(Boolean).join(', ')
+
+/** Records that don't keep their category in the ledger they go to, and the categories they had: said before a whole account moves. */
+function recategorizedLine(n: number, had: string[], to: string): string {
+  const one = n === 1
+  return `${count(n, 'transaction')} ${one ? 'has' : 'have'} another category in ${to}, or none${had.length ? `: ${one ? 'it was' : 'they were'} in ${listOf(had)}` : ''}.`
+}
+
+/** The transfers and the refund and payback links of records that move, which are all kept: "2 transfers and 1 refund or payback link stay linked." Null with none. */
+export function keptLine(transfers: number, links: number): string | null {
+  const what = [transfers && count(transfers, 'transfer'), links && count(links, 'refund or payback link')].filter(Boolean)
+  return what.length ? `${what.join(' and ')} ${transfers + links === 1 ? 'stays' : 'stay'} linked.` : null
 }
 
 /**
- * What a move takes along and lets go of, a sentence each, from its dry run. `from` and `to` are
- * the two ledgers' names, and `ledgerName` gives a ledger's name by its slug.
+ * What a move takes along, keeps and lets go of, a sentence each, from its dry run. `from` and `to`
+ * are the two ledgers' names.
  */
-export function moveDrops(r: MoveResult, from: string, to: string, ledgerName: (slug: string) => string): string[] {
-  const { links, partlyLinked, pairs, recurring } = r.dropped
+export function moveDrops(r: MoveResult, from: string, to: string): string[] {
+  const { waiting, recurring } = r.dropped
   const items = [...new Set(recurring.map((x) => x.item))]
+  const one = waiting.length === 1
   return [
     ...r.recurringItems.map((i) => itemGoes(i, from, to)),
-    links.length && `${count(links.length, 'refund or payback link')} ${links.length === 1 ? 'is' : 'are'} let go, because the other side stays behind.`,
-    ...partlyLinked.map((p) => `${money(p.leftMinor)} of ${p.payee} is no longer paid back, and counts as income in ${ledgerName(p.ledger)}.`),
-    pairs.length && `${count(pairs.length, 'transfer')} ${pairs.length === 1 ? 'is' : 'are'} no longer paired with ${pairs.length === 1 ? 'its' : 'their'} other side, which stays in ${from}.`,
+    keptLine(r.transfers.length, r.links.length),
+    waiting.length &&
+      `${count(waiting.length, 'transfer')} ${one ? 'was' : 'were'} waiting for ${one ? 'its' : 'their'} other side on an account ${to} doesn’t have, and no longer ${one ? 'waits' : 'wait'}. ${one ? 'It keeps its' : 'They keep their'} transfer category.`,
     recurring.length && `${count(recurring.length, 'payment')} ${recurring.length === 1 ? 'comes' : 'come'} off ${listOf(items)}, which ${items.length === 1 ? 'stays' : 'stay'} in ${from}.`,
+  ].filter((s): s is string => !!s)
+}
+
+/**
+ * What moving a whole account to another ledger does to what the ledger it leaves has on it, a
+ * sentence each, from the dry run. The server's notices say the rest (a recurring item that also
+ * stays, and where it is active, transfers that stop waiting, the balances that go along).
+ */
+export function accountMoveLines(left: SharingChange['removed'][number], from: string, to: string): string[] {
+  return [
+    left.moved ? `${count(left.moved, 'transaction')} ${left.moved === 1 ? 'moves' : 'move'} to ${to}.` : `It has no transactions in ${from} to move.`,
+    ...left.recurringItemsMoved.filter((i) => !i.left).map((i) => itemGoes(i, from, to)),
+    left.recurringItems && `${count(left.recurringItems, 'recurring item')} ${left.recurringItems === 1 ? 'stays' : 'stay'} in ${from}, on no account.`,
+    keptLine(left.transfers, left.links),
+    left.recategorized && recategorizedLine(left.recategorized, left.recategorizedFrom, to),
+    matchedWords(left.matched) && `${to}’s matching links among them: ${matchedWords(left.matched)}.`,
   ].filter((s): s is string => !!s)
 }
 
@@ -93,23 +126,15 @@ export const MOVE_SPLIT_SELECTED = 'A split payment is selected. Undo the split 
 /** "Netflix went to Family, where it’s a payment of Netflix family plan." for each new transaction a sync or an import sent to another ledger. */
 export const routedLines = (routed: RoutedTransaction[]) => routed.map((r) => `${r.payee} went to ${r.ledger}, where it’s a payment of ${r.item}.`)
 
-/** After a move: the recurring items that went along, what was let go of, and what the ledger they went to matched them with. */
+/** After a move: the recurring items that went along, the transfers and links that stay, and what the ledger they went to matched them with. */
 export function moveSummary(r: MoveResult, to: string): string | undefined {
   const items = r.recurringItems.map((i) => i.item)
-  const dropped = [
-    r.unlinked && `${count(r.unlinked, 'link')} let go`,
-    r.unpaired && `${count(r.unpaired, 'transfer')} no longer paired`,
-    r.recurringDetached && `${r.recurringDetached} taken off a recurring item`,
-  ].filter(Boolean)
-  const matched = [
-    r.matched.transfers && count(r.matched.transfers, 'transfer'),
-    r.matched.refunds && count(r.matched.refunds, 'refund'),
-    r.matched.payments && count(r.matched.payments, 'recurring payment'),
-  ].filter(Boolean)
+  const matched = matchedWords(r.matched)
   const said = [
     items.length && `The recurring ${items.length === 1 ? 'item' : 'items'} ${listOf(items)} went with ${items.length === 1 ? 'its' : 'their'} payments.`,
-    dropped.length && `${dropped.join(', ')}.`,
-    matched.length && `Matched in ${to}: ${matched.join(', ')}.`,
+    keptLine(r.transfers.length, r.links.length),
+    r.recurringDetached && `${r.recurringDetached} taken off a recurring item.`,
+    matched && `Matched in ${to}: ${matched}.`,
   ].filter(Boolean)
   return said.length ? said.join(' ') : undefined
 }

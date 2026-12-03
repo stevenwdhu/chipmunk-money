@@ -455,9 +455,18 @@ export function useAccountSharingPreview(accountId: MaybeRefOrGetter<number | nu
  */
 export function useSetAccountSharing() {
   const invalidateAll = useInvalidateAll()
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ id, ...input }: AccountSharingSet & { id: number }) => lapi.put<SharingChange>(`/accounts/${id}/sharing`, input),
-    onSuccess: () => void invalidateAll(),
+    onSuccess: (r, { id }) => {
+      // Its page and dialog are still up: what they asked about the account is forgotten, so the refresh doesn't ask again (404).
+      // Its list of transactions too: refreshed, it would be empty and ask for each row it had (a 404 each).
+      if (![r.sharing.home, ...r.sharing.members].some((l) => l.slug === currentLedger.value)) {
+        qc.removeQueries({ queryKey: [...keys.accounts(), id] })
+        qc.removeQueries({ queryKey: [...keys.transactions(), 'list'], predicate: (q) => String((q.queryKey[4] as { accountId?: unknown } | undefined)?.accountId) === String(id) })
+      }
+      void invalidateAll()
+    },
   })
 }
 

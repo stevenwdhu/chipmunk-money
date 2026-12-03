@@ -58,7 +58,7 @@ async function pick(to: Ledger) {
   asking.value = true
   try {
     const would = await previewMove({ ids, to: to.slug, from: from.value })
-    if (dropsAnything(would)) pending.value = { ids, to, drops: moveDrops(would, nameOf(from.value), to.name, nameOf) }
+    if (dropsAnything(would)) pending.value = { ids, to, drops: moveDrops(would, nameOf(from.value), to.name) }
     else await move(ids, to)
   } catch (err) {
     toast.error(errorMessage(err))

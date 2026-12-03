@@ -122,6 +122,8 @@ const SHARING_LABELS: Record<string, string> = {
   carried: 'Links kept',
   unlinked: 'Links let go',
   unpaired: 'Transfers no longer paired',
+  transfersKept: 'Transfers kept',
+  linksKept: 'Refund and payback links kept',
   recurringDetached: 'Taken off a recurring item',
   shares: 'Shares',
   dropped: 'Share taken back from',
@@ -143,7 +145,7 @@ const SHARING_LABELS: Record<string, string> = {
 }
 /** Of those, the ones that name a ledger by its slug, and the counts, which say nothing at zero. */
 const LEDGER_KEYS = new Set(['ledger', 'home', 'opening', 'to', 'from', 'dropped'])
-const COUNTS = new Set(['carried', 'unlinked', 'unpaired', 'recurringDetached', 'moved', 'deleted', 'sentAsDeleted', 'kept', 'recurringItems', 'importBatches', 'reports', 'recordedBalances', 'bankIds', 'rows'])
+const COUNTS = new Set(['carried', 'unlinked', 'unpaired', 'transfersKept', 'linksKept', 'recurringDetached', 'moved', 'deleted', 'sentAsDeleted', 'kept', 'recurringItems', 'importBatches', 'reports', 'recordedBalances', 'bankIds', 'rows'])
 const label = (k: string, a: Activity) => (aboutSharing(a) ? SHARING_LABELS[k] : undefined) ?? LABELS[k] ?? k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase())
 
 function show(key: string, v: unknown, a: Activity): string {

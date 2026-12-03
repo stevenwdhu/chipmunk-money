@@ -14,7 +14,7 @@ import TransferSum from '@/components/TransferSum.vue'
 import { Button } from '@/components/ui/button'
 import { useAccounts, useInvalidateAll, useLedgers, useShownCategory, useTransaction, useTransactionMutations, useTransferAccountName } from '@/composables/queries'
 import { errorMessage } from '@/lib/api'
-import { billCount, couldBePaidBack, couldBeRefund } from '@/lib/links'
+import { billCount, couldBePaidBack, couldBeRefund, linkedAcross } from '@/lib/links'
 import { payeeOf, titleOf } from '@/lib/payee'
 import { MOVE_SPLIT, SHARES_OVER, splitHeading, splitLock, splitTitle } from '@/lib/sharing'
 import { deleteWords, feeLines, namesAccount } from '@/lib/transfer'
@@ -112,7 +112,8 @@ const deletes = computed(() => deleteWords(tx.value))
 async function remove() {
   const { id } = tx.value
   const { done } = deletes.value
-  const across = !!tx.value.transferLedger
+  // Its other side, or a record it's linked with, is another ledger's: that ledger's numbers change too.
+  const across = !!tx.value.transferLedger || linkedAcross(tx.value)
   try {
     await m.remove.mutateAsync(id)
     if (across) void invalidateAll()

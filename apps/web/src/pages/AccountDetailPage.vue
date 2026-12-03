@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { AlertTriangle, Archive, ArchiveRestore, Loader2, Pencil, Plus, FileInput, RefreshCw, Scale, Trash2, Users, X } from '@lucide/vue'
+import { AlertTriangle, Archive, ArchiveRestore, ArrowRightFromLine, Loader2, Pencil, Plus, FileInput, RefreshCw, Scale, Trash2, Users, X } from '@lucide/vue'
 import { accountTypeInfo, formatDateLong, formatDateShort, formatMonth, formatMonthShort, statementBalance, type SharingChange } from '@chipmunk/shared'
 import AccountFormDialog from '@/components/AccountFormDialog.vue'
 import BalanceDialog from '@/components/BalanceDialog.vue'
@@ -10,6 +10,7 @@ import LineChart from '@/components/charts/LineChart.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import MoneyText from '@/components/MoneyText.vue'
+import MoveAccountDialog from '@/components/sharing/MoveAccountDialog.vue'
 import ShareAccountDialog from '@/components/sharing/ShareAccountDialog.vue'
 import TransactionFilterBar from '@/components/TransactionFilterBar.vue'
 import TransactionTable from '@/components/TransactionTable.vue'
@@ -55,7 +56,7 @@ const ledgers = useLedgers()
 /** How it's shared between ledgers, when it is. */
 const sharing = computed(() => account.value?.sharing ?? null)
 /** This ledger looks after it: it's the account's home, or the only ledger that has it. A ledger it's shared with only holds transactions on it. */
-const managed = computed(() => !sharing.value || sharing.value.isHome)
+const managed = computed(() => !!account.value && (!sharing.value || sharing.value.isHome))
 const sharedWith = computed(() => listOf((sharing.value?.ledgers ?? []).filter((l) => l.slug !== currentLedger.value).map((l) => l.name)))
 // The recorded balances are the home's.
 const snapshots = useSnapshots(id, managed)
@@ -108,6 +109,9 @@ const editOpen = ref(false)
 const balanceOpen = ref(false)
 const deleteOpen = ref(false)
 const shareOpen = ref(false)
+const moveOpen = ref(false)
+/** Any account moves, to a ledger that isn't archived. A shared one stops being shared first. */
+const canMove = computed(() => managed.value && !sharing.value && ledgers.all.value.some((l) => !l.archived && l.slug !== currentLedger.value))
 
 /** This ledger may no longer have the account: it goes to the one made for what it kept, or to its accounts. */
 function shared(change: SharingChange) {
@@ -185,6 +189,7 @@ async function removeSnapshot(snapshotId: number) {
           </DropdownMenuItem>
           <!-- Only credit cards can be shared. -->
           <DropdownMenuItem v-if="account.type === 'credit' && ledgers.all.value.length > 1" @select="shareOpen = true"><Users />Share with…</DropdownMenuItem>
+          <DropdownMenuItem v-if="canMove" @select="moveOpen = true"><ArrowRightFromLine />Move to another ledger…</DropdownMenuItem>
         </template>
         <DropdownMenuSeparator />
         <DropdownMenuItem @select="toggleArchive">
@@ -305,6 +310,7 @@ async function removeSnapshot(snapshotId: number) {
     <AccountFormDialog v-model:open="editOpen" :account="account" />
     <BalanceDialog v-model:open="balanceOpen" :account="account" />
     <ShareAccountDialog v-model:open="shareOpen" :account="account" @saved="shared" />
+    <MoveAccountDialog v-model:open="moveOpen" :account="account" @moved="router.replace({ name: 'accounts' })" />
     <Dialog v-model:open="deleteOpen">
       <DialogContent class="sm:max-w-sm">
         <DialogHeader>
