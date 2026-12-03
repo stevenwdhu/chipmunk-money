@@ -495,6 +495,30 @@ describe('moving transactions: a recurring item goes with its payments', () => {
       itemId,
     )
 
+  it('keeps both for a payment that is a transfer’s side: its item comes with it, and its other side stays linked', async () => {
+    const w = world()
+    const { personal, family } = w
+    const chequing = makeAccount(personal, 'TD Chequing')
+    const { item, pays } = await subscription(w, 'PAYMENT - THANK YOU', 50_000, '20')
+    const outs: number[] = []
+    for (const [i, month] of ['07', '08', '09'].entries()) {
+      const out = await createTransaction(personal, transactionCreateSchema.parse({ accountId: chequing, date: `2026-${month}-20`, amountMinor: -50_000, payee: 'TD VISA PYMT' }), { useAi: false })
+      expect(updateTransaction(personal, pays[i]!, { transferPairId: out.id })).toMatchObject({ transferPairId: out.id, recurringItemId: item.id })
+      outs.push(out.id)
+    }
+    expect(getRecurring(personal, item.id)).toMatchObject({ occurrences: 3, transfer: true })
+
+    expect(w.move(personal, [pays[2]!], family)).toMatchObject({ moved: 3, transfers: pays.map((id, i) => ({ id, pairId: outs[i], ledger: 'personal' })) })
+    const [theirs] = listRecurring(family)
+    expect(theirs).toMatchObject({ payee: 'PAYMENT - THANK YOU', status: 'active', occurrences: 3, transfer: true, nextDueDate: '2026-10-20' })
+    for (const [i, id] of pays.entries()) {
+      expect(getTransaction(family, id)).toMatchObject({ recurringItemId: theirs!.id, transferPairId: outs[i], transferLedger: { slug: 'personal' }, categoryId: categoryId(family, 'Credit card payment') })
+      expect(getTransaction(personal, outs[i]!)).toMatchObject({ recurringItemId: null, transferPairId: id, categoryId: categoryId(personal, 'Credit card payment') })
+    }
+    expect(listRecurring(personal)).toEqual([])
+    w.check()
+  })
+
   it('moves every payment and the item when one payment is moved, says so in a dry run first, and moves it all back', async () => {
     const w = world()
     const { personal, family } = w

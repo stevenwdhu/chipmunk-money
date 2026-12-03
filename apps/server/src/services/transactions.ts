@@ -40,7 +40,7 @@ import type { AppContext, CtxOf } from './context'
 import { payeeKeyOf, payeeNamerFor } from './payee-namer'
 import { guardLinksAcross, linksFor, releaseLinksAcross, sumLinksAcross } from './links'
 import { bond, bondNamed, isPersonTransfer, releaseLinks, setTransferCategory, transferCandidates, transferCategoryId } from './matching'
-import { addPayment, cadenceInfo, getRecurring, giveBackPaidBefore, matchRecurring, paidOff, recalculateRecurring, setItemCategory, updateRecurring } from './recurring'
+import { addPayment, cadenceInfo, getRecurring, giveBackPaidBefore, matchRecurring, paidOff, recalculateRecurring, setItemCategory, settleTransferSide, updateRecurring } from './recurring'
 import { checkSplitEdit, refuseSplitDelete, splitPartOf, splitsFor, type SplitEdit } from './splits'
 
 type CreateInput = z.output<typeof transactionCreateSchema>
@@ -428,7 +428,7 @@ export function linkCandidates(ctx: AppContext, id: number, opts: { kind: LinkKi
 
 /**
  * Payments you could add to a recurring item by hand (`addPayment`): not linked to an item, not
- * transfers or split rows, the same way as it (money out or in), from its account if it has one, at any amount.
+ * split rows, a transfer's side too, the same way as it (money out or in), from its account if it has one, at any amount.
  * From around its dates: its first payment (or next due date) back 3 periods, until a period after
  * its next due date. Searched, at any date. Its payees' and ones like them first, then the newest.
  */
@@ -437,8 +437,6 @@ export function recurringPaymentCandidates(ctx: AppContext, itemId: number, opts
   const where = [
     't.ledger_id = @ledger',
     't.deleted_at IS NULL',
-    't.transfer_pair_id IS NULL',
-    't.transfer_account_id IS NULL',
     't.recurring_item_id IS NULL',
     't.split_of IS NULL',
     item.expectedAmountMinor < 0 ? 't.amount_minor < 0' : 't.amount_minor > 0',
@@ -790,7 +788,8 @@ export const NO_TRANSFER_CATEGORY = `category_id = CASE WHEN ${MOVES_MONEY} THEN
  * category, fee and discount (it may be a transfer still). With `reject`, a person ended it: the
  * other side goes back to an expense or income with no category (it can't keep a transfer
  * category), and the pair is remembered as not one (transfer_rejections), so matching never bonds
- * them again. Without it, the other side keeps the category it has.
+ * them again. Without it, the other side keeps the category it has. The other side stays its
+ * recurring item's payment, with the item's category now, and one of no item is matched to one (settleTransferSide).
  * With `deleteEntered`, the other side is deleted (soft, so it can be restored) when the app added
  * it for this transfer (pairAdded): 409 when it's a split payment (refuseSplitDelete). A record
  * that was there on its own always stays. Returns the other side's id, or null when it isn't bonded.
@@ -819,6 +818,8 @@ export function unpairTransfer(ctx: AppContext, id: number, opts: { reject: bool
       pairId,
     )
   if (deletes) refuseSplitDelete(ctx, pairId)
+  const pairItem = elsewhere ? null : (ctx.q.pluck<number | null>('SELECT recurring_item_id FROM transactions WHERE ledger_id = @ledger AND id = ? AND deleted_at IS NULL', pairId) ?? null)
+  const pairItemPaidOff = deletes && pairItem ? paidOff(ctx, pairItem) : false
   ctx.q.run(
     `UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL, transfer_linked = 0, needs_review = 0,
        category_source = CASE WHEN category_id IS NULL THEN NULL ELSE 'user' END WHERE ledger_id = @ledger AND id IN (?, ?)`,
@@ -834,6 +835,9 @@ export function unpairTransfer(ctx: AppContext, id: number, opts: { reject: bool
     const [inId, outId] = row.amount > 0 ? [id, pairId] : [pairId, id]
     ctx.q.run('INSERT OR IGNORE INTO transfer_rejections (in_id, out_id) VALUES (?, ?)', inId, outId)
   }
+  // The other side's recurring item: it lost a payment that was deleted, or its payment is no transfer any more. One of no item may be an item's now.
+  if (deletes && pairItem) recalculateRecurring(ctx, pairItem, { removed: true, followAmount: true, wasPaidOff: pairItemPaidOff })
+  else if (!deletes && !elsewhere) settleTransferSide(ctx, pairId)
   return pairId
 }
 
@@ -872,6 +876,7 @@ export function endLinksAcross(ctx: AppContext, across: Across | undefined, why:
         after: { transferPairId: null },
       })
       ctx.q.run(unbond, s.pairId, s.id)
+      settleTransferSide(there, s.id)
     }
     return sides.length
   })
@@ -1028,6 +1033,8 @@ function linkAcross(ctx: AppContext, id: number, pairId: number, accountId: numb
     )
     const categoryId = transferCategoryId(at, receives)
     if (categoryId !== null) setTransferCategory(at, a, categoryId)
+    // Each ledger's own recurring items: a side stays its item's payment, or one that fits takes it.
+    settleTransferSide(at, a)
   }
   // Filed there as an expense or income before: its payee no longer learns that category.
   if (was.source === 'user' && was.categoryId && !isTransferCategory(there, was.categoryId) && isTransferCategory(there, getRow(there, pairId).category_id)) {
@@ -1237,9 +1244,11 @@ export function insertTransaction(ctx: AppContext, input: CreateInput, opts: Cre
   })
 
   if (resolved.source === 'user' && !target) learn(ctx, payeeKey, input.amountMinor, resolved.categoryId)
-  // One that waits for review (the mark, or a review rule's) isn't taken by a recurring item meanwhile.
+  // One that waits for review (the mark, or a review rule's) isn't taken by a recurring item meanwhile. Of a transfer, an item takes one side.
   const waits = hinted || ((opts.origin ?? 'manual') !== 'manual' && heldForReview(ctx, input.payee))
-  if (!opts.skipRecurring && !target && !waits) matchRecurring(ctx, id)
+  if (opts.skipRecurring || waits) return id
+  if (target) settleTransferSide(ctx, id)
+  else matchRecurring(ctx, id)
   return id
 }
 
@@ -1362,7 +1371,6 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
   if (makes || picks) {
     if (row.split_of !== null || row.split_payment) throw new HTTPException(409, { message: 'It’s part of a payment split between ledgers, so it can’t be made a transfer. Change or undo the split first.' })
     if (linksFor(ctx, [id]).get(id)?.length) badRequest('It’s linked as a refund or payback, so it can’t be a transfer. Unlink it first.')
-    if (row.recurring_item_id && input.recurringItemId !== null) badRequest('It’s a payment of a recurring item, so it can’t be a transfer. Take it off the item first.')
   }
 
   // A split payment and its split rows keep what the split goes by (splits.ts), and so does a split
@@ -1475,7 +1483,8 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
           'UPDATE transactions SET date = @date, datetime = @datetime, amount_minor = @amount, status = @status, payee = @payee, payee_key = @payeeKey, name = @name WHERE id = @id AND ledger_id = @ledger',
           {
             id: pair.id,
-            name: whole && newName !== undefined ? newName : pair.name,
+            // A recurring item's name is its payment's only: the other side keeps its own.
+            name: whole && newName !== undefined && !nameItemId ? newName : pair.name,
             date: (whole ? input.date : undefined) ?? pair.date,
             datetime: whole && datetime !== undefined ? datetime : pair.datetime,
             amount: total,
@@ -1484,6 +1493,10 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
             payeeKey: whole && input.payee !== undefined ? payeeKey : pair.payee_key,
           },
         )
+        // The other side is a recurring item's payment, and it changed: the item works its payments out again.
+        if (pair.recurring_item_id && (total !== pair.amount_minor || (whole && (dateChanges || payeeChanges || statusChanges)))) {
+          recalculateRecurring(pairCtx, pair.recurring_item_id, { removed: true, followAmount: true })
+        }
       } else if (amountTouched && handEntered(now) && input.amountMinor === undefined) {
         // The other side is the bank's or a file's, so its total stays: this one, entered here, follows the transfer's amount.
         const total = sideTotal(transferAmount(pair.amount_minor, pairFee, pairDiscount), pair.amount_minor > 0, now.transfer_fee_minor, now.transfer_discount_minor)
@@ -1549,12 +1562,13 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
     }
 
     // A recurring item's payments share one category: this one's goes to the item and its other payments.
+    // Not a transfer's: its transfer category is its own, and the item's is for its payments that aren't transfers.
     const itemId = input.recurringItemId !== undefined ? input.recurringItemId : row.recurring_item_id
-    if (categoryChanged && itemId) setItemCategory(ctx, itemId, input.categoryId ?? null)
+    if (categoryChanged && itemId && !isTransfer && !toTransferCategory) setItemCategory(ctx, itemId, input.categoryId ?? null)
     // And one name: naming this one renames the item.
     if (newName !== undefined && nameItemId && newName !== row.item_name) updateRecurring(ctx, nameItemId, { name: newName })
 
-    // A split row is the split's: nothing learns from it, and no recurring item takes it.
+    // A split row is the split's: nothing learns from it, and no recurring item takes it. Nor does anything learn from a transfer.
     if (!row.transfer_pair_id && !end.transfer_pair_id && end.transfer_account_id === null && row.split_of === null) {
       if (categoryChanged) {
         // A split's category was its largest part's: nothing learned it.
@@ -1569,14 +1583,18 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
         // Undone with its category kept (by an empty list, or by its new amount): that one is yours, and its payee learns it again.
         learnOwn(ctx, id, 1)
       }
+    }
+    if (row.split_of === null && input.recurringItemId === undefined) {
       // No longer pending counts too: a recurring item takes it then, as it would a new one.
       const moved =
         input.amountMinor !== undefined || input.date !== undefined || input.payee !== undefined || (input.status !== undefined && input.status !== row.status)
-      if (moved && !row.recurring_item_id && input.recurringItemId === undefined) matchRecurring(ctx, id)
+      // A transfer now and not before, or the other way, or no longer waiting for review ("It's not a transfer").
+      const turned = isTransfer !== wasTransfer || end.transfer_pair_id !== row.transfer_pair_id || (input.transferHint === false && !!row.transfer_hint)
       // A payment of an item that changed: the item works its payments out again.
-      else if (moved && row.recurring_item_id && input.recurringItemId === undefined) {
-        recalculateRecurring(ctx, row.recurring_item_id, { removed: true, followAmount: true, wasPaidOff: itemWasPaidOff })
-      }
+      if (moved && row.recurring_item_id) recalculateRecurring(ctx, row.recurring_item_id, { removed: true, followAmount: true, wasPaidOff: itemWasPaidOff })
+      // A transfer's side is its item's payment still, or an item takes one side of it. Any other record is taken as a new one.
+      else if (turned || (moved && isTransfer)) settleTransferSide(ctx, id)
+      else if (moved) matchRecurring(ctx, id)
     }
     // Moved to another item, or taken off one: the old one doesn't take it back, and recalculates.
     if (input.recurringItemId !== undefined && input.recurringItemId !== row.recurring_item_id) {
@@ -1644,13 +1662,25 @@ export function deleteTransaction(ctx: AppContext, id: number, across?: Across) 
       unpairTransfer(ctx, id, { reject: true, across, why: 'was deleted' })
       ctx.q.run(`UPDATE transactions SET deleted_at = ?, transfer_fee_minor = 0, transfer_discount_minor = 0, ${NO_TRANSFER_CATEGORY} WHERE id = ? AND ledger_id = @ledger`, stamp, id)
     })
+    if (row.recurring_item_id) recalculateRecurring(ctx, row.recurring_item_id, { removed: true, followAmount: true, wasPaidOff: itemWasPaidOff })
     return
   }
+  // An entered transfer's other side goes with it, and may be the one a recurring item has.
+  const pairItem = pairItemOf(ctx, row)
+  const pairItemPaidOff = pairItem ? paidOff(ctx, pairItem) : false
   ctx.q.transaction(() => {
     ctx.q.run('UPDATE transactions SET deleted_at = ? WHERE ledger_id = @ledger AND id IN (?, ?)', stamp, id, row.transfer_pair_id ?? -1)
     sumLinksAcross(ctx, [id])
   })
   if (row.recurring_item_id) recalculateRecurring(ctx, row.recurring_item_id, { removed: true, followAmount: true, wasPaidOff: itemWasPaidOff })
+  if (pairItem) recalculateRecurring(ctx, pairItem, { removed: true, followAmount: true, wasPaidOff: pairItemPaidOff })
+}
+
+/** The recurring item a transfer's other side in this ledger is a payment of, when it isn't this side's own. */
+function pairItemOf(ctx: AppContext, row: TxRow): number | null {
+  if (!row.transfer_pair_id) return null
+  const itemId = ctx.q.pluck<number | null>('SELECT recurring_item_id FROM transactions WHERE ledger_id = @ledger AND id = ?', row.transfer_pair_id) ?? null
+  return itemId !== row.recurring_item_id ? itemId : null
 }
 
 /**
@@ -1677,6 +1707,8 @@ export function restoreTransaction(ctx: AppContext, id: number, across?: Across)
   })
   if (!row.transfer_pair_id && row.transfer_account_id !== null) bondNamed(ctx, id)
   if (row.recurring_item_id) recalculateRecurring(ctx, row.recurring_item_id, { followAmount: true })
+  const pairItem = pairItemOf(ctx, row)
+  if (pairItem) recalculateRecurring(ctx, pairItem, { followAmount: true })
   return getTransaction(ctx, id)
 }
 

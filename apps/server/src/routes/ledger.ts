@@ -321,7 +321,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'read',
       summary: 'Find the records that could be a transfer’s other side',
       description:
-        'For a transfer as it is typed, saved or not: the records in the other account that could be its other side. Not deleted, the other direction, the same transfer amount (each record’s own fee and discount counted, or the ones given), within 31 days, in any category, not another transfer’s side, not split, linked or a recurring item’s payment. The nearest date first, up to 20. `accountId` may be an account of another ledger you can use: then, and for an account several ledgers share, the records on it that each other ledger holds follow, up to 20 a ledger, each with its `ledger`, and none of them `auto` (nothing links across ledgers by itself). Archived ledgers are left out. A key limited to some ledgers gets only the ledgers it can use, and 403 for an account none of them has. With `near`, the records with another amount come after those, the closest amount first, and `exact` tells the two apart. `auto` is the one the app picks by itself when none is chosen, and `current` the other side it has now, which is always listed. Choose one with `transferPairId` on POST /transactions or PATCH /transactions/{id}, or none of them with `transferNew`.',
+        'For a transfer as it is typed, saved or not: the records in the other account that could be its other side. Not deleted, the other direction, the same transfer amount (each record’s own fee and discount counted, or the ones given), within 31 days, in any category, not another transfer’s side, not split or linked. A recurring item’s payment can be chosen too. The nearest date first, up to 20. `accountId` may be an account of another ledger you can use: then, and for an account several ledgers share, the records on it that each other ledger holds follow, up to 20 a ledger, each with its `ledger`, and none of them `auto` (nothing links across ledgers by itself). Archived ledgers are left out. A key limited to some ledgers gets only the ledgers it can use, and 403 for an account none of them has. With `near`, the records with another amount come after those, the closest amount first, and `exact` tells the two apart. `auto` is the one the app picks by itself when none is chosen (never a recurring item’s payment, unless its item has a transfer among its other payments), and `current` the other side it has now, which is always listed. Choose one with `transferPairId` on POST /transactions or PATCH /transactions/{id}, or none of them with `transferNew`.',
       query: transferCandidatesQuerySchema,
       response: z.array(transferCandidateSchema),
     },
@@ -1342,7 +1342,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       ...rec,
       scope: 'write',
       summary: 'Detect recurring payments',
-      description: 'Looks through history for repeating payments and adds them as suggestions. Also runs nightly and after imports.',
+      description: 'Looks through history for repeating payments and adds them as suggestions. Transfers between two accounts that repeat are suggested too, once each, from the money out side and with no category. Also runs nightly and after imports.',
       response: z.object({ created: z.number().int() }),
     },
     (c) => {
@@ -1406,7 +1406,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'read',
       summary: 'Find payments to add to a recurring item',
       description:
-        'Payments to add with POST /recurring/{id}/add-payment: not linked to a recurring item and not transfers, money out for a bill or plan (money in for income), from its account if it has one, at any amount. From around its dates: its first payment (or next due date) back 3 periods, until a period after its next due date. With `q`, any that match, at any date. Its payees’ and ones like them first, then the newest. Up to 50.',
+        'Payments to add with POST /recurring/{id}/add-payment: not linked to a recurring item, a side of a transfer too, money out for a bill or plan (money in for income), from its account if it has one, at any amount. From around its dates: its first payment (or next due date) back 3 periods, until a period after its next due date. With `q`, any that match, at any date. Its payees’ and ones like them first, then the newest. Up to 50.',
       query: recurringPaymentCandidatesQuerySchema,
       response: z.array(recurringPaymentCandidateSchema),
     },

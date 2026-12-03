@@ -8,6 +8,8 @@ import {
   recurringLabel,
   PAY_IN_4,
   semiMonthlyPartner,
+  TRANSFER_PAYEE,
+  transferNaming,
   type Cadence,
   type ISODate,
   type RecurringAlert,
@@ -116,6 +118,8 @@ interface ItemRow {
   other_payees: string
   other_keys: string
   last_amount: number | null
+  /** A transfer item (TRANSFER_ITEM). */
+  transfer: number
 }
 
 /**
@@ -135,6 +139,15 @@ const ITEM_TX = 't.ledger_id = r.ledger_id AND t.deleted_at IS NULL AND t.recurr
  */
 const ONE_OFF = (itemPin: string, tx: string) => `${tx} IN (SELECT d.transaction_id FROM recurring_payment_dues d WHERE ${itemPin} AND d.one_off <> 0)`
 const FROM_BEFORE = 2
+/** A side of a transfer: paired, or waiting for the account it names (a condition on a transactions row `t`). */
+export const TRANSFER_SIDE = (t: string) => `(${t}.transfer_pair_id IS NOT NULL OR ${t}.transfer_account_id IS NOT NULL)`
+/**
+ * A transfer item, which is worked out and not stored: the item `item` whose newest payment (by date,
+ * then id, not deleted) is a side of a transfer. One with no payments isn't.
+ */
+const TRANSFER_ITEM = (item: string) =>
+  `coalesce((SELECT ${TRANSFER_SIDE('p')} FROM transactions p
+     WHERE p.ledger_id = @ledger AND p.recurring_item_id = ${item} AND p.deleted_at IS NULL ORDER BY p.date DESC, p.id DESC LIMIT 1), 0)`
 /** The ledger's items with what they need for the API; add `AND ...` for which. */
 const ITEM_SQL = `
   SELECT r.*,
@@ -143,7 +156,8 @@ const ITEM_SQL = `
     (SELECT json_group_array(p.name) FROM recurring_payees p WHERE p.item_id = r.id) AS other_payees,
     (SELECT json_group_array(p.payee_key) FROM recurring_payees p WHERE p.item_id = r.id) AS other_keys,
     (SELECT max(t.date) FROM transactions t WHERE ${ITEM_TX}) AS last_seen,
-    (SELECT t.amount_minor FROM transactions t WHERE ${ITEM_TX} AND NOT ${ONE_OFF('d.item_id = r.id', 't.id')} ORDER BY t.date DESC, t.id DESC LIMIT 1) AS last_amount
+    (SELECT t.amount_minor FROM transactions t WHERE ${ITEM_TX} AND NOT ${ONE_OFF('d.item_id = r.id', 't.id')} ORDER BY t.date DESC, t.id DESC LIMIT 1) AS last_amount,
+    ${TRANSFER_ITEM('r.id')} AS transfer
   FROM recurring_items r
   WHERE r.ledger_id = @ledger`
 
@@ -156,7 +170,7 @@ const LINKED_WITH_DUES = `
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
 
 /** A suggestion's payments, newest first: its payees' unlinked ones at about its amount, on its schedule. Not pending ones. */
-function suggestedPayments(ctx: AppContext, r: ItemRow): Array<{ id: number; date: string; amount: number }> {
+function suggestedPayments(ctx: AppContext, r: ItemRow): Array<{ id: number; date: string; amount: number; transfer: number }> {
   const item = {
     payeeKey: r.payee_key,
     expected: r.expected_amount_minor,
@@ -168,19 +182,19 @@ function suggestedPayments(ctx: AppContext, r: ItemRow): Array<{ id: number; dat
     total: r.total_payments,
   }
   return ctx.q
-    .all<{ id: number; date: string; amount: number }>(
-      `SELECT id, date, amount_minor AS amount FROM transactions
+    .all<{ id: number; date: string; amount: number; transfer: number }>(
+      `SELECT id, date, amount_minor AS amount, ${TRANSFER_SIDE('transactions')} AS transfer FROM transactions
        WHERE ledger_id = @ledger AND payee_key IN (SELECT value FROM json_each(@keys))
-         AND deleted_at IS NULL AND recurring_item_id IS NULL AND transfer_pair_id IS NULL AND transfer_account_id IS NULL AND split_of IS NULL AND status <> 'pending'
+         AND deleted_at IS NULL AND recurring_item_id IS NULL AND split_of IS NULL AND status <> 'pending'
        ORDER BY date DESC, id DESC`,
       { keys: JSON.stringify([r.payee_key, ...(JSON.parse(r.other_keys) as string[])]) },
     )
     .filter((t) => amountWithin(t.amount, r.expected_amount_minor, r.amount_tolerance_pct) && onSchedule(item, t.date))
 }
 
-function suggestedEvidence(ctx: AppContext, r: ItemRow): Pick<ItemRow, 'occurrences' | 'paid_amount' | 'last_seen' | 'last_amount'> {
+function suggestedEvidence(ctx: AppContext, r: ItemRow): Pick<ItemRow, 'occurrences' | 'paid_amount' | 'last_seen' | 'last_amount' | 'transfer'> {
   const mine = suggestedPayments(ctx, r)
-  return { occurrences: mine.length, paid_amount: mine.reduce((n, t) => n + t.amount, 0), last_seen: mine[0]?.date ?? null, last_amount: mine[0]?.amount ?? null }
+  return { occurrences: mine.length, paid_amount: mine.reduce((n, t) => n + t.amount, 0), last_seen: mine[0]?.date ?? null, last_amount: mine[0]?.amount ?? null, transfer: mine[0]?.transfer ?? 0 }
 }
 
 /**
@@ -256,6 +270,7 @@ function toDTO(ctx: AppContext, row: ItemRow, todayDate: ISODate): RecurringItem
     endDate: remaining === null ? null : remaining > 0 ? lastDue : r.last_seen,
     fullPriceMinor: r.full_price_minor,
     lastPaymentMinor: lastPayment,
+    transfer: !!r.transfer,
     instalmentService: isInstalmentService(r.payee_key),
     stopped: r.status === 'suggested' && (remaining === 0 || (r.last_seen !== null && !stillGoing(r.cadence, r.last_seen, todayDate))),
     otherPayees: (JSON.parse(r.other_payees) as string[]).sort(),
@@ -284,7 +299,7 @@ function possiblePayment(ctx: AppContext, r: ItemRow, todayDate: ISODate): Recur
   const unlinked = (from: ISODate, to: ISODate) =>
     ctx.q.all<{ id: number; date: string; payee: string; payeeKey: string; amount: number }>(
       `SELECT id, date, payee, payee_key AS payeeKey, amount_minor AS amount FROM transactions
-       WHERE ledger_id = @ledger AND deleted_at IS NULL AND recurring_item_id IS NULL AND transfer_pair_id IS NULL AND transfer_account_id IS NULL AND split_of IS NULL AND date BETWEEN @from AND @to
+       WHERE ledger_id = @ledger AND deleted_at IS NULL AND recurring_item_id IS NULL AND split_of IS NULL AND date BETWEEN @from AND @to
          AND (@account IS NULL OR account_id = @account)
          AND id NOT IN (SELECT transaction_id FROM recurring_not_payments WHERE ${THIS_ITEM('item_id')})`,
       { from, to, account: r.account_id, item: r.id },
@@ -379,7 +394,7 @@ function possiblePayment(ctx: AppContext, r: ItemRow, todayDate: ISODate): Recur
   return null
 }
 
-/** A payment to link to an item: one that isn't another item's, a transfer, or a split row (409). */
+/** A payment to link to an item: one that isn't another item's, or a split row (409). A side of a transfer can be one. */
 function paymentToLink(ctx: AppContext, txId: number) {
   const tx = ctx.q.mustGet<{
     payee: string
@@ -388,11 +403,9 @@ function paymentToLink(ctx: AppContext, txId: number) {
     accountId: number
     amount: number
     recurringItemId: number | null
-    transferPairId: number | null
     splitOf: number | null
   }>(
-    `SELECT payee, payee_key AS payeeKey, date, account_id AS accountId, amount_minor AS amount, recurring_item_id AS recurringItemId,
-       coalesce(transfer_pair_id, transfer_account_id) AS transferPairId, split_of AS splitOf
+    `SELECT payee, payee_key AS payeeKey, date, account_id AS accountId, amount_minor AS amount, recurring_item_id AS recurringItemId, split_of AS splitOf
      FROM transactions WHERE ledger_id = @ledger AND id = @id AND deleted_at IS NULL`,
     'Transaction not found',
     { id: txId },
@@ -400,7 +413,6 @@ function paymentToLink(ctx: AppContext, txId: number) {
   // A split row is its split's, never a recurring item's.
   if (tx.splitOf !== null) checkSplitEdit(ctx, splitPartOf(ctx, txId)!, { recurringItem: true })
   if (tx.recurringItemId) badRequest('That payment already belongs to a recurring item')
-  if (tx.transferPairId) badRequest('That’s a transfer, not a payment')
   return tx
 }
 
@@ -815,18 +827,19 @@ export function matchingItem(ctx: AppContext, tx: PaymentFacts): { id: number; n
 
 /**
  * Links an unlinked transaction to a matching active recurring item. Returns the item id. Not a
- * pending one, whose amount and date can still change: it's matched when it posts.
+ * pending one, whose amount and date can still change: it's matched when it posts. A side of a
+ * transfer is matched like any record.
  */
 export function matchRecurring(ctx: AppContext, txId: number): number | null {
-  const tx = ctx.q.get<PaymentFacts & { id: number; recurringItemId: number | null; transferPairId: number | null }>(
-    `SELECT id, account_id AS accountId, date, amount_minor AS amount, payee_key AS payeeKey,
-       recurring_item_id AS recurringItemId, coalesce(transfer_pair_id, transfer_account_id) AS transferPairId
+  const tx = ctx.q.get<PaymentFacts & { id: number; recurringItemId: number | null }>(
+    `SELECT id, account_id AS accountId, date, amount_minor AS amount, payee_key AS payeeKey, recurring_item_id AS recurringItemId
      FROM transactions WHERE ledger_id = @ledger AND id = @id AND deleted_at IS NULL AND split_of IS NULL AND status <> 'pending'`,
     { id: txId },
   )
-  if (!tx || tx.recurringItemId || tx.transferPairId) return null
+  if (!tx || tx.recurringItemId) return null
   const item = matchingItem(ctx, tx)
-  if (!item) return null
+  // Not one you said isn't its payment.
+  if (!item || ctx.q.pluck(`SELECT 1 FROM recurring_not_payments WHERE ${THIS_ITEM('item_id')} AND transaction_id = @tx`, { item: item.id, tx: tx.id })) return null
   ctx.q.transaction(() => {
     linkTo(ctx, item.id, tx.id)
     setNextDue(ctx, item.id, item.next)
@@ -835,6 +848,24 @@ export function matchRecurring(ctx: AppContext, txId: number): number | null {
     settleInstalments(ctx, item.id)
   })
   return item.id
+}
+
+/**
+ * After a record became a side of a transfer or stopped being one. An item it's a payment of works
+ * its payments out again: a transfer keeps its transfer category, and one that's no transfer any
+ * more takes the item's. With no item, one that fits takes it, or else takes its other side in this
+ * ledger: an item takes one record of a transfer, and none when the other side is an item's already.
+ * Nor while a side is pending: the side the app added for it is not.
+ */
+export function settleTransferSide(ctx: AppContext, txId: number): void {
+  const sides = ctx.q.all<{ id: number; itemId: number | null; pending: number }>(
+    `SELECT id, recurring_item_id AS itemId, status = 'pending' AS pending FROM transactions
+     WHERE ledger_id = @ledger AND deleted_at IS NULL AND (id = @id OR transfer_pair_id = @id) ORDER BY id = @id DESC`,
+    { id: txId },
+  )
+  const items = new Set(sides.flatMap((s) => (s.itemId ? [s.itemId] : [])))
+  for (const itemId of items) recalculateRecurring(ctx, itemId)
+  if (!items.size && !sides.some((s) => s.pending)) sides.some((s) => matchRecurring(ctx, s.id) !== null)
 }
 
 /**
@@ -880,12 +911,14 @@ function relink(ctx: AppContext, itemId: number, opts: { keepNextDue?: boolean; 
     { ...forItem, key: item.payeeKey },
   )
   const keys = [item.payeeKey, ...ctx.q.column<string>(`SELECT payee_key FROM recurring_payees WHERE ${THIS_ITEM('item_id')}`, forItem)]
-  // Its payees' payments: linked to it, or to nothing yet.
+  // Its payees' payments: linked to it, or to nothing yet. Not a side of a transfer whose other side is an item's payment.
   const txs = ctx.q.all<{ id: number; date: string; amount: number; payeeKey: string; accountId: number; itemId: number | null; pending: number }>(
     `SELECT id, date, amount_minor AS amount, payee_key AS payeeKey, account_id AS accountId, recurring_item_id AS itemId, status = 'pending' AS pending FROM transactions
-     WHERE ledger_id = @ledger AND deleted_at IS NULL AND transfer_pair_id IS NULL AND transfer_account_id IS NULL AND split_of IS NULL AND (recurring_item_id IS NULL OR recurring_item_id = @item)
+     WHERE ledger_id = @ledger AND deleted_at IS NULL AND split_of IS NULL AND (recurring_item_id IS NULL OR recurring_item_id = @item)
        AND payee_key IN (SELECT value FROM json_each(@keys))
        AND id NOT IN (SELECT transaction_id FROM recurring_not_payments WHERE ${THIS_ITEM('item_id')})
+       AND (recurring_item_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM transactions o
+         WHERE o.ledger_id = @ledger AND o.id = transactions.transfer_pair_id AND o.recurring_item_id IS NOT NULL AND o.deleted_at IS NULL))
      ORDER BY date, id`,
     { ...forItem, keys: JSON.stringify(keys) },
   )
@@ -1008,7 +1041,7 @@ function duesCovering(item: Scheduled & { nextDueDate: string }, from: ISODate, 
   return out
 }
 
-/** Takes a payment off its recurring item. The item's category comes off too: it's uncategorized (and so are its refunds). */
+/** Takes a payment off its recurring item. The item's category comes off too: it's uncategorized (and so are its refunds). A transfer's side keeps its transfer category. */
 function unlinkPayment(ctx: AppContext, itemId: number, txId: number) {
   const itemCategory = itemCategoryOf(ctx, itemId)
   const tx = ctx.q.get<{ categoryId: number | null; source: string | null }>(
@@ -1024,11 +1057,11 @@ function itemCategoryOf(ctx: AppContext, itemId: number): number | null {
   return ctx.q.pluck<number | null>('SELECT category_id FROM recurring_items WHERE ledger_id = @ledger AND id = @id', { id: itemId }) ?? null
 }
 
-/** Leaves a payment uncategorized (and so its refunds). Not one split into categories: its parts say what it is. */
+/** Leaves a payment uncategorized (and so its refunds). Not one split into categories: its parts say what it is. Nor a side of a transfer: its category is the transfer's. */
 function clearCategory(ctx: AppContext, txId: number) {
   ctx.q.run(
     `UPDATE transactions SET category_id = NULL, category_source = NULL, category_confidence = NULL, needs_review = 0, updated_at = ${NOW}
-     WHERE ledger_id = @ledger AND id = @id AND ${noParts('transactions')}`,
+     WHERE ledger_id = @ledger AND id = @id AND ${noParts('transactions')} AND NOT ${TRANSFER_SIDE('transactions')}`,
     { id: txId },
   )
 }
@@ -1065,7 +1098,7 @@ export function paidOff(ctx: AppContext, id: number) {
 
 /**
  * A recurring item's payments share one category: setting it on one of them (or none) sets it on the
- * item and on all the others.
+ * item and on all the others. Not its payments that are transfers: they keep their transfer category.
  */
 export function setItemCategory(ctx: AppContext, itemId: number, categoryId: number | null) {
   ctx.q.run('UPDATE recurring_items SET category_id = @category WHERE ledger_id = @ledger AND id = @item', { category: categoryId, item: itemId })
@@ -1080,14 +1113,16 @@ export function setItemCategory(ctx: AppContext, itemId: number, categoryId: num
 /**
  * An item's category is on all its payments: set when they're linked and whenever it changes, over
  * a payee's, AI's or one set by hand. Their refunds follow them. An item without one leaves them be,
- * and a payment split into categories keeps its parts: the item's category isn't put on it. Nor is
- * a transfer category (an item from before may have one): a payment has no other side.
+ * and a payment split into categories keeps its parts: the item's category isn't put on it, nor on
+ * a side of a transfer, which keeps its transfer category. Nor is a transfer category put on any
+ * (an item from before may have one): only a transfer has one.
  */
 function applyItemCategory(ctx: AppContext, itemId: number) {
   const categoryId = itemCategoryOf(ctx, itemId)
   if (!categoryId || ctx.q.pluck('SELECT 1 FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1 AND id = ?', categoryId)) return
   const ids = ctx.q.column<number>(
-    `SELECT id FROM transactions WHERE ledger_id = @ledger AND recurring_item_id = @item AND (category_id IS NOT @category OR needs_review = 1) AND ${noParts('transactions')}`,
+    `SELECT id FROM transactions WHERE ledger_id = @ledger AND recurring_item_id = @item AND (category_id IS NOT @category OR needs_review = 1) AND ${noParts('transactions')}
+       AND NOT ${TRANSFER_SIDE('transactions')}`,
     { item: itemId, category: categoryId },
   )
   for (const id of ids) {
@@ -1174,7 +1209,7 @@ function checkFullPrice(fullPrice: number | null | undefined, plan: { total: num
 
 /**
  * The account and category an item is given are the ledger's (an archived one is fine: it's the item's already).
- * Not a transfer category: a payment has no other side, and a transfer is no item's payment.
+ * Not a transfer category: a payment that is a transfer has its own, and the item's is for the others.
  */
 function checkReferences(ctx: AppContext, input: { accountId?: number | null; categoryId?: number | null }) {
   if (input.accountId != null && !ctx.q.get('SELECT 1 FROM ledger_accounts WHERE ledger_id = @ledger AND id = @id', { id: input.accountId })) {
@@ -1352,6 +1387,9 @@ interface DetectRow {
   categoryId: number | null
   accountId: number
   recurringItemId: number | null
+  /** A side of a transfer, and its other account when this ledger has it. */
+  transfer: number
+  otherAccount: string | null
 }
 
 /**
@@ -1364,15 +1402,23 @@ interface DetectRow {
  * subscription, say) don't matter, unless payments of that amount are as common between the windows as
  * in them (a coffee you buy every few days isn't a schedule). Payments that already belong to an item, or
  * match one in any status (a dismissed one too), are skipped, and so are pending ones.
+ *
+ * Transfers are read too, paired or waiting, from one side only: the money out side, or the side this
+ * ledger holds when the other isn't in it, and not when the other side is an item's payment. So a transfer gives one suggestion at most. One made from
+ * transfers has no category, and entered transfers with one other account are named as their rows
+ * are ("Transfer to Savings").
  */
 export function detectRecurring(ctx: AppContext): { created: number } {
   const { priceVariationPct: pct, dateVariationDays: days } = recurringDetection(ctx.app)
   const todayDate = today(ctx)
   const rows = ctx.q.all<DetectRow>(
     `SELECT t.id, t.payee_key AS payeeKey, t.payee, t.date, t.amount_minor AS amount, t.category_id AS categoryId,
-       t.account_id AS accountId, t.recurring_item_id AS recurringItemId
+       t.account_id AS accountId, t.recurring_item_id AS recurringItemId, ${TRANSFER_SIDE('t')} AS transfer,
+       (SELECT a.name FROM ledger_accounts a WHERE a.ledger_id = t.ledger_id AND a.id = coalesce(o.account_id, t.transfer_account_id)) AS otherAccount
      FROM transactions t LEFT JOIN ledger_categories c ON c.id = t.category_id AND c.ledger_id = t.ledger_id
-     WHERE t.ledger_id = @ledger AND ${COUNTABLE}
+       LEFT JOIN transactions o ON o.id = t.transfer_pair_id AND o.ledger_id = t.ledger_id
+     WHERE t.ledger_id = @ledger
+       AND ((${COUNTABLE}) OR (${TRANSFER_SIDE('t')} AND t.deleted_at IS NULL AND t.not_counted = 0 AND t.transfer_hint = 0 AND (t.amount_minor < 0 OR o.id IS NULL) AND o.recurring_item_id IS NULL))
        AND t.date <= @today AND t.payee_key <> '' AND t.amount_minor <> 0 AND t.status <> 'pending'
      ORDER BY t.payee_key, t.date, t.id`,
     { today: todayDate },
@@ -1553,11 +1599,15 @@ export function detectRecurring(ctx: AppContext): { created: number } {
         const all = finished ? [...series, finished.last] : series
         // Paid from more than one account: from any.
         const accountId = all.every((t) => t.accountId === anchor.accountId) ? anchor.accountId : null
+        // Entered transfers with one other account are called what their rows are.
+        const other = all.every((t) => t.transfer && t.otherAccount === anchor.otherAccount) ? (anchor.otherAccount ?? undefined) : undefined
+        const called = transferNaming(payeeNameOf(ctx, anchor.payee), anchor.payee, amount, other).name
         const itemId = insert({
           payee,
-          title: store,
+          title: store ?? (called !== payee ? called : null),
           payeeKey: anchor.payeeKey,
-          category: anchor.categoryId ?? series.find((t) => t.categoryId)?.categoryId ?? null,
+          // A transfer's category is its own, never the item's.
+          category: [anchor, ...series].find((t) => t.categoryId && !t.transfer)?.categoryId ?? null,
           account: accountId,
           expected: amount,
           tolerance: finished?.tolerance ?? pct,
@@ -1743,6 +1793,8 @@ export function upcomingPayments(ctx: AppContext, days = 30): UpcomingPayment[] 
         categoryId: item.categoryId,
         accountId: item.accountId,
         overdue: due < todayDate,
+        // A plan stays a plan: its dues count, transfers or not.
+        transfer: item.transfer && item.totalPayments === null,
         paymentNumber: item.totalPayments === null ? null : item.paidPayments + i + 1,
         totalPayments: item.totalPayments,
       })

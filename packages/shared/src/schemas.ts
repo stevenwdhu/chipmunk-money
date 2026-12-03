@@ -338,7 +338,7 @@ export const transactionUpdateSchema = z.object({
     .nullable()
     .optional()
     .describe(
-      'A recurring item: adds it to the item as one of its payments, whatever its amount, as POST /recurring/{id}/add-payment does (from another item, it moves). It takes the item’s category, and `categoryId` is then left aside (one split into categories keeps its parts and its category). Refused (400, and nothing changes) when the item is a suggestion not confirmed yet, the transaction is on another account than the item’s, is money in for an item that’s money out (or the other way), is a transfer, or a plan has all its payments. null: takes it off its item, which doesn’t take it back.',
+      'A recurring item: adds it to the item as one of its payments, whatever its amount, as POST /recurring/{id}/add-payment does (from another item, it moves). It takes the item’s category, and `categoryId` is then left aside (one split into categories keeps its parts and its category). Refused (400, and nothing changes) when the item is a suggestion not confirmed yet, the transaction is on another account than the item’s, is money in for an item that’s money out (or the other way), or a plan has all its payments. A side of a transfer can be an item’s payment: it stays a transfer and keeps its transfer category. null: takes it off its item, which doesn’t take it back.',
     ),
   parts: partsInput.optional().describe('Splits it into categories, as PUT /transactions/{id}/parts does, after the other changes (so the parts add up to a new `amountMinor`): `categoryId` is then left aside. Left out, a split stays, and its largest part takes a change of amount.'),
   transferPairId: id
@@ -355,7 +355,7 @@ export const transactionUpdateSchema = z.object({
     .nullable()
     .optional()
     .describe(
-      'An account of the ledger: makes it a transfer with that account, or changes the account, as when one is created. null: the same as `transferPairId: null`, no other account any more. When the other side changes, the old one is deleted when the app added it for the transfer, and any other record stays. Refused (400 or 409, and nothing changes) for a refund or payback that’s linked, a payment of a recurring item, or part of a payment split between ledgers. A split into categories is undone. An account of another ledger needs `transferPairId` with it (400 otherwise).',
+      'An account of the ledger: makes it a transfer with that account, or changes the account, as when one is created. null: the same as `transferPairId: null`, no other account any more. When the other side changes, the old one is deleted when the app added it for the transfer, and any other record stays. Refused (400 or 409, and nothing changes) for a refund or payback that’s linked, or part of a payment split between ledgers. A payment of a recurring item stays its payment. A split into categories is undone. An account of another ledger needs `transferPairId` with it (400 otherwise).',
     ),
   transferFeeMinor: feeMinor
     .optional()

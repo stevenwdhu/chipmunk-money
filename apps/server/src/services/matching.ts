@@ -3,6 +3,7 @@ import { HELD_FOR_REVIEW } from './categorize'
 import { noParts } from './category-splits'
 import type { AppContext } from './context'
 import { releaseTransactionLinks } from './links'
+import { settleTransferSide, TRANSFER_SIDE } from './recurring'
 import { today } from './settings'
 
 /** How far back a refund looks for the purchase it refunds. */
@@ -90,9 +91,10 @@ const SELECT = `SELECT t.id, t.account_id AS accountId, a.type AS accountType, t
 
 /**
  * A withdrawal that could have paid a card: not already a transfer or split into categories, not
- * held by a review rule, and categorized by the app, or in a transfer category.
+ * held by a review rule, and categorized by the app (its recurring item's category is the app's
+ * too: ITEM_ALLOWS says which items' payments, and not one left by an item that was deleted), or in a transfer category.
  */
-const APP_FILED = `(t.category_source IS NULL OR t.category_source IN ('history', 'ai', 'rule') OR ${MOVES_MONEY})`
+const APP_FILED = `(t.category_source IS NULL OR t.category_source IN ('history', 'ai', 'rule') OR (t.category_source = 'recurring' AND t.recurring_item_id IS NOT NULL) OR ${MOVES_MONEY})`
 const COULD_PAY = `t.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND ${noParts('t')} AND ${APP_FILED} AND NOT ${HELD_FOR_REVIEW('t')}`
 
 const sameMerchant = (a: string, b: string) => a === b || payeeSimilarity(a, b) >= SAME_MERCHANT
@@ -168,7 +170,7 @@ function matchCards(ctx: AppContext, since: string): MatchResult {
     )
   const withdrawals = (...params: unknown[]) =>
     ctx.q.all<Row>(
-      `${SELECT} AND ${COULD_PAY} AND t.transfer_account_id IS NULL AND t.amount_minor = ? AND t.account_id != ? AND a.type IN (${PAYS_CARDS.map(() => '?').join(', ')})
+      `${SELECT} AND ${COULD_PAY} AND ${ITEM_ALLOWS('t')} AND t.transfer_account_id IS NULL AND t.amount_minor = ? AND t.account_id != ? AND a.type IN (${PAYS_CARDS.map(() => '?').join(', ')})
          AND t.date BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM transfer_rejections r WHERE r.in_id = ? AND r.out_id = t.id)`,
       ...params,
     )
@@ -192,6 +194,8 @@ function matchCards(ctx: AppContext, since: string): MatchResult {
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND ledger_id = @ledger`,
       id,
     )
+  // The money in side too: an ordinary item's payment is never paired by the app.
+  const itemAllows = (id: number) => !!ctx.q.pluck(`SELECT 1 FROM transactions t WHERE t.ledger_id = @ledger AND t.id = ? AND ${ITEM_ALLOWS('t')}`, id)
   const paymentCategory = transferCategoryId(ctx, 'credit')
   const shared = new Map<number, boolean>()
   /**
@@ -242,6 +246,7 @@ function matchCards(ctx: AppContext, since: string): MatchResult {
         }
         continue
       }
+      if (!itemAllows(c.id)) continue
       const withdrawal = withdrawals(-c.amount, c.accountId, ...PAYS_CARDS, addDays(c.date, -PAYMENT_DAYS), addDays(c.date, PAYMENT_DAYS), c.id)
         .filter((w) => !paired.has(w.id) && !isPersonTransfer(w.payee))
         .sort((a, b) => Math.abs(daysBetween(a.date, c.date)) - Math.abs(daysBetween(b.date, c.date)) || a.id - b.id)[0]
@@ -251,6 +256,7 @@ function matchCards(ctx: AppContext, since: string): MatchResult {
         const category = { categoryId, source: categoryId ? 'rule' : null }
         setPayment({ id: c.id, pair: withdrawal.id, ...(c.open ? category : { categoryId, source: c.source }) })
         setPayment({ id: withdrawal.id, pair: c.id, ...category })
+        settleTransferSide(ctx, c.id)
         paired.add(withdrawal.id)
         result.transfers++
       } else if (c.open && !c.hint && !c.filed) {
@@ -267,11 +273,18 @@ function matchCards(ctx: AppContext, since: string): MatchResult {
 const TRANSFER_AMOUNT = (t: string) =>
   `(CASE WHEN ${t}.amount_minor < 0 THEN -${t}.amount_minor - ${t}.transfer_fee_minor + ${t}.transfer_discount_minor
      ELSE ${t}.amount_minor + ${t}.transfer_fee_minor - ${t}.transfer_discount_minor END)`
-/** Not a refund or payback, nor paid back by one, not a recurring item's payment, and not part of a payment split between ledgers. */
+/** Not a refund or payback, nor paid back by one, and not part of a payment split between ledgers. A recurring item's payment is free to be chosen by hand (ITEM_ALLOWS for the app). */
 const FREE = (t: string) =>
   `NOT EXISTS (SELECT 1 FROM transaction_links l WHERE l.money_in_id = ${t}.id) AND NOT EXISTS (SELECT 1 FROM transaction_links l WHERE l.money_out_id = ${t}.id)
-   AND ${t}.recurring_item_id IS NULL
    AND ${t}.split_of IS NULL AND NOT EXISTS (SELECT 1 FROM transactions g WHERE g.ledger_id = ${t}.ledger_id AND g.split_of = ${t}.id)`
+/**
+ * What the app pairs by itself: no recurring item's payment, but one of an item that has a transfer
+ * among its other payments. Not only its newest: several may wait for their other sides at once.
+ * A Netflix payment is never paired by itself.
+ */
+const ITEM_ALLOWS = (t: string) =>
+  `(${t}.recurring_item_id IS NULL OR EXISTS (SELECT 1 FROM transactions p
+     WHERE p.ledger_id = @ledger AND p.recurring_item_id = ${t}.recurring_item_id AND p.deleted_at IS NULL AND p.id <> ${t}.id AND ${TRANSFER_SIDE('p')}))`
 /** `t` and `o` are within 5 days of each other, and you never said the two aren't a transfer. */
 const NEAR = (t: string, o: string) =>
   `${t}.date BETWEEN date(${o}.date, '-${PAYMENT_DAYS} days') AND date(${o}.date, '+${PAYMENT_DAYS} days')
@@ -298,8 +311,8 @@ export function transferCategoryId(ctx: AppContext, targetType?: string): number
  * A transfer that names its other account (transfer_account_id) and has no other side yet looks
  * for it there, and bonds with it. The row that fits: not deleted, not a transfer's side already,
  * the other direction, the same transfer amount (its own fee and discount counted, or
- * `pair`'s when given, which it then takes), within 5 days, not split, linked or a recurring
- * item's payment, not named for another account, never said not to be this one's other side, not
+ * `pair`'s when given, which it then takes), within 5 days, not split or linked, no recurring
+ * item's payment but a transfer item's (ITEM_ALLOWS), not named for another account, never said not to be this one's other side, not
  * held by a review rule, and not in a spending or income category you chose (COULD_PAY). The nearest date first, then the
  * lowest id. Both sides name each other's account, and take the ledger's transfer category as
  * yours ("Credit card payment" when a credit card receives) unless one is in a transfer category
@@ -311,7 +324,7 @@ export function bondNamed(ctx: AppContext, id: number, pair: { feeMinor?: number
   const pairId = ctx.q.pluck<number>(
     `SELECT t.id FROM transactions t JOIN transactions r ON r.id = @id AND r.ledger_id = t.ledger_id
      WHERE t.ledger_id = @ledger AND r.deleted_at IS NULL AND r.transfer_pair_id IS NULL AND t.account_id = r.transfer_account_id
-       AND ${COULD_PAY} AND ${FREE('t')} AND ${NAMED_FOR('t', 'r')} AND ${NEAR('t', 'r')}
+       AND ${COULD_PAY} AND ${FREE('t')} AND ${ITEM_ALLOWS('t')} AND ${NAMED_FOR('t', 'r')} AND ${NEAR('t', 'r')}
        AND ((t.amount_minor > 0 AND r.amount_minor < 0) OR (t.amount_minor < 0 AND r.amount_minor > 0))
        AND ${TRANSFER_AMOUNT('r')} = CASE WHEN t.amount_minor < 0 THEN -t.amount_minor - coalesce(@fee, t.transfer_fee_minor) + coalesce(@discount, t.transfer_discount_minor)
          ELSE t.amount_minor + coalesce(@fee, t.transfer_fee_minor) - coalesce(@discount, t.transfer_discount_minor) END
@@ -353,7 +366,7 @@ export interface TransferCandidateQuery {
 
 /**
  * The rows a person may choose as a transfer's other side, in the other account: what bondNamed
- * picks from, but within 31 days, in any category, and whatever was said before of the pair.
+ * picks from, but within 31 days, in any category, any recurring item's payment too, and whatever was said before of the pair.
  * `auto` is the one the app would pick by itself, `current` the present other side: always one of
  * them, whatever is typed, as it follows or keeps the bank's total. What was said before of a pair
  * counts for `auto` only while the transaction names that account (makeTransfer forgets it when
@@ -367,7 +380,7 @@ export function transferCandidates(ctx: AppContext, q: TransferCandidateQuery, o
            ELSE t.amount_minor + coalesce(@fee, t.transfer_fee_minor) - coalesce(@discount, t.transfer_discount_minor) END`
   const rows = ctx.q.all<{ id: number; fits: number; current: number; exact: number }>(
     `SELECT t.id, t.transfer_pair_id IS NOT NULL AS current, (t.transfer_pair_id IS NOT NULL OR @amount = ${amount}) AS exact,
-       (${APP_FILED} AND NOT ${HELD_FOR_REVIEW('t')} AND julianday(t.date) BETWEEN julianday(@date) - ${PAYMENT_DAYS} AND julianday(@date) + ${PAYMENT_DAYS}
+       (${APP_FILED} AND ${ITEM_ALLOWS('t')} AND NOT ${HELD_FOR_REVIEW('t')} AND julianday(t.date) BETWEEN julianday(@date) - ${PAYMENT_DAYS} AND julianday(@date) + ${PAYMENT_DAYS}
          AND ((SELECT r.transfer_account_id FROM transactions r WHERE r.ledger_id = @ledger AND r.id = @exceptId) IS NOT @accountId
            OR (NOT EXISTS (SELECT 1 FROM transfer_rejections x WHERE x.in_id = t.id AND x.out_id = @exceptId)
              AND NOT EXISTS (SELECT 1 FROM transfer_rejections x WHERE x.out_id = t.id AND x.in_id = @exceptId)))) AS fits
@@ -403,6 +416,7 @@ export function transferCandidates(ctx: AppContext, q: TransferCandidateQuery, o
  * rule's). Neither looks like a transfer any more: it is one (transfer_hint). `added`: the app made
  * `pairId` for this transfer just now. Otherwise both rows were there already, and the pair is
  * marked as linked (transfer_linked), which is what makes it a matched transfer and not an entered one.
+ * A recurring item one side is a payment of keeps it, and with none an item that fits takes one side (settleTransferSide).
  */
 export function bond(ctx: AppContext, id: number, pairId: number, opts: { named: boolean; added?: boolean }) {
   const receives = ctx.q.pluck<string>(
@@ -430,6 +444,7 @@ export function bond(ctx: AppContext, id: number, pairId: number, opts: { named:
       )
     }
   }
+  settleTransferSide(ctx, id)
 }
 
 /** Puts a transfer in `categoryId` as yours, unless it's already in a transfer category. */
@@ -467,7 +482,7 @@ export function followBankSide(ctx: AppContext, id: number) {
  * category), free to be a transfer's side, and not held by a review rule.
  */
 const CALLED_TRANSFER = (t: string) =>
-  `${t}.deleted_at IS NULL AND ${t}.transfer_pair_id IS NULL AND ${t}.origin IN ('sync', 'import') AND ${FREE(t)} AND ${noParts(t)} AND NOT ${HELD_FOR_REVIEW(t)}
+  `${t}.deleted_at IS NULL AND ${t}.transfer_pair_id IS NULL AND ${t}.origin IN ('sync', 'import') AND ${FREE(t)} AND ${ITEM_ALLOWS(t)} AND ${noParts(t)} AND NOT ${HELD_FOR_REVIEW(t)}
    AND (${t}.transfer_hint = 1 OR ${t}.category_id IN (SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1))`
 
 /**

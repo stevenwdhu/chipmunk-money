@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addDays, addMonthsToDate, recurringCreateSchema, transactionCreateSchema } from '@chipmunk/shared'
+import { addDays, addMonthsToDate, filterSchema, recurringCreateSchema, transactionCreateSchema, transferCandidatesQuerySchema } from '@chipmunk/shared'
 import { categoryId, makeAccount, testContext, testLedger, testStorage } from '../test/helpers'
 import type { AppContext } from './context'
 import {
@@ -17,8 +17,10 @@ import {
   updateRecurring,
   upcomingPayments,
 } from './recurring'
+import { matchTransactions } from './matching'
 import { setAppSetting } from './settings'
-import { createTransaction, deleteTransaction, getTransaction, listTransactions, recurringPaymentCandidates, restoreTransaction, updateTransaction } from './transactions'
+import { periodSummary } from './reports'
+import { createTransaction, deleteTransaction, getTransaction, listTransactions, listTransferCandidates, recurringPaymentCandidates, restoreTransaction, updateTransaction } from './transactions'
 
 const tx = (input: Record<string, unknown>) => transactionCreateSchema.parse(input)
 
@@ -1142,3 +1144,208 @@ function detectAnd(ctx: AppContext) {
   detectRecurring(ctx)
   return ctx
 }
+
+/** Transfers as recurring items (.claude/plans/recurring-transfers.md): chequing, a cash account (no bank, so the app adds the other side) and a card. */
+describe('a transfer as a recurring item’s payment', () => {
+  function world() {
+    const ctx = testContext({ now: '2026-09-25T12:00:00Z' })
+    const [chequing, cash, card] = [makeAccount(ctx, 'Chequing', 'chequing', 500_000), makeAccount(ctx, 'Cash', 'cash'), makeAccount(ctx, 'Visa', 'credit')]
+    const create = (input: Record<string, unknown>, origin: 'manual' | 'sync' = 'manual') =>
+      createTransaction(ctx, tx({ accountId: chequing, payee: 'Transfer', ...input }), { useAi: false, origin, suggestion: null })
+    const item = (input: Record<string, unknown>) => createRecurring(ctx, recurringCreateSchema.parse({ expectedAmountMinor: -20_000, cadence: 'monthly', anchorDate: '2026-08-20', ...input }))
+    const get = (id: number) => getTransaction(ctx, id)
+    return { ctx, chequing, cash, card, create, item, get, transfer: categoryId(ctx, 'Transfer'), groceries: categoryId(ctx, 'Groceries') }
+  }
+
+  it('takes a transfer added by hand, which stays a transfer, and the next entered transfer that fits by itself', async () => {
+    const w = world()
+    const saving = w.item({ name: 'Saving', payee: 'Transfer', accountId: w.chequing, categoryId: w.groceries })
+    const first = await w.create({ date: '2026-08-20', amountMinor: -20_000, payee: 'Move money', transferAccountId: w.cash })
+    expect(first).toMatchObject({ recurringItemId: null, categoryId: w.transfer })
+    expect(getRecurring(w.ctx, saving.id).transfer).toBe(false)
+    expect(recurringPaymentCandidates(w.ctx, saving.id, {}).map((c) => c.transaction.id)).toEqual([first.id])
+
+    expect(addPayment(w.ctx, saving.id, first.id)).toMatchObject({ occurrences: 1, transfer: true, categoryId: w.groceries, nextDueDate: '2026-09-20' })
+    // Its transfer category stays, the item's isn't put on it, and its other side is nothing to the item.
+    expect(w.get(first.id)).toMatchObject({ recurringItemId: saving.id, transferPairId: first.transferPairId, categoryId: w.transfer, name: 'Saving' })
+    expect(w.get(first.transferPairId!)).toMatchObject({ recurringItemId: null, categoryId: w.transfer, name: null })
+    expect(upcomingPayments(w.ctx).map((u) => [u.dueDate, u.transfer])).toEqual([['2026-09-20', true], ['2026-10-20', true]])
+
+    // Entered from the cash side: the item takes the record that fits it, the one out of chequing.
+    const next = await w.create({ accountId: w.cash, date: '2026-09-20', amountMinor: 20_000, transferAccountId: w.chequing })
+    expect(next).toMatchObject({ recurringItemId: null, categoryId: w.transfer })
+    expect(w.get(next.transferPairId!)).toMatchObject({ recurringItemId: saving.id, accountId: w.chequing, categoryId: w.transfer })
+    expect(getRecurring(w.ctx, saving.id)).toMatchObject({ occurrences: 2, transfer: true, nextDueDate: '2026-10-20' })
+
+    // The name is the item's on its payment only: naming either side leaves the other side its own.
+    updateTransaction(w.ctx, next.transferPairId!, { name: 'Rainy day' })
+    expect(getRecurring(w.ctx, saving.id).name).toBe('Rainy day')
+    expect(w.get(next.id).name).toBeNull()
+    updateTransaction(w.ctx, next.id, { name: 'Into cash' })
+    expect(getRecurring(w.ctx, saving.id).name).toBe('Rainy day')
+    expect(w.get(next.transferPairId!).name).toBe('Rainy day')
+
+    // A transfer is never spending, an item's payment or not, and the recurring filter doesn't bring one in.
+    expect(periodSummary(w.ctx, '2026-08-01', '2026-09-30')).toMatchObject({ spentMinor: 0, incomeMinor: 0 })
+    expect(periodSummary(w.ctx, '2026-08-01', '2026-09-30', filterSchema.parse({ spending: { only: [{ field: 'recurring', ids: 'any' }] } })).spentMinor).toBe(0)
+  })
+
+  it('pairs a transfer item’s payment with its other side by itself, and leaves any other item’s payment alone', async () => {
+    const w = world()
+    const saving = w.item({ name: 'Saving', payee: 'TFR SAVINGS', anchorDate: '2026-07-20' })
+    const netflix = w.item({ payee: 'Netflix', expectedAmountMinor: -1_500, anchorDate: '2026-09-20' })
+    const arrives = (date: string, amountMinor = 20_000) => w.create({ accountId: w.cash, date, amountMinor, payee: 'FROM CHQ' }, 'sync')
+    const leaves = (date: string) => w.create({ date, amountMinor: -20_000, payee: 'TFR SAVINGS' }, 'sync')
+
+    // Its first two payments are made transfers by hand, choosing each one's other side: they stay its payments.
+    for (const date of ['2026-07-20', '2026-08-20']) {
+      const [out, into] = [await leaves(date), await arrives(date)]
+      expect(out.recurringItemId).toBe(saving.id)
+      expect(updateTransaction(w.ctx, into.id, { transferPairId: out.id })).toMatchObject({ transferPairId: out.id, recurringItemId: null })
+      expect(w.get(out.id)).toMatchObject({ recurringItemId: saving.id, transferPairId: into.id, categoryId: w.transfer })
+    }
+    expect(getRecurring(w.ctx, saving.id)).toMatchObject({ occurrences: 2, transfer: true })
+
+    // The next one from the bank joins it, and the app pairs it with the record named for its account.
+    const out = await leaves('2026-09-20')
+    expect(out).toMatchObject({ recurringItemId: saving.id, transferPairId: null })
+    const into = await arrives('2026-09-21')
+    const query = transferCandidatesQuerySchema.parse({ accountId: w.chequing, ownAccountId: w.cash, amountMinor: 20_000, side: 'out', date: '2026-09-21', exceptId: into.id })
+    expect(listTransferCandidates(w.ctx, query).map((c) => [c.transaction.id, c.auto])).toEqual([[out.id, true]])
+    expect(updateTransaction(w.ctx, into.id, { transferAccountId: w.chequing })).toMatchObject({ transferPairId: out.id })
+    expect(w.get(out.id)).toMatchObject({ recurringItemId: saving.id, transferPairId: into.id, categoryId: w.transfer })
+    expect(getRecurring(w.ctx, saving.id)).toMatchObject({ occurrences: 3, transfer: true })
+
+    // A Netflix payment of the same amount is offered to choose, never picked: the app adds a record instead.
+    const bill = await w.create({ date: '2026-09-20', amountMinor: -1_500, payee: 'Netflix' }, 'sync')
+    expect(bill.recurringItemId).toBe(netflix.id)
+    const cashIn = await arrives('2026-09-20', 1_500)
+    expect(listTransferCandidates(w.ctx, { ...query, amountMinor: 1_500, date: '2026-09-20', exceptId: cashIn.id }).map((c) => [c.transaction.id, c.auto])).toEqual([[bill.id, false]])
+    const made = updateTransaction(w.ctx, cashIn.id, { transferAccountId: w.chequing })
+    expect(made.transferPairId).not.toBe(bill.id)
+    expect(w.get(bill.id)).toMatchObject({ transferPairId: null, recurringItemId: netflix.id })
+    // Nor is it the withdrawal that paid a card.
+    const paid = await w.create({ accountId: w.card, date: '2026-09-21', amountMinor: 1_500, payee: 'PAYMENT THANK YOU' }, 'sync')
+    matchTransactions(w.ctx)
+    expect(w.get(bill.id).transferPairId).toBeNull()
+    // By hand it can be.
+    expect(updateTransaction(w.ctx, paid.id, { transferPairId: bill.id })).toMatchObject({ transferPairId: bill.id })
+    expect(w.get(bill.id)).toMatchObject({ transferPairId: paid.id, recurringItemId: netflix.id })
+  })
+
+  it('keeps a payment made a transfer by hand, with the item’s category on its other payments only, and gives it back when the transfer ends', async () => {
+    const w = world()
+    const phones = categoryId(w.ctx, 'Phones')
+    const rent = w.item({ name: 'Rent', payee: 'Landlord', categoryId: w.groceries, anchorDate: '2026-08-20' })
+    const [aug, sep] = [await w.create({ date: '2026-08-20', amountMinor: -20_000, payee: 'Landlord' }), await w.create({ date: '2026-09-20', amountMinor: -20_000, payee: 'Landlord' })]
+    expect([aug, sep].map((t) => [t.recurringItemId, w.get(t.id).categoryId])).toEqual(Array(2).fill([rent.id, w.groceries]))
+
+    const made = updateTransaction(w.ctx, sep.id, { transferAccountId: w.cash })
+    expect(made).toMatchObject({ recurringItemId: rent.id, categoryId: w.transfer, transferAccountId: w.cash })
+    expect(w.get(made.transferPairId!).recurringItemId).toBeNull()
+    expect(getRecurring(w.ctx, rent.id)).toMatchObject({ occurrences: 2, transfer: true, categoryId: w.groceries })
+
+    // The item's category is for its payments that aren't transfers, and a transfer's category is never the item's.
+    updateRecurring(w.ctx, rent.id, { categoryId: phones })
+    expect([w.get(aug.id).categoryId, w.get(sep.id).categoryId]).toEqual([phones, w.transfer])
+    const cardPayment = categoryId(w.ctx, 'Credit card payment')
+    expect(updateTransaction(w.ctx, sep.id, { categoryId: cardPayment }).categoryId).toBe(cardPayment)
+    expect(getRecurring(w.ctx, rent.id).categoryId).toBe(phones)
+    // No category for the item and its payments, set on one of them: the transfer keeps its own.
+    updateTransaction(w.ctx, aug.id, { categoryId: null })
+    expect([getRecurring(w.ctx, rent.id).categoryId, w.get(aug.id).categoryId, w.get(sep.id).categoryId]).toEqual([null, null, cardPayment])
+    updateRecurring(w.ctx, rent.id, { categoryId: phones })
+
+    // No transfer any more: still the item's payment, with the item's category as any payment of it.
+    expect(updateTransaction(w.ctx, sep.id, { transferAccountId: null })).toMatchObject({ recurringItemId: rent.id, transferPairId: null, categoryId: phones, categorySource: 'recurring' })
+    expect(getRecurring(w.ctx, rent.id)).toMatchObject({ occurrences: 2, transfer: false })
+    // Taken off the item as a transfer, it keeps its transfer category.
+    updateTransaction(w.ctx, sep.id, { transferAccountId: w.cash })
+    expect(notItsPayment(w.ctx, rent.id, sep.id)).toMatchObject({ occurrences: 1, transfer: false })
+    expect(w.get(sep.id)).toMatchObject({ recurringItemId: null, categoryId: w.transfer, transferAccountId: w.cash })
+  })
+
+  it('keeps an instalment plan paid by transfers a plan, its dues not marked as transfers', async () => {
+    const w = world()
+    const plan = w.item({ name: 'Loan', payee: 'Lender', totalPayments: 6, anchorDate: '2026-08-20' })
+    const aug = await w.create({ date: '2026-08-20', amountMinor: -20_000, payee: 'Lender' })
+    updateTransaction(w.ctx, aug.id, { transferAccountId: w.cash })
+    expect(getRecurring(w.ctx, plan.id)).toMatchObject({ transfer: true, paidPayments: 1 })
+    expect(upcomingPayments(w.ctx).map((u) => [u.dueDate, u.transfer])).toEqual([['2026-09-20', false], ['2026-10-20', false]])
+  })
+
+  it('suggests monthly transfers between two accounts once, from the money out side, with no category', async () => {
+    const w = world()
+    const outs: number[] = []
+    for (const date of ['2026-06-20', '2026-07-20', '2026-08-20', '2026-09-20']) outs.push((await w.create({ date, amountMinor: -20_000, transferAccountId: w.cash })).id)
+    expect(detectRecurring(w.ctx).created).toBe(1)
+    const [found] = listRecurring(w.ctx, 'suggested')
+    expect(found).toMatchObject({ name: 'Transfer to Cash', payee: 'Transfer', expectedAmountMinor: -20_000, cadence: 'monthly', categoryId: null, accountId: w.chequing, occurrences: 4, transfer: true })
+    expect(detectRecurring(w.ctx).created).toBe(0)
+
+    expect(confirmRecurring(w.ctx, found!.id)).toMatchObject({ status: 'active', occurrences: 4, transfer: true, nextDueDate: '2026-10-20' })
+    expect(recurringPaymentIds(w.ctx, found!.id).sort()).toEqual(outs.sort())
+    expect(w.get(outs[0]!).categoryId).toBe(w.transfer)
+  })
+
+  it('pairs a transfer item’s payment while an earlier one still waits for its other side', async () => {
+    const w = world()
+    const saving = w.item({ name: 'Saving', payee: 'TFR SAVINGS', anchorDate: '2026-06-20' })
+    const leaves = (date: string) => w.create({ date, amountMinor: -20_000, payee: 'TFR SAVINGS' }, 'sync')
+    for (const date of ['2026-06-20', '2026-07-20']) {
+      const [out, into] = [await leaves(date), await w.create({ accountId: w.cash, date, amountMinor: 20_000, payee: 'FROM CHQ' }, 'sync')]
+      updateTransaction(w.ctx, into.id, { transferPairId: out.id })
+    }
+    const [aug, sep] = [await leaves('2026-08-20'), await leaves('2026-09-20')]
+    expect([aug, sep].map((t) => [t.recurringItemId, t.transferPairId])).toEqual(Array(2).fill([saving.id, null]))
+    // Entered from the cash side: it takes the bank's record, and the app adds none.
+    const into = await w.create({ accountId: w.cash, date: '2026-09-20', amountMinor: 20_000, transferAccountId: w.chequing })
+    expect(into.transferPairId).toBe(sep.id)
+    expect(w.get(aug.id).transferPairId).toBeNull()
+  })
+
+  it('never pairs by itself money onto a card that is an ordinary item’s payment, nor a payment whose item was deleted', async () => {
+    const w = world()
+    const cashback = w.item({ payee: 'MONTHLY REBATE', accountId: w.card, expectedAmountMinor: 5_000, anchorDate: '2026-09-20' })
+    const rebate = await w.create({ accountId: w.card, date: '2026-09-20', amountMinor: 5_000, payee: 'MONTHLY REBATE' }, 'sync')
+    expect(rebate.recurringItemId).toBe(cashback.id)
+    await w.create({ date: '2026-09-20', amountMinor: -5_000, payee: 'WITHDRAWAL' }, 'sync')
+
+    const netflix = w.item({ payee: 'Netflix', expectedAmountMinor: -1_500, anchorDate: '2026-09-20', categoryId: w.groceries })
+    const bill = await w.create({ date: '2026-09-20', amountMinor: -1_500, payee: 'Netflix' }, 'sync')
+    expect(bill).toMatchObject({ recurringItemId: netflix.id, categorySource: 'recurring' })
+    deleteRecurring(w.ctx, netflix.id)
+    expect(w.get(bill.id)).toMatchObject({ recurringItemId: null, categoryId: w.groceries, categorySource: 'recurring' })
+    await w.create({ accountId: w.card, date: '2026-09-21', amountMinor: 1_500, payee: 'PAYMENT THANK YOU' }, 'sync')
+
+    expect(matchTransactions(w.ctx).transfers).toBe(0)
+    expect(w.get(rebate.id)).toMatchObject({ transferPairId: null, recurringItemId: cashback.id })
+    expect(getRecurring(w.ctx, cashback.id).transfer).toBe(false)
+    expect(w.get(bill.id)).toMatchObject({ transferPairId: null, categoryId: w.groceries })
+  })
+
+  it('gives a transfer to one item only: no suggestion for its other side, and a second item never takes it', async () => {
+    const w = world()
+    const ins: number[] = []
+    for (const date of ['2026-06-20', '2026-07-20', '2026-08-20', '2026-09-20']) ins.push((await w.create({ date, amountMinor: -20_000, transferAccountId: w.cash })).transferPairId!)
+    const topUp = w.item({ name: 'Cash top-up', payee: 'Transfer', accountId: w.cash, expectedAmountMinor: 20_000, anchorDate: '2026-06-20' })
+    expect(recurringPaymentIds(w.ctx, topUp.id).sort()).toEqual(ins.sort())
+    expect(detectRecurring(w.ctx).created).toBe(0)
+
+    // An item for the money out side, made by hand, takes none of them either, whenever it works its payments out.
+    const out = w.item({ name: 'Out of chequing', payee: 'Transfer', accountId: w.chequing, anchorDate: '2026-06-20' })
+    updateRecurring(w.ctx, out.id, { name: 'Out' })
+    expect(recurringPaymentIds(w.ctx, out.id)).toEqual([])
+  })
+
+  it('takes no side of a transfer entered as pending', async () => {
+    const w = world()
+    const saving = w.item({ name: 'Saving', payee: 'Transfer', accountId: w.chequing, anchorDate: '2026-09-20' })
+    const into = await w.create({ accountId: w.cash, date: '2026-09-20', amountMinor: 20_000, transferAccountId: w.chequing, status: 'pending' })
+    expect(w.get(into.transferPairId!).recurringItemId).toBeNull()
+    expect(getRecurring(w.ctx, saving.id).occurrences).toBe(0)
+    // Once it posts the item takes it.
+    updateTransaction(w.ctx, into.id, { status: 'cleared' })
+    expect(w.get(into.transferPairId!).recurringItemId).toBe(saving.id)
+  })
+})

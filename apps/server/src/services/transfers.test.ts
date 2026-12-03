@@ -71,11 +71,16 @@ describe('making a transfer with another account', () => {
     const out = await w.create({ accountId: w.chequing, amountMinor: -20_000, transferAccountId: w.savings })
     expect(out).toMatchObject({ transferPairId: null, transferAccountId: w.savings, transferWaiting: true, categoryId: w.transfer })
     expect(w.ctx.q.pluck('SELECT count(*) FROM transactions WHERE ledger_id = @ledger')).toBe(1)
-    // A waiting transfer is one already: no part of spending, no payment of a recurring item, not split, not linked.
+    // A waiting transfer is one already: no part of spending, not split, not linked. A recurring item can have it.
     expect(periodSummary(w.ctx, '2026-09-01', '2026-09-30').spentMinor).toBe(0)
     expect(() => setParts(w.ctx, out.id, [{ categoryId: null, amountMinor: -10_000 }, { categoryId: w.transfer, amountMinor: -10_000 }])).toThrow('A transfer can’t be split into categories.')
     const item = createRecurring(w.ctx, recurringCreateSchema.parse({ name: 'Saving', payee: 'To savings', expectedAmountMinor: -20_000, cadence: 'monthly', anchorDate: '2026-09-20' }))
-    expect(() => addPayment(w.ctx, item.id, out.id)).toThrow('That’s a transfer, not a payment')
+    // A new item for its payee takes it by itself, as it takes any record. Taken off and added by hand, it's its payment again.
+    expect(item).toMatchObject({ occurrences: 1, transfer: true })
+    expect(updateTransaction(w.ctx, out.id, { recurringItemId: null })).toMatchObject({ recurringItemId: null, transferWaiting: true, categoryId: w.transfer })
+    expect(addPayment(w.ctx, item.id, out.id)).toMatchObject({ occurrences: 1, transfer: true })
+    expect(w.get(out.id)).toMatchObject({ recurringItemId: item.id, transferWaiting: true, categoryId: w.transfer })
+    expect(periodSummary(w.ctx, '2026-09-01', '2026-09-30').spentMinor).toBe(0)
     // The other side's fee can't be kept until it's there.
     expect(() => updateTransaction(w.ctx, out.id, { transferAccountId: w.savings, pairFeeMinor: 100 })).toThrow('hasn’t arrived from the bank yet')
 
@@ -458,8 +463,6 @@ describe('a transfer’s two sides', () => {
     const rent = await w.create({ accountId: w.chequing, amountMinor: -90_000, payee: 'Landlord', categoryId: groceries })
     const item = createRecurring(w.ctx, recurringCreateSchema.parse({ name: 'Rent', payee: 'Landlord', expectedAmountMinor: -90_000, cadence: 'monthly', anchorDate: '2026-09-20' }))
     expect(w.get(rent.id).recurringItemId).toBe(item.id)
-    expect(() => updateTransaction(w.ctx, rent.id, { transferAccountId: w.cash })).toThrow('Take it off the item first.')
-    expect(w.get(rent.id)).toMatchObject({ transferAccountId: null, recurringItemId: item.id })
     // No other account, said of what isn't a transfer: nothing changes.
     for (const how of [{ transferAccountId: null }, { transferPairId: null }]) {
       expect(updateTransaction(w.ctx, rent.id, how)).toMatchObject({ categoryId: groceries, recurringItemId: item.id, transferAccountId: null })

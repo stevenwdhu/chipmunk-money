@@ -1024,6 +1024,11 @@ export const recurringItemSchema = z
       .describe(
         'An instalment plan with a full price and payments to go: its last payment, what’s left of the full price after the payments made and the others to come at its amount. Null without a full price, once it’s paid off, or when the full price is less than its payments add up to.',
       ),
+    transfer: z
+      .boolean()
+      .describe(
+        'A transfer item: its newest payment (for a suggestion, the newest one found) is a side of a transfer between two accounts, like money put in savings every month. Worked out as it’s read, and false with no payments. Its payments that are transfers keep their transfer category and count in no total.',
+      ),
     instalmentService: z.boolean().describe('The payee is a buy-now-pay-later service (Klarna, Affirm…), so it’s likely an instalment plan.'),
     stopped: z.boolean().describe('A suggestion whose payments have stopped (or a plan that’s paid off): confirming it keeps it in Ended, its payments linked.'),
     otherPayees: z
@@ -1061,7 +1066,7 @@ export const recurringPaymentCandidateSchema = z
     likely: z.boolean().describe('From one of its payees, or a payee like them.'),
   })
   .meta({ id: 'RecurringPaymentCandidate' })
-  .describe('A payment you could add to a recurring item: not linked to one, and not a transfer.')
+  .describe('A payment you could add to a recurring item: not linked to one. A side of a transfer can be one.')
 export type RecurringPaymentCandidate = z.output<typeof recurringPaymentCandidateSchema>
 
 export const upcomingPaymentSchema = z
@@ -1074,6 +1079,7 @@ export const upcomingPaymentSchema = z
     categoryId: id.nullable(),
     accountId: id.nullable(),
     overdue: z.boolean(),
+    transfer: z.boolean().describe('Its item is a transfer item (`transfer` on the item) and not an instalment plan: money between two accounts, not a bill or income.'),
     paymentNumber: z.number().int().nullable().describe('An instalment plan: which payment this is, of `totalPayments`.'),
     totalPayments: z.number().int().nullable(),
   })
