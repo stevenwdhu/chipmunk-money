@@ -58,6 +58,7 @@ How the tools work:
 - Give each transaction for `add_transactions` an `externalId` (a bank's id, a receipt number), and retrying never adds it twice.
 - A transfer is between two accounts of the ledger (`transferAccount`), and `transferAccount: null` in `update_transaction` means it isn't a transfer any more. It can also link a record with one another ledger holds already: find that record with `list_transactions` in its ledger and give its id as `transferPair`. The record's `transferLedger` then names that ledger. The tools never add a record to another ledger, and nothing links across ledgers by itself. Money to or from anyone else is an expense or an income. Categories have a `kind` (`expense`, `income`, `transfer`), and a transfer category is refused on a transaction with no other account.
 - Spending and income leave out transfers, what's marked `notCounted`, and what looks like a transfer (`transferHint`: the app's mark on a bank's record that is probably half of a transfer, with no category until it's linked, given a category, or said not to be one with `transferHint: false`).
+- A side of a transfer can be a recurring item's payment, like money put in savings every month: `add_recurring_payment` takes one, and the app links one that fits by itself. It stays a transfer with its transfer category. `list_recurring` and `upcoming_payments` mark such an item with `transfer`, and `upcoming_payments` leaves it out of its total.
 - A ledger's review rules (`list_review_rules`, `add_review_rule`, `delete_review_rule`) are texts, like "e-transfer", that keep a bank's or a file's new record uncategorized for the user.
 - A credit card can be shared between ledgers (see [Shared accounts](features.md#shared-accounts)). `list_accounts` gives a shared account's balance in the ledger, the whole account's total, its home and the ledgers that have it. `list_account_transactions` lists its transactions in every ledger, `move_transactions` moves some to another ledger that has it, and `split_transaction` splits a card payment between them. `share_account` (*Full access*) sets which ledgers have it and which is its home, and what happens to a ledger's transactions when it's taken out. It also moves an account of any type to another ledger: that ledger alone in `ledgers`, and `rows` "home" for the one it leaves. A move keeps transfers and refund and payback links, across ledgers when the other record stays, and those of the account's deleted transactions, which go along still deleted. A recurring item that a move leaves in two ledgers is active in the one that holds its newest payment and ended in the other. An archived account stays archived. A transaction's `links` then name the other record's `ledger`. `import_transactions` says "already in another ledger" for a row another ledger has.
 - A key limited to some ledgers needs every ledger one of these calls touches: both for a move, and the ledger holding the other side of a moved record's transfer or link, every ledger with a share for a split, every ledger that has the account for the list, both to link a transfer across ledgers or to change, unlink or delete a record linked that way, and both to delete either record of a refund or payback link across ledgers or to change the amount, date or `notCounted` of its money in. `delete_transactions` deletes all of them or none. It sees a link with a record in a ledger it can't use as its kind and amount only. [Security](security.md) has the rules.
@@ -185,7 +186,7 @@ No arguments.
 
 #### `list_recurring`
 
-**List recurring payments.** Bills, subscriptions, instalment plans and regular income. `suggested` ones were detected from history and wait to be confirmed or dismissed; `ended` ones include paid-off plans. Alerts flag missing payments and price changes.
+**List recurring payments.** Bills, subscriptions, instalment plans, regular income and regular transfers between two accounts (`transfer`). `suggested` ones were detected from history and wait to be confirmed or dismissed. `ended` ones include paid-off plans. Alerts flag missing payments and price changes.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -194,7 +195,7 @@ No arguments.
 
 #### `upcoming_payments`
 
-**List upcoming payments.** Expected payments from confirmed recurring items in the next days, including overdue ones.
+**List upcoming payments.** Expected payments from confirmed recurring items in the next days, including overdue ones. A transfer between two accounts (`transfer`) is listed but not in the total.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -203,7 +204,7 @@ No arguments.
 
 #### `recurring_payment_candidates`
 
-**Find payments to add to a recurring payment.** Transactions you could add to a recurring item with add_recurring_payment, like an instalment plan’s down payment or its last payment (the remainder), which the app doesn’t link because their amount differs. Not linked to an item and not transfers, the same way as the item (money out or in), from its account if it has one, at any amount. Without `search`: from around its dates. Its payees’ and ones like them come first (`likely`).
+**Find payments to add to a recurring payment.** Transactions you could add to a recurring item with add_recurring_payment, like an instalment plan’s down payment or its last payment (the remainder), which the app doesn’t link because their amount differs. Not linked to an item (a side of a transfer can be one), the same way as the item (money out or in), from its account if it has one, at any amount. Without `search`: from around its dates. Its payees’ and ones like them come first (`likely`).
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -318,7 +319,7 @@ No arguments.
 | `pending` | boolean | optional |  |
 | `notCounted` | boolean | optional | true: keep this expense or income out of spending and income. false: count it again. Left aside on a transfer. |
 | `transferHint` | false | optional | false: “It’s not a transfer”, for one the app marked as looking like a transfer (`transferHint`). The mark goes for good, it counts again, and a category is suggested from your history. |
-| `transferAccount` | string or number or null | optional | Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: not a transfer any more. It is an expense or income again, with no category, and so is its other side. The other side is deleted only when the app added it for this transfer, and a record that was there on its own stays, as one in another ledger always does. An expense or income `category` on a transfer ends it the same way, in that category. |
+| `transferAccount` | string or number or null | optional | Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: not a transfer any more. It is an expense or income again, with no category, and so is its other side. The other side is deleted only when the app added it for this transfer, and a record that was there on its own stays, as one in another ledger always does. An expense or income `category` on a transfer ends it the same way, in that category. A payment of a recurring item stays its payment either way, and takes the item’s category when it stops being a transfer. A `category` given then is the item’s, and goes on all its other payments too. |
 | `transferFee` | number | optional | In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer. Not counted in reports. The two sides must balance: what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount. |
 | `transferDiscount` | number | optional | In dollars: this side’s discount. See `transferFee`. |
 | `pairFee` | number | optional | In dollars: the other side’s fee, when `transferAccount` or `transferPair` names it. Also for a record another ledger holds. |
@@ -557,7 +558,7 @@ No arguments.
 
 #### `add_recurring_payment`
 
-**Add a payment to a recurring payment.** Adds a transaction to a recurring item at its own amount: an instalment plan’s down payment, a first payment that covers part of a period, its last one (the remainder), or one the app didn’t link. It’s counted and takes the item’s category, but the item’s usual amount stays (it’s no price change). Find one with recurring_payment_candidates. The item must be active or ended, the payment from its account, and a plan takes no more payments than it has. Ask the user before adding one they didn’t name.
+**Add a payment to a recurring payment.** Adds a transaction to a recurring item at its own amount: an instalment plan’s down payment, a first payment that covers part of a period, its last one (the remainder), or one the app didn’t link. It’s counted and takes the item’s category, but the item’s usual amount stays (it’s no price change). A side of a transfer can be added too: it stays a transfer, keeps its transfer category and counts in no total. Find one with recurring_payment_candidates. The item must be active or ended, the payment from its account, and a plan takes no more payments than it has. Ask the user before adding one they didn’t name.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -567,7 +568,7 @@ No arguments.
 
 #### `create_recurring`
 
-**Create a recurring payment.** Adds a bill, subscription, instalment plan or regular income by hand. Matching transactions are linked to it as they arrive; an instalment plan (`payments`) ends after its last one.
+**Create a recurring payment.** Adds a bill, subscription, instalment plan or regular income by hand. Matching transactions are linked to it as they arrive, and an instalment plan (`payments`) ends after its last one. For a regular transfer, give the payee its transfers have (“Transfer” for one entered with no payee of its own): it counts as a bill until its first payment is a transfer, and the item never makes a record a transfer itself.
 
 | Argument | Type | | What it is |
 |---|---|---|---|

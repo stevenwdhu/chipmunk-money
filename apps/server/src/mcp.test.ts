@@ -240,6 +240,27 @@ describe('MCP server', () => {
     expect((await call(agent, 'update_transaction', { id: out.id, transferPair: wrong.id, transferNew: true })).isError).toBe(true)
   })
 
+  it('shows a recurring transfer, and leaves it out of the upcoming total', async () => {
+    const { key, connect, call } = await setup()
+    const agent = await connect(await key('Agent', ['write']))
+    const item = (await call(agent, 'create_recurring', { payee: 'To TFSA', name: 'Saving', amount: -250, cadence: 'monthly', nextDate: '2026-10-02', account: 'TD Chequing' })).data
+    // A transfer whose payee isn't the item's is offered and added by hand: it stays a transfer.
+    const sent = (await call(agent, 'add_transactions', { transactions: [{ account: 'TD Chequing', date: '2026-10-02', amount: -250, payee: 'Pay myself', transferAccount: 'Wealthsimple TFSA' }] })).data.added[0]
+    const candidates = await call(agent, 'recurring_payment_candidates', { id: item.id, search: 'Pay myself' })
+    expect(candidates.data.candidates.map((c: Json) => c.transaction.id)).toEqual([sent.id])
+    expect((await call(agent, 'add_recurring_payment', { id: item.id, transactionId: sent.id })).isError).toBe(false)
+    expect((await call(agent, 'get_transaction', { id: sent.id })).data.transaction).toMatchObject({ isTransfer: true, category: 'Transfer', name: 'Saving' })
+
+    const listed = await call(agent, 'list_recurring', {})
+    expect(listed.data.items.find((r: Json) => r.id === item.id)).toMatchObject({ transfer: true })
+    expect(listed.text).toMatch(/#\d+ To TFSA \(Saving\) -\$250\.00 monthly, next \S+ · active · transfer/)
+    const upcoming = await call(agent, 'upcoming_payments', { days: 366 })
+    const payments = upcoming.data.payments as Json[]
+    expect(payments.filter((p) => p.payee === 'To TFSA').every((p) => p.transfer)).toBe(true)
+    expect(upcoming.data.total.minor).toBe(payments.filter((p) => !p.transfer).reduce((s, p) => s + p.amountMinor, 0))
+    expect(upcoming.text).toContain('To TFSA (Saving) -$250.00 (transfer, not in the total)')
+  })
+
   it('speaks of a category’s kind, the Not counted switch, “not a transfer any more” and the review rules', async () => {
     const { key, connect, call } = await setup()
     const agent = await connect(await key('Agent', ['write']))

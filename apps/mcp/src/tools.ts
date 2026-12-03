@@ -653,7 +653,7 @@ export const TOOLS: ToolDef[] = [
         .nullable()
         .optional()
         .describe(
-          'Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: not a transfer any more. It is an expense or income again, with no category, and so is its other side. The other side is deleted only when the app added it for this transfer, and a record that was there on its own stays, as one in another ledger always does. An expense or income `category` on a transfer ends it the same way, in that category.',
+          'Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: not a transfer any more. It is an expense or income again, with no category, and so is its other side. The other side is deleted only when the app added it for this transfer, and a record that was there on its own stays, as one in another ledger always does. An expense or income `category` on a transfer ends it the same way, in that category. A payment of a recurring item stays its payment either way, and takes the item’s category when it stops being a transfer. A `category` given then is the item’s, and goes on all its other payments too.',
         ),
       ...transferFields,
     }),
@@ -1469,7 +1469,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'read',
     title: 'List recurring payments',
     description:
-      'Bills, subscriptions, instalment plans and regular income. `suggested` ones were detected from history and wait to be confirmed or dismissed; `ended` ones include paid-off plans. Alerts flag missing payments and price changes.',
+      'Bills, subscriptions, instalment plans, regular income and regular transfers between two accounts (`transfer`). `suggested` ones were detected from history and wait to be confirmed or dismissed. `ended` ones include paid-off plans. Alerts flag missing payments and price changes.',
     input: z.object({ ledger, status: z.enum(RECURRING_STATUSES).optional() }),
     output: z.object({
       ledger: z.string(),
@@ -1487,6 +1487,7 @@ export const TOOLS: ToolDef[] = [
           category: z.string().nullable(),
           account: z.string().nullable(),
           lastSeenDate: z.string().nullable(),
+          transfer: z.boolean().describe('A transfer item: its newest payment is a side of a transfer, like money put in savings every month. Its transfers keep their transfer category and count in no total.'),
           alerts: z.array(z.string()),
           instalments: z
             .object({
@@ -1519,6 +1520,7 @@ export const TOOLS: ToolDef[] = [
         category: lk.categoryName(r.categoryId),
         account: r.accountId === null ? null : lk.accountName(r.accountId),
         lastSeenDate: r.lastSeenDate,
+        transfer: r.transfer,
         alerts: r.alerts,
         otherPayees: r.otherPayees,
         possiblePayment: r.possiblePayment && {
@@ -1548,7 +1550,7 @@ export const TOOLS: ToolDef[] = [
         ? items
             .map(
               (r) =>
-                `#${r.id} ${r.payee}${r.otherPayees.length ? ` (also ${r.otherPayees.join(', ')})` : ''}${r.name ? ` (${r.name})` : ''} ${r.amount} ${r.cadence}, next ${r.nextDueDate} · ${r.status}${plan(r.instalments)}${r.alerts.length ? ` · ${r.alerts.join(', ')}` : ''}${r.possiblePayment ? ` · possible payment from ${r.possiblePayment.payee}: ${r.possiblePayment.amount} on ${r.possiblePayment.date} for ${r.possiblePayment.dueDate}${r.possiblePayment.role ? `, its ${r.possiblePayment.role} payment` : r.possiblePayment.newAmount ? ', a new amount' : ''} (to confirm in the app)` : ''}`,
+                `#${r.id} ${r.payee}${r.otherPayees.length ? ` (also ${r.otherPayees.join(', ')})` : ''}${r.name ? ` (${r.name})` : ''} ${r.amount} ${r.cadence}, next ${r.nextDueDate} · ${r.status}${r.transfer ? ' · transfer' : ''}${plan(r.instalments)}${r.alerts.length ? ` · ${r.alerts.join(', ')}` : ''}${r.possiblePayment ? ` · possible payment from ${r.possiblePayment.payee}: ${r.possiblePayment.amount} on ${r.possiblePayment.date} for ${r.possiblePayment.dueDate}${r.possiblePayment.role ? `, its ${r.possiblePayment.role} payment` : r.possiblePayment.newAmount ? ', a new amount' : ''} (to confirm in the app)` : ''}`,
             )
             .join('\n')
         : 'No recurring payments.'
@@ -1559,12 +1561,14 @@ export const TOOLS: ToolDef[] = [
     name: 'upcoming_payments',
     scope: 'read',
     title: 'List upcoming payments',
-    description: 'Expected payments from confirmed recurring items in the next days, including overdue ones.',
+    description: 'Expected payments from confirmed recurring items in the next days, including overdue ones. A transfer between two accounts (`transfer`) is listed but not in the total.',
     input: z.object({ ledger, days: z.number().int().min(1).max(366).default(30) }),
     output: z.object({
       ledger: z.string(),
-      total: moneyOut,
-      payments: z.array(z.object({ name: z.string().nullable(), payee: z.string(), dueDate: z.string(), amount: z.string(), amountMinor: z.number(), overdue: z.boolean(), category: z.string().nullable() })),
+      total: moneyOut.describe('The payments that are not transfers.'),
+      payments: z.array(
+        z.object({ name: z.string().nullable(), payee: z.string(), dueDate: z.string(), amount: z.string(), amountMinor: z.number(), overdue: z.boolean(), transfer: z.boolean(), category: z.string().nullable() }),
+      ),
     }),
     annotations: READ,
     run: async (args, ctx) => {
@@ -1577,11 +1581,12 @@ export const TOOLS: ToolDef[] = [
         amount: money(p.amountMinor),
         amountMinor: p.amountMinor,
         overdue: p.overdue,
+        transfer: p.transfer,
         category: lk.categoryName(p.categoryId),
       }))
-      const total = payments.reduce((s, p) => s + p.amountMinor, 0)
+      const total = payments.reduce((s, p) => s + (p.transfer ? 0 : p.amountMinor), 0)
       const text = payments.length
-        ? [`${plural(payments.length, 'payment')} in the next ${args.days} days, ${money(total)} in all:`, ...payments.map((p) => `${p.dueDate} ${p.payee}${p.name ? ` (${p.name})` : ''} ${p.amount}${p.overdue ? ' (overdue)' : ''}`)].join('\n')
+        ? [`${plural(payments.length, 'payment')} in the next ${args.days} days, ${money(total)} in all:`, ...payments.map((p) => `${p.dueDate} ${p.payee}${p.name ? ` (${p.name})` : ''} ${p.amount}${p.overdue ? ' (overdue)' : ''}${p.transfer ? ' (transfer, not in the total)' : ''}`)].join('\n')
         : `Nothing due in the next ${args.days} days.`
       return { text, data: { ledger: l.slug, total: amountPair(total), payments } }
     },
@@ -1619,7 +1624,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'read',
     title: 'Find payments to add to a recurring payment',
     description:
-      'Transactions you could add to a recurring item with add_recurring_payment, like an instalment plan’s down payment or its last payment (the remainder), which the app doesn’t link because their amount differs. Not linked to an item and not transfers, the same way as the item (money out or in), from its account if it has one, at any amount. Without `search`: from around its dates. Its payees’ and ones like them come first (`likely`).',
+      'Transactions you could add to a recurring item with add_recurring_payment, like an instalment plan’s down payment or its last payment (the remainder), which the app doesn’t link because their amount differs. Not linked to an item (a side of a transfer can be one), the same way as the item (money out or in), from its account if it has one, at any amount. Without `search`: from around its dates. Its payees’ and ones like them come first (`likely`).',
     input: z.object({
       ledger,
       id: z.number().int().describe('The recurring item’s id, from list_recurring.'),
@@ -1647,7 +1652,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Add a payment to a recurring payment',
     description:
-      'Adds a transaction to a recurring item at its own amount: an instalment plan’s down payment, a first payment that covers part of a period, its last one (the remainder), or one the app didn’t link. It’s counted and takes the item’s category, but the item’s usual amount stays (it’s no price change). Find one with recurring_payment_candidates. The item must be active or ended, the payment from its account, and a plan takes no more payments than it has. Ask the user before adding one they didn’t name.',
+      'Adds a transaction to a recurring item at its own amount: an instalment plan’s down payment, a first payment that covers part of a period, its last one (the remainder), or one the app didn’t link. It’s counted and takes the item’s category, but the item’s usual amount stays (it’s no price change). A side of a transfer can be added too: it stays a transfer, keeps its transfer category and counts in no total. Find one with recurring_payment_candidates. The item must be active or ended, the payment from its account, and a plan takes no more payments than it has. Ask the user before adding one they didn’t name.',
     input: z.object({ ledger, id: z.number().int().describe('The recurring item’s id.'), transactionId: z.number().int() }),
     output: z.object({
       ledger: z.string(),
@@ -1675,7 +1680,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Create a recurring payment',
     description:
-      'Adds a bill, subscription, instalment plan or regular income by hand. Matching transactions are linked to it as they arrive; an instalment plan (`payments`) ends after its last one.',
+      'Adds a bill, subscription, instalment plan or regular income by hand. Matching transactions are linked to it as they arrive, and an instalment plan (`payments`) ends after its last one. For a regular transfer, give the payee its transfers have (“Transfer” for one entered with no payee of its own): it counts as a bill until its first payment is a transfer, and the item never makes a record a transfer itself.',
     input: z.object({
       ledger,
       payee: z.string().min(1).max(200).describe('The payee as it appears on statements, like "Klarna"; payments are matched by it.'),

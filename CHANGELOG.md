@@ -2,6 +2,20 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
+## Unreleased
+
+### Added
+
+- **Recurring transfers.** A side of a transfer can now be a recurring item's payment, like money put in savings every month. The item takes the side that fits it, and the other side is nothing to the item. An item whose newest payment is a transfer is a recurring transfer: the Recurring page lists these under their own heading, Transfers, with their own monthly figure, and leaves them out of bills, income and the total for the next 30 days. The upcoming list still shows a transfer's due date, marked as a transfer. Transfers in your history are suggested like bills, once for each transfer (from the side the money leaves, or from the side in this ledger when its other side isn't), with no category, and called by their other account ("Transfer to Savings") when they have no payee of their own. Not there yet: the item doesn't know a transfer's other account, it never makes a record a transfer by itself, and an item you make by hand counts as a bill until its first payment is a transfer. [docs/features.md](docs/features.md) has all of it.
+- In the API, `RecurringItem` and `UpcomingPayment` have `transfer`, true when the item's newest payment is a side of a transfer. The MCP tools `list_recurring` and `upcoming_payments` show it, and `upcoming_payments` leaves a transfer out of its total.
+
+### Changed
+
+- **A transfer and a recurring item's payment no longer shut each other out.** A transfer can be added to an item by hand (`POST /recurring/{id}/add-payment`, `link-payment`, `recurringItemId` on `PATCH /transactions/{id}`), and an item's payment can be made a transfer, where both used to be refused ("That’s a transfer, not a payment", "It’s a payment of a recurring item, so it can’t be a transfer"). A new item takes a transfer that fits it as any payment, and `GET /recurring/{id}/payment-candidates` lists transfers too. The payment stays a transfer, keeps its transfer category and counts in no total: the item's category goes on its payments that aren't transfers, and a payment that stops being a transfer takes it.
+- **The app pairs a recurring item's payment as a transfer only when the item has a transfer among its other payments.** `GET /transactions/transfer-candidates` now lists an item's payments to choose by hand, with `auto` only for such an item's. A bill's or an income's payment is never paired by itself, not even as the withdrawal that paid a card, which could happen before.
+- Renaming an item's payment that is a transfer entered in the app no longer renames its other side.
+- A record you said isn't an item's payment is no longer taken by that item when the app matches new payments, as it already wasn't when the item works its payments out again.
+
 ## v0.6.0 (2026-12-03)
 
 The database is upgraded by itself and no record is changed. One answer of the API changes (the entry marked Breaking).
