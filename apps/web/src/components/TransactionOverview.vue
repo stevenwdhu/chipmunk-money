@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Pencil, Trash2 } from '@lucide/vue'
+import { ArrowRightFromLine, Pencil, Trash2 } from '@lucide/vue'
 import { formatDateLong, formatMoney, TRANSFER_PAYEE, type Transaction } from '@chipmunk/shared'
 import CategoryBadge from '@/components/CategoryBadge.vue'
 import CategoryParts from '@/components/CategoryParts.vue'
 import MoneyText from '@/components/MoneyText.vue'
 import PaybackDialog from '@/components/PaybackDialog.vue'
 import RefundPicker from '@/components/RefundPicker.vue'
+import MoveToMenu from '@/components/sharing/MoveToMenu.vue'
 import TransactionLinks from '@/components/TransactionLinks.vue'
 import TransferSum from '@/components/TransferSum.vue'
 import { Button } from '@/components/ui/button'
@@ -15,7 +16,7 @@ import { useAccounts, useLedgers, useShownCategory, useTransaction, useTransacti
 import { errorMessage } from '@/lib/api'
 import { billCount, couldBePaidBack, couldBeRefund } from '@/lib/links'
 import { payeeOf, titleOf } from '@/lib/payee'
-import { SHARES_OVER, splitHeading, splitLock, splitTitle } from '@/lib/sharing'
+import { MOVE_SPLIT, SHARES_OVER, splitHeading, splitLock, splitTitle } from '@/lib/sharing'
 import { deleteWords, feeLines, namesAccount } from '@/lib/transfer'
 import { useUiStore } from '@/stores/ui'
 
@@ -208,6 +209,10 @@ async function remove() {
       >
         <Trash2 />{{ deletes.button }}
       </Button>
+      <!-- On a shared account: to another ledger that has it. Nothing shows on any other account. -->
+      <MoveToMenu v-slot="{ busy }" :ids="[tx.id]" :ledgers="accounts.get(tx.accountId)?.sharing?.ledgers ?? []" align="center" :blocked="split ? MOVE_SPLIT : null" @moved="emit('done')">
+        <Button type="button" variant="outline" :disabled="busy"><ArrowRightFromLine />Move to…</Button>
+      </MoveToMenu>
       <Button type="button" @click="ui.openEdit(tx)"><Pencil />Edit</Button>
     </div>
   </div>
