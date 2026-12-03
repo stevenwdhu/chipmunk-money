@@ -2,6 +2,13 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
+## Unreleased
+
+### Added
+
+- **Transfers across ledgers.** Money from an account of one ledger to an account of another is two records, one in each ledger, and you can now link them as one transfer. The form's other side offers your other ledgers' accounts, under each ledger's name, and lists the records there that could be the other side. Each record stays in its ledger and takes that ledger's transfer category, and neither ledger counts it. The row names the other account and its ledger ("Transfer to Joint · Family"). Ending the link, or deleting or moving one record, leaves the other in its ledger, with no category, counted again, and both ledgers' Activity says so. Not there yet: the app doesn't add the other side in another ledger (enter it there, then link the two), and it doesn't link records across ledgers by itself. [docs/features.md](docs/features.md) has all of it.
+- In the API, `transferPairId` on `POST /transactions` and `PATCH /transactions/{id}` may name a record another ledger holds, and `GET /transactions/transfer-candidates` takes an account of another ledger and lists the records there with their `ledger`. A transaction has `transferLedger` (`{ slug, name }`, null when the other side is in this ledger), and `transferAccountId` is then that ledger's account. Linking, changing, unlinking or deleting such a record needs a key that can use both ledgers (403 otherwise), and a key limited to one of them reads its own record with `transferLedger` and `transferAccountId` null. The MCP tools link one with `transferPair` and show `transferLedger`.
+
 ## v0.5.1 (2026-12-02)
 
 The API and what it accepts for transfers change here (the entries marked Breaking), though the number goes up by a patch only. The database is upgraded by itself and no record is changed: categories keep their flags, and records already filed under a transfer category with no other side stay as they are, out of totals, until you link them or pick another category.

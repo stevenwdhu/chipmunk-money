@@ -56,11 +56,11 @@ How the tools work:
 - Each result has a readable summary and structured data.
 - Bulk tools accept `dryRun: true` to preview. `import_transactions` previews until you pass `confirm: true`.
 - Give each transaction for `add_transactions` an `externalId` (a bank's id, a receipt number), and retrying never adds it twice.
-- A transfer is between two accounts of the ledger (`transferAccount`), and `transferAccount: null` in `update_transaction` means it isn't a transfer any more. Money to or from anyone else is an expense or an income. Categories have a `kind` (`expense`, `income`, `transfer`), and a transfer category is refused on a transaction with no other account.
+- A transfer is between two accounts of the ledger (`transferAccount`), and `transferAccount: null` in `update_transaction` means it isn't a transfer any more. It can also link a record with one another ledger holds already: find that record with `list_transactions` in its ledger and give its id as `transferPair`. The record's `transferLedger` then names that ledger. The tools never add a record to another ledger, and nothing links across ledgers by itself. Money to or from anyone else is an expense or an income. Categories have a `kind` (`expense`, `income`, `transfer`), and a transfer category is refused on a transaction with no other account.
 - Spending and income leave out transfers, what's marked `notCounted`, and what looks like a transfer (`transferHint`: the app's mark on a bank's record that is probably half of a transfer, with no category until it's linked, given a category, or said not to be one with `transferHint: false`).
 - A ledger's review rules (`list_review_rules`, `add_review_rule`, `delete_review_rule`) are texts, like "e-transfer", that keep a bank's or a file's new record uncategorized for the user.
 - A credit card can be shared between ledgers (see [Shared accounts](features.md#shared-accounts)). `list_accounts` gives a shared account's balance in the ledger, the whole account's total, its home and the ledgers that have it. `list_account_transactions` lists its transactions in every ledger, `move_transactions` moves some to another ledger that has it, and `split_transaction` splits a card payment between them. `share_account` (*Full access*) sets which ledgers have it and which is its home, and what happens to a ledger's transactions when it's taken out. `import_transactions` says "already in another ledger" for a row another ledger has.
-- A key limited to some ledgers needs every ledger one of these calls touches: both for a move, every ledger with a share for a split, every ledger that has the account for the list. [Security](security.md) has the rules.
+- A key limited to some ledgers needs every ledger one of these calls touches: both for a move, every ledger with a share for a split, every ledger that has the account for the list, both to link a transfer across ledgers or to change, unlink or delete a record linked that way. [Security](security.md) has the rules.
 - `archive_ledger` on a ledger that is a shared account's home archives nothing at first. It answers with `questions` (which ledger becomes the home), and you call it again with `answers`. When it answers `blockers`, it can't be archived.
 - When the API refuses something, the tool returns its message as an error, starting "Not allowed:" for a key without the access. `add_transactions` lists the rows it couldn't add in `failed`, and is an error only when none were added.
 
@@ -291,7 +291,7 @@ No arguments.
 
 #### `add_transactions`
 
-**Add transactions.** Adds up to 100 transactions. Give each an `externalId` (for example the bank’s id) to make retries safe: one that the account already has is not added again. Leave out `category` and the app suggests one from your history (or AI), flagged for review. A transfer is always between two accounts of the ledger (`transferAccount`). Money to or from anyone else is an expense or an income, and a transfer category on one is refused.
+**Add transactions.** Adds up to 100 transactions. Give each an `externalId` (for example the bank’s id) to make retries safe: one that the account already has is not added again. Leave out `category` and the app suggests one from your history (or AI), flagged for review. A transfer is between two accounts of the ledger (`transferAccount`), or with a record another ledger holds already (`transferPair`). Money to or from anyone else is an expense or an income, and a transfer category on one is refused.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -300,7 +300,7 @@ No arguments.
 
 #### `update_transaction`
 
-**Update a transaction.** Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused.
+**Update a transaction.** Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused. A transfer linked with a record in another ledger: changing its amount, fee or category, or ending the link, needs a key that can use both ledgers, and never changes that record’s amount, date or payee.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -318,13 +318,13 @@ No arguments.
 | `pending` | boolean | optional |  |
 | `notCounted` | boolean | optional | true: keep this expense or income out of spending and income. false: count it again. Left aside on a transfer. |
 | `transferHint` | false | optional | false: “It’s not a transfer”, for one the app marked as looking like a transfer (`transferHint`). The mark goes for good, it counts again, and a category is suggested from your history. |
-| `transferAccount` | string or number or null | optional | Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: not a transfer any more. It is an expense or income again, with no category, and so is its other side. The other side is deleted only when the app added it for this transfer, and a record that was there on its own stays. An expense or income `category` on a transfer ends it the same way, in that category. |
+| `transferAccount` | string or number or null | optional | Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: not a transfer any more. It is an expense or income again, with no category, and so is its other side. The other side is deleted only when the app added it for this transfer, and a record that was there on its own stays, as one in another ledger always does. An expense or income `category` on a transfer ends it the same way, in that category. |
 | `transferFee` | number | optional | In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer. Not counted in reports. The two sides must balance: what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount. |
 | `transferDiscount` | number | optional | In dollars: this side’s discount. See `transferFee`. |
-| `pairFee` | number | optional | In dollars: the other side’s fee, when `transferAccount` names its account. |
+| `pairFee` | number | optional | In dollars: the other side’s fee, when `transferAccount` or `transferPair` names it. Also for a record another ledger holds. |
 | `pairDiscount` | number | optional | In dollars: the other side’s discount. |
-| `transferPair` | number | optional | The id of the record in the other account that is this transfer’s other side, when the app would pick the wrong one. It must fit (the other direction, the same amount, within 31 days, in any category). `transferAccount` can be left out. |
-| `transferNew` | boolean | optional | true: none of the records in `transferAccount` is its other side. It waits for the bank’s record when that account is synced, and otherwise the record is added there. |
+| `transferPair` | number | optional | The id of the record in the other account that is this transfer’s other side, when the app would pick the wrong one. It must fit (the other direction, the same amount, within 31 days, in any category). It may be a record another ledger holds, in a ledger this key can use too (find it with list_transactions there): the two are linked as they are, each stays in its ledger and takes that ledger’s transfer category. `transferAccount` can be left out. |
+| `transferNew` | boolean | optional | true: none of the records in `transferAccount` is its other side. It waits for the bank’s record when that account is synced, and otherwise the record is added there. Never in another ledger: link a record that ledger holds with `transferPair`. |
 
 #### `link_transactions`
 
@@ -389,7 +389,7 @@ No arguments.
 
 #### `delete_transactions`
 
-**Delete transactions.** Deletes transactions. They can be restored in the app for 30 days. A transfer entered in the app is one thing: both sides go. Of a transfer matched from records that were there, only the side you name goes, and the other is an expense or income again with no category. Use `dryRun: true` to check first.
+**Delete transactions.** Deletes transactions. They can be restored in the app for 30 days. A transfer entered in the app is one thing: both sides go. Of a transfer matched from records that were there, only the side you name goes, and the other is an expense or income again with no category. The same goes for one linked with a record in another ledger, which stays there and needs a key that can use both ledgers. Use `dryRun: true` to check first.
 
 | Argument | Type | | What it is |
 |---|---|---|---|

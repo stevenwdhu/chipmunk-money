@@ -54,6 +54,8 @@ export class Lookups {
     readonly labels: Label[] = [],
     /** The ledger uses the shared category list (changed app-wide) rather than its own. */
     readonly shared = false,
+    /** Accounts of other ledgers that transfers here name (ToolContext.withOtherSides), for their names only. */
+    readonly others: Account[] = [],
   ) {}
 
   /** Where this ledger's categories are changed: the shared list, or the ledger's own. */
@@ -62,7 +64,7 @@ export class Lookups {
   }
 
   accountName(id: number) {
-    return this.accounts.find((a) => a.id === id)?.name ?? `account ${id}`
+    return (this.accounts.find((a) => a.id === id) ?? this.others.find((a) => a.id === id))?.name ?? `account ${id}`
   }
   categoryName(id: number | null) {
     return id === null ? null : (this.categories.find((c) => c.id === id)?.name ?? `category ${id}`)
@@ -134,7 +136,7 @@ export class ToolContext {
     return { ledger, url: `/ledgers/${ledger.slug}${path}` }
   }
 
-  lookups(ledger: Ledger): Promise<Lookups> {
+  lookups(ledger: Pick<Ledger, 'slug'>): Promise<Lookups> {
     let p = this.lookupCache.get(ledger.slug)
     if (!p) {
       p = Promise.all([
@@ -144,6 +146,14 @@ export class ToolContext {
       this.lookupCache.set(ledger.slug, p)
     }
     return p
+  }
+
+  /** `lk`, plus the accounts of the other ledgers that hold the other side of a transfer in `ts`, so views name them. */
+  async withOtherSides(lk: Lookups, ts: Transaction[]): Promise<Lookups> {
+    const slugs = new Set(ts.filter((t) => t.transferLedger && !lk.accounts.some((a) => a.id === t.transferAccountId)).map((t) => t.transferLedger!.slug))
+    if (!slugs.size) return lk
+    const others = (await Promise.all([...slugs].map((slug) => this.lookups({ slug })))).flatMap((o) => o.accounts)
+    return new Lookups(lk.accounts, lk.categories, lk.groups, lk.labels, lk.shared, others)
   }
 
   /** An institution by name or id. */
@@ -194,6 +204,10 @@ export const transactionView = z.object({
   isTransfer: z.boolean().describe('Bonded to its other side, or waiting for it.'),
   transferAccount: z.string().nullable().describe('A transfer’s other account: its other side’s, or the one it waits for. Null when it isn’t a transfer: an expense or an income.'),
   transferAccountId: z.number().nullable(),
+  transferLedger: z
+    .string()
+    .nullable()
+    .describe('The ledger that holds the other side, by slug, when it isn’t this one: two records, one in each ledger, linked as a transfer. `transferAccount` is an account of that ledger. Null otherwise, and for a key that can’t use that ledger.'),
   transferWaiting: z.boolean().describe('It names its other account, and the other side isn’t there yet: it bonds when the bank sends it.'),
   transferFeeMinor: z.number().describe('This side’s fee in cents, 0 or more. `amountMinor` counts it. Not counted in reports.'),
   transferFee: z.string(),
@@ -262,6 +276,7 @@ export function viewTransaction(t: Transaction, lk: Lookups): TransactionView {
     isTransfer: t.transferPairId !== null || t.transferWaiting,
     transferAccount: t.transferAccountId === null ? null : lk.accountName(t.transferAccountId),
     transferAccountId: t.transferAccountId,
+    transferLedger: t.transferLedger?.slug ?? null,
     transferWaiting: t.transferWaiting,
     transferFeeMinor: t.transferFeeMinor,
     transferFee: money(t.transferFeeMinor, t.currency),
@@ -297,7 +312,7 @@ export function transactionLine(t: TransactionView): string {
     t.tags.length ? t.tags.map((x) => `#${x}`).join(' ') : '',
     t.notes ? `“${t.notes}”` : '',
     t.pending ? 'pending' : '',
-    t.transferAccount ? `transfer ${t.amountMinor < 0 ? 'to' : 'from'} ${t.transferAccount}${t.transferWaiting ? ', waiting for its other side' : ''}` : '',
+    t.transferAccount ? `transfer ${t.amountMinor < 0 ? 'to' : 'from'} ${t.transferAccount}${t.transferLedger ? ` in ${t.transferLedger}` : ''}${t.transferWaiting ? ', waiting for its other side' : ''}` : '',
     t.transferFeeMinor ? `including fee ${t.transferFee}` : '',
     t.transferDiscountMinor ? `including discount ${t.transferDiscount}` : '',
     t.transferHint ? 'looks like a transfer' : '',

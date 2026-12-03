@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { Account, Category } from '@chipmunk/shared'
-import { Lookups, toMinor, ToolError } from './context'
+import type { Account, Category, Transaction } from '@chipmunk/shared'
+import type { ApiClient, Me } from './api'
+import { Lookups, toMinor, ToolContext, ToolError, transactionLine, viewTransaction } from './context'
 
 const cat = (id: number, name: string, extra: Partial<Category> = {}): Category => ({
   id,
@@ -51,5 +52,24 @@ describe('name lookups', () => {
     expect(toMinor(-12.99)).toBe(-1299)
     expect(toMinor(0.1 + 0.2)).toBe(30)
     expect(toMinor(1234.565)).toBe(123457)
+  })
+})
+
+describe('a transfer with a record in another ledger', () => {
+  it('names the other ledger’s account, fetching that ledger’s accounts only when needed', async () => {
+    const asked: string[] = []
+    const api = {
+      get: async (path: string) => {
+        asked.push(path)
+        return path.endsWith('/accounts') ? [acc(7, 'Joint')] : { categories: [], groups: [], labels: [] }
+      },
+    } as unknown as ApiClient
+    const ctx = new ToolContext(api, {} as Me)
+    const t = { id: 5, date: '2026-11-30', datetime: null, payee: 'Transfer', name: null, amountMinor: -10000, currency: 'CAD', accountId: 1, categoryId: null, needsReview: false, categorySource: null, notes: null, tags: [], status: 'cleared', transferPairId: 9, transferLedger: { slug: 'family', name: 'Family' }, transferAccountId: 7, transferWaiting: false, transferFeeMinor: 0, transferDiscountMinor: 0, notCounted: false, transferHint: false, links: [], externalId: null, split: null, parts: null } as unknown as Transaction
+    const v = viewTransaction(t, await ctx.withOtherSides(lk, [t]))
+    expect(v).toMatchObject({ transferAccount: 'Joint', transferLedger: 'family', isTransfer: true })
+    expect(transactionLine(v)).toContain('transfer to Joint in family')
+    expect(asked).toEqual(['/ledgers/family/accounts', '/ledgers/family/categories'])
+    expect(await ctx.withOtherSides(lk, [{ ...t, transferLedger: null, transferAccountId: 2 }])).toBe(lk)
   })
 })

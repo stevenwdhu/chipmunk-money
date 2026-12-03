@@ -121,10 +121,10 @@ const fee = z.number().min(0).optional()
 const transferFields = {
   transferFee: fee.describe('In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer. Not counted in reports. The two sides must balance: what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount.'),
   transferDiscount: fee.describe('In dollars: this side’s discount. See `transferFee`.'),
-  pairFee: fee.describe('In dollars: the other side’s fee, when `transferAccount` names its account.'),
+  pairFee: fee.describe('In dollars: the other side’s fee, when `transferAccount` or `transferPair` names it. Also for a record another ledger holds.'),
   pairDiscount: fee.describe('In dollars: the other side’s discount.'),
-  transferPair: z.number().int().optional().describe('The id of the record in the other account that is this transfer’s other side, when the app would pick the wrong one. It must fit (the other direction, the same amount, within 31 days, in any category). `transferAccount` can be left out.'),
-  transferNew: z.boolean().optional().describe('true: none of the records in `transferAccount` is its other side. It waits for the bank’s record when that account is synced, and otherwise the record is added there.'),
+  transferPair: z.number().int().optional().describe('The id of the record in the other account that is this transfer’s other side, when the app would pick the wrong one. It must fit (the other direction, the same amount, within 31 days, in any category). It may be a record another ledger holds, in a ledger this key can use too (find it with list_transactions there): the two are linked as they are, each stays in its ledger and takes that ledger’s transfer category. `transferAccount` can be left out.'),
+  transferNew: z.boolean().optional().describe('true: none of the records in `transferAccount` is its other side. It waits for the bank’s record when that account is synced, and otherwise the record is added there. Never in another ledger: link a record that ledger holds with `transferPair`.'),
 }
 const transferBody = (t: { transferFee?: number; transferDiscount?: number; pairFee?: number; pairDiscount?: number; transferPair?: number; transferNew?: boolean }) => ({
   transferPairId: t.transferPair,
@@ -475,7 +475,8 @@ export const TOOLS: ToolDef[] = [
         limit: args.limit,
         cursor: args.cursor,
       })
-      const transactions = page.items.map((t) => viewTransaction(t, lk))
+      const named = await ctx.withOtherSides(lk, page.items)
+      const transactions = page.items.map((t) => viewTransaction(t, named))
       const text = transactions.length
         ? [
             `${plural(transactions.length, 'transaction')} in ${l.name}${page.nextCursor ? ` (more: cursor "${page.nextCursor}")` : ''}:`,
@@ -496,7 +497,7 @@ export const TOOLS: ToolDef[] = [
     run: async (args, ctx) => {
       const l = await ctx.ledger(args.ledger)
       const [t, lk] = await Promise.all([ctx.api.get<Transaction>(`/ledgers/${l.slug}/transactions/${args.id}`), ctx.lookups(l)])
-      const v = viewTransaction(t, lk)
+      const v = viewTransaction(t, await ctx.withOtherSides(lk, [t]))
       return { text: transactionLine(v), data: { ledger: l.slug, transaction: v } }
     },
   }),
@@ -545,7 +546,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Add transactions',
     description:
-      'Adds up to 100 transactions. Give each an `externalId` (for example the bank’s id) to make retries safe: one that the account already has is not added again. Leave out `category` and the app suggests one from your history (or AI), flagged for review. A transfer is always between two accounts of the ledger (`transferAccount`). Money to or from anyone else is an expense or an income, and a transfer category on one is refused.',
+      'Adds up to 100 transactions. Give each an `externalId` (for example the bank’s id) to make retries safe: one that the account already has is not added again. Leave out `category` and the app suggests one from your history (or AI), flagged for review. A transfer is between two accounts of the ledger (`transferAccount`), or with a record another ledger holds already (`transferPair`). Money to or from anyone else is an expense or an income, and a transfer category on one is refused.',
     input: z.object({
       ledger,
       transactions: z
@@ -566,7 +567,7 @@ export const TOOLS: ToolDef[] = [
             transferAccount: nameOrId
               .optional()
               .describe(
-                'Makes it a transfer with another account (name or id). A record there that fits (the other direction, the same amount, within 5 days) becomes its other side. With none, it waits for the bank’s record when that account is synced, and otherwise the record is added there. `amount` is this side’s total, fee and discount counted.',
+                'Makes it a transfer with another account of the ledger (name or id). A record there that fits (the other direction, the same amount, within 5 days) becomes its other side. With none, it waits for the bank’s record when that account is synced, and otherwise the record is added there. `amount` is this side’s total, fee and discount counted.',
               ),
             ...transferFields,
           }),
@@ -613,7 +614,8 @@ export const TOOLS: ToolDef[] = [
         }
       }
       // Suggestions may have created nothing new, but the lookups are still current.
-      const v = (list: Transaction[]) => list.map((t) => viewTransaction(t, lk))
+      const named = await ctx.withOtherSides(lk, [...added, ...alreadyThere])
+      const v = (list: Transaction[]) => list.map((t) => viewTransaction(t, named))
       const text = [
         `Added ${plural(added.length, 'transaction')} to ${l.name}${alreadyThere.length ? `; ${alreadyThere.length} already there` : ''}${failed.length ? `; ${failed.length} failed` : ''}.`,
         ...v(added).map(transactionLine),
@@ -628,7 +630,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Update a transaction',
     description:
-      'Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused.',
+      'Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused. A transfer linked with a record in another ledger: changing its amount, fee or category, or ending the link, needs a key that can use both ledgers, and never changes that record’s amount, date or payee.',
     input: z.object({
       ledger,
       id: z.number().int(),
@@ -651,7 +653,7 @@ export const TOOLS: ToolDef[] = [
         .nullable()
         .optional()
         .describe(
-          'Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: not a transfer any more. It is an expense or income again, with no category, and so is its other side. The other side is deleted only when the app added it for this transfer, and a record that was there on its own stays. An expense or income `category` on a transfer ends it the same way, in that category.',
+          'Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: not a transfer any more. It is an expense or income again, with no category, and so is its other side. The other side is deleted only when the app added it for this transfer, and a record that was there on its own stays, as one in another ledger always does. An expense or income `category` on a transfer ends it the same way, in that category.',
         ),
       ...transferFields,
     }),
@@ -677,7 +679,7 @@ export const TOOLS: ToolDef[] = [
         transferAccountId: args.transferAccount == null ? args.transferAccount : lk.account(args.transferAccount).id,
         ...transferBody(args),
       })
-      const v = viewTransaction(t, lk)
+      const v = viewTransaction(t, await ctx.withOtherSides(lk, [t]))
       return { text: `Updated: ${transactionLine(v)}`, data: { ledger: l.slug, transaction: v } }
     },
   }),
@@ -874,7 +876,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Delete transactions',
     description:
-      'Deletes transactions. They can be restored in the app for 30 days. A transfer entered in the app is one thing: both sides go. Of a transfer matched from records that were there, only the side you name goes, and the other is an expense or income again with no category. Use `dryRun: true` to check first.',
+      'Deletes transactions. They can be restored in the app for 30 days. A transfer entered in the app is one thing: both sides go. Of a transfer matched from records that were there, only the side you name goes, and the other is an expense or income again with no category. The same goes for one linked with a record in another ledger, which stays there and needs a key that can use both ledgers. Use `dryRun: true` to check first.',
     input: z.object({ ledger, ids: z.array(z.number().int()).min(1).max(1000), dryRun }),
     output: z.object({
       ledger: z.string(),
