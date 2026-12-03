@@ -147,7 +147,9 @@ async function resumeSyncing() {
 }
 
 /** "Not a transfer" on a matched transfer: what it does to the two records, said under it and after. */
-const ending = computed(() => notTransferWords(props.tx, otherName(props.tx) ?? accounts.value.get(other.data.value?.accountId ?? -1)?.name ?? 'the other account'))
+const ending = computed(() =>
+  notTransferWords(props.tx, otherName(props.tx) ?? accounts.value.get(other.data.value?.accountId ?? -1)?.name ?? 'the other account', !!other.data.value?.recurringItemId),
+)
 
 /** Opens a line's transaction. One another ledger holds (a transfer's other side, a refund's purchase) opens there, in its month's list. */
 async function openLine(l: Line) {

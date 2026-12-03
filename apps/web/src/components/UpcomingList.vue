@@ -15,7 +15,10 @@ defineProps<{ items: UpcomingPayment[]; today: string }>()
           {{ u.overdue ? `Expected ${relativeDayInline(u.dueDate, today)} · not seen yet` : relativeDay(u.dueDate, today) }}<template v-if="u.paymentNumber"> · {{ u.paymentNumber }} of {{ u.totalPayments }}</template>
         </div>
       </div>
-      <MoneyText :amount="u.amountMinor" />
+      <div class="flex shrink-0 items-center gap-2">
+        <span v-if="u.transfer" class="rounded-full border px-1.5 text-[11px] text-muted-foreground">Transfer</span>
+        <MoneyText :amount="u.amountMinor" :colored="!u.transfer" />
+      </div>
     </li>
   </ul>
 </template>

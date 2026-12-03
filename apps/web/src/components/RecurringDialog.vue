@@ -349,7 +349,7 @@ async function submit() {
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div class="grid min-w-0 gap-1.5">
-            <Label for="rec-cat">Category</Label>
+            <FieldLabel html-for="rec-cat" :hint="item?.transfer ? 'For its payments that aren’t transfers. Its transfers keep their own category.' : undefined">Category</FieldLabel>
             <CategoryPicker id="rec-cat" v-model="categoryId" :kinds="NOT_TRANSFER" />
           </div>
           <div class="grid min-w-0 gap-1.5">

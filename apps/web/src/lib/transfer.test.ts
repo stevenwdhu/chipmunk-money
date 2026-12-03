@@ -423,7 +423,9 @@ describe('what a save sends', () => {
 
   it('ending a transfer: it’s an expense or income with the category picked, and no other side', () => {
     expect(saveFields({ ...form, before: transfer, categoryId: GROCERIES })).toEqual({ categoryId: GROCERIES, transferPairId: null })
-    expect(saveFields({ ...form, kind: 'income', before: { ...transfer, transferPairId: null, transferWaiting: true } })).toEqual({ categoryId: null, transferPairId: null })
+    // None picked sends none: the server takes the transfer category off, and a recurring item's payment takes the item's.
+    expect(saveFields({ ...form, before: transfer })).toEqual({ transferPairId: null })
+    expect(saveFields({ ...form, kind: 'income', before: { ...transfer, transferPairId: null, transferWaiting: true } })).toEqual({ transferPairId: null })
   })
 
   it('a legacy record untouched sends no category, so it keeps the transfer category it has', () => {
@@ -468,6 +470,7 @@ describe('ending and deleting a transfer, in words', () => {
   it('a matched transfer’s records both stay, uncategorized', () => {
     expect(endingNote(linked, false, 'Savings')).toBe('Saving ends this transfer. Both records stay, and the one in Savings goes back to uncategorized.')
     expect(endingNote(linked, true, 'Savings')).toBe('The record in Savings stops being the other side. It stays and goes back to uncategorized.')
+    expect(endingNote(linked, false, 'Savings', true)).toBe('Saving ends this transfer. Both records stay, and the one in Savings takes its recurring item’s category.')
     expect(deleteWords(linked).button).toBe('Delete this record')
   })
 
@@ -486,6 +489,14 @@ describe('notTransferWords', () => {
     expect(notTransferWords({ transferPairAdded: false }, 'Savings').note).toBe('Both records stay and go back to uncategorized.')
     expect(notTransferWords({ transferPairAdded: true }, 'Cash').note).toContain('Deletes the record in Cash')
     expect(notTransferWords({ transferPairAdded: true }, 'Cash').done).toContain('was deleted')
+  })
+
+  it('a recurring item’s payment takes its item’s category', () => {
+    expect(notTransferWords({ transferPairAdded: false, recurringItemId: null }, 'Cash', true)).toEqual({
+      note: 'Both records stay. This one goes back to uncategorized, and the one in Cash takes its recurring item’s category.',
+      done: 'No longer a transfer. Both records stay. This one goes back to uncategorized, and the one in Cash takes its recurring item’s category.',
+    })
+    expect(notTransferWords({ transferPairAdded: true, recurringItemId: 4 }, 'Cash').note).toContain('This record stays and takes its recurring item’s category.')
   })
 })
 

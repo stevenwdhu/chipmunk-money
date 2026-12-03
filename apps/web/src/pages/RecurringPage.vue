@@ -35,10 +35,18 @@ const editing = ref<RecurringItem | null>(null)
 const isPlan = (i: RecurringItem) => i.totalPayments !== null
 const items = computed(() => all.data.value ?? [])
 const active = computed(() => items.value.filter((i) => i.status === 'active'))
+/** Money moved between accounts on a schedule: kept apart from bills and income, with its own monthly figure. */
+const transfers = computed(() => active.value.filter((i) => i.transfer && !isPlan(i)))
+const transfersMonthly = computed(() => {
+  const out = transfers.value.filter((i) => i.expectedAmountMinor < 0).reduce((n, i) => n + i.monthlyCostMinor, 0)
+  const into = transfers.value.filter((i) => i.expectedAmountMinor > 0).reduce((n, i) => n + i.monthlyCostMinor, 0)
+  return [out && `${money(-out)} /mo out`, into && `${money(into)} /mo in`].filter(Boolean).join(' · ')
+})
 const activeGroups = computed(() =>
   [
-    { label: 'Bills, subscriptions & income', items: active.value.filter((i) => !isPlan(i)) },
-    { label: 'Instalments', items: active.value.filter(isPlan) },
+    { label: 'Bills, subscriptions & income', figure: '', items: active.value.filter((i) => !isPlan(i) && !i.transfer) },
+    { label: 'Transfers', figure: transfersMonthly.value, items: transfers.value },
+    { label: 'Instalments', figure: '', items: active.value.filter(isPlan) },
   ].filter((g) => g.items.length),
 )
 const suggested = computed(() => items.value.filter((i) => i.status === 'suggested'))
@@ -69,13 +77,13 @@ const suggestedGroups = computed(() =>
 )
 const ended = computed(() => items.value.filter((i) => i.status === 'ended'))
 const dismissed = computed(() => items.value.filter((i) => i.status === 'dismissed'))
-const bills = computed(() => active.value.filter((i) => i.expectedAmountMinor < 0 && !isPlan(i)))
+const bills = computed(() => active.value.filter((i) => i.expectedAmountMinor < 0 && !isPlan(i) && !i.transfer))
 const monthlyBills = computed(() => bills.value.reduce((n, i) => n + i.monthlyCostMinor, 0))
-const monthlyIncome = computed(() => active.value.filter((i) => i.expectedAmountMinor > 0).reduce((n, i) => n + i.monthlyCostMinor, 0))
+const monthlyIncome = computed(() => active.value.filter((i) => i.expectedAmountMinor > 0 && !i.transfer).reduce((n, i) => n + i.monthlyCostMinor, 0))
 const plans = computed(() => active.value.filter(isPlan))
 const owed = computed(() => plans.value.reduce((n, i) => n + (i.remainingAmountMinor ?? 0), 0))
 const lastPlanEnd = computed(() => plans.value.map((i) => i.endDate ?? '').sort().at(-1) || null)
-const upcomingOut = computed(() => (upcoming.data.value ?? []).filter((u) => u.amountMinor < 0))
+const upcomingOut = computed(() => (upcoming.data.value ?? []).filter((u) => u.amountMinor < 0 && !u.transfer))
 const upcomingTotal = computed(() => upcomingOut.value.reduce((n, u) => n + u.amountMinor, 0))
 
 const cadenceLabel = (c: string) => CADENCES.find((x) => x.value === c)?.label ?? c
@@ -180,7 +188,9 @@ async function detect() {
             <Card class="gap-0 overflow-hidden py-0">
               <template v-if="active.length">
                 <section v-for="g in activeGroups" :key="g.label" class="border-b last:border-b-0">
-                  <h3 v-if="activeGroups.length > 1" class="px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground md:px-6">{{ g.label }}</h3>
+                  <h3 v-if="activeGroups.length > 1 || g.figure" class="flex items-baseline justify-between gap-3 px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground md:px-6">
+                    {{ g.label }}<span v-if="g.figure" class="text-right font-normal tabular">{{ g.figure }}</span>
+                  </h3>
                   <ul class="divide-y">
                     <li v-for="item in g.items" :key="item.id">
                       <div class="flex items-center gap-2 pr-4 hover:bg-muted/50 md:pr-6">

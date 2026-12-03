@@ -195,26 +195,34 @@ export function editorDescription(tx: Transaction | null) {
  * another ledger holds that record (acrossName). Such a record is never changed from here: it stays
  * in its ledger and counts again there.
  */
-export function endingNote(tx: Pick<Transaction, 'transferEntered' | 'transferPairAdded'> & Across, still: boolean, account: string) {
+export function endingNote(tx: Pick<Transaction, 'transferEntered' | 'transferPairAdded'> & Across, still: boolean, account: string, otherItem = false) {
   if (tx.transferEntered) return `Saving deletes the other side of this transfer, the record in ${account}.`
   if (tx.transferPairAdded) return `Saving deletes the record in ${account}, which the app added for this transfer. This record stays.`
   if (tx.transferLedger)
     return still ? `The record in ${account} stops being the other side. It stays there and counts again.` : `Saving ends this transfer. Both records stay, and the one in ${account} counts again there.`
   return still
-    ? `The record in ${account} stops being the other side. It stays and goes back to uncategorized.`
-    : `Saving ends this transfer. Both records stay, and the one in ${account} goes back to uncategorized.`
+    ? `The record in ${account} stops being the other side. It stays and ${goesBack(otherItem)}.`
+    : `Saving ends this transfer. Both records stay, and the one in ${account} ${goesBack(otherItem)}.`
 }
+
+/** What a record that's no transfer any more gets: a recurring item's payment takes the item's category. */
+const goesBack = (item: unknown) => (item ? 'takes its recurring item’s category' : 'goes back to uncategorized')
 
 /**
  * "Not a transfer" on a matched transfer: the line under it and the message after. Both records stay
- * and lose the transfer's category. Only a record the app added for the transfer is deleted.
- * `account`: the other side's.
+ * and lose the transfer's category, a recurring item's payment for its item's. Only a record the app
+ * added for the transfer is deleted. `account`: the other side's, `otherItem`: it's an item's payment.
  */
-export function notTransferWords(tx: Pick<Transaction, 'transferPairAdded'> & Across, account: string) {
+export function notTransferWords(tx: Pick<Transaction, 'transferPairAdded'> & Partial<Pick<Transaction, 'recurringItemId'>> & Across, account: string, otherItem = false) {
   if (tx.transferLedger) return { note: `Both records stay. The one in ${account} counts again there.`, done: `No longer a transfer. The record in ${account} stays there and counts again.` }
-  return tx.transferPairAdded
-    ? { note: `Deletes the record in ${account}, which the app added for this transfer. This record stays, uncategorized.`, done: `No longer a transfer. The record in ${account} was deleted.` }
-    : { note: 'Both records stay and go back to uncategorized.', done: 'No longer a transfer. Both records stay, uncategorized.' }
+  if (tx.transferPairAdded)
+    return {
+      note: `Deletes the record in ${account}, which the app added for this transfer. This record stays and ${goesBack(tx.recurringItemId)}.`,
+      done: `No longer a transfer. The record in ${account} was deleted.`,
+    }
+  if (!tx.recurringItemId && !otherItem) return { note: 'Both records stay and go back to uncategorized.', done: 'No longer a transfer. Both records stay, uncategorized.' }
+  const note = `Both records stay. This one ${goesBack(tx.recurringItemId)}, and the one in ${account} ${goesBack(otherItem)}.`
+  return { note, done: `No longer a transfer. ${note}` }
 }
 
 /** What Delete deletes, on its button and in the message after: both records when the other side is one the app added, else this one. */
@@ -266,7 +274,8 @@ export function saveFields(s: {
     }
   }
   if (!before) return { categoryId: s.categoryId, transferAccountId: null, notCounted: s.notCounted }
-  const keeps = s.categoryId === undefined || (s.legacy && s.categoryId === before.categoryId)
+  // A transfer ended with no category picked sends none: the server takes its transfer category off, and a recurring item's payment takes the item's.
+  const keeps = s.categoryId === undefined || (s.legacy && s.categoryId === before.categoryId) || (namesAccount(before) && s.categoryId === null)
   return {
     ...(keeps ? {} : { categoryId: s.categoryId }),
     ...(namesAccount(before) ? { transferPairId: null } : {}),

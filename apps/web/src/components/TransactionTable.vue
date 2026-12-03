@@ -482,8 +482,8 @@ async function open(tx: Transaction & Pick<Item, 'across'>) {
 async function setCategory(tx: Transaction, id: number | null) {
   try {
     const saved = await m.update.mutateAsync({ id: tx.id, categoryId: id })
-    // A recurring item's payments share one category.
-    if (tx.recurringItemId && id !== tx.categoryId) toast.success(`Changed for all of ${itemLabels.value.get(tx.recurringItemId) ?? 'its recurring item'}’s payments`)
+    // A recurring item's payments share one category, except its transfers, which keep their own.
+    if (tx.recurringItemId && !namesAccount(saved) && id !== tx.categoryId) toast.success(`Changed for all of ${itemLabels.value.get(tx.recurringItemId) ?? 'its recurring item'}’s payments`)
     ui.askAboutPayee(saved)
   } catch (err) {
     toast.error(errorMessage(err))

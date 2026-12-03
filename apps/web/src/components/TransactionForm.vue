@@ -160,7 +160,7 @@ async function notPartOfItem() {
   if (!tx?.recurringItemId) return
   try {
     const item = await rm.notPayment.mutateAsync({ id: tx.recurringItemId, transactionId: tx.id })
-    toast.success(`No longer part of ${recurringLabel(item)}`, { description: 'It’s uncategorized now.' })
+    toast.success(`No longer part of ${recurringLabel(item)}`, { description: namesAccount(tx) ? 'It keeps its transfer category.' : 'It’s uncategorized now.' })
     emit('done')
   } catch (err) {
     toast.error(errorMessage(err))
@@ -616,7 +616,8 @@ const endNote = computed(() => {
   const p = keptPair.value
   // Still that account: the other side stays unless another line of the list is on. Unread yet, nothing is said.
   if (keeps.value && (!p || !offered.value.length || choice.value === p.id || (choice.value === 'new' && tx.transferPairAdded))) return null
-  return endingNote(tx, kind.value === 'transfer', acrossName(accountOf(tx.transferAccountId)?.name, tx.transferLedger) ?? 'the other account')
+  const otherItem = pair.data.value?.id === tx.transferPairId && !!pair.data.value.recurringItemId
+  return endingNote(tx, kind.value === 'transfer', acrossName(accountOf(tx.transferAccountId)?.name, tx.transferLedger) ?? 'the other account', otherItem)
 })
 /** A transfer's category: the one you picked, else the one it or its other side has, else the one the server gives it. */
 const transferCategoryId = computed(() => {
@@ -812,6 +813,7 @@ async function save(addAnother = false): Promise<boolean> {
       })
     if (editing.value) {
       const before = editing.value
+      const fields = sent(before)
       const saved = await m.update.mutateAsync({
         id: editing.value.id,
         accountId: accountId.value!,
@@ -822,14 +824,14 @@ async function save(addAnother = false): Promise<boolean> {
         ...(nameChanged.value ? { name: name.value.trim() || null } : {}),
         notes: notes.value.trim() || null,
         tags: tags.value,
-        ...sent(before),
+        ...fields,
         ...(kind.value !== 'transfer' && parts.value && partsChanged(before) ? { parts: partsInput() } : {}),
       })
       const said = [
         saved.transferWaiting && !before.transferWaiting && `It waits for its other side from ${accountsById.value.get(saved.transferAccountId ?? -1)?.name ?? 'the bank'}.`,
         saved.correctedAt && !before.correctedAt && 'You corrected the bank’s data, so bank syncs leave its amount and date alone.',
-        // A recurring item's payments share one category.
-        saved.recurringItemId && !saved.parts && saved.categoryId !== before.categoryId && 'Its recurring item’s other payments have the new category too.',
+        // A recurring item's payments share one category, except its transfers, which keep their own. One that took the item's sent none.
+        saved.recurringItemId && !saved.parts && !namesAccount(saved) && fields.categoryId !== undefined && saved.categoryId !== before.categoryId && 'Its recurring item’s other payments have the new category too.',
         // And one name.
         saved.recurringItemId && saved.name !== before.name && 'Its recurring item and its other payments have the new name too.',
       ].filter(Boolean)
@@ -1029,7 +1031,9 @@ const kinds: Array<{ value: Kind; label: string }> = [
             ? 'The name of the purchase it refunds. Renaming that one renames this too.'
             : editing?.recurringItemId
               ? 'What it is. It’s shared with its recurring item: renaming it renames the item and all its payments.'
-              : kind === 'transfer'
+              : kind === 'transfer' && pair.data.value?.recurringItemId
+                ? 'What this transfer is, like “Rent share”. It shows in lists and search finds it. Its other side has its recurring item’s name.'
+                : kind === 'transfer'
                 ? 'What this transfer is, like “Rent share”. It shows in lists, on both sides when the other one was entered here, and search finds it.'
                 : 'What this one is, like “Suitcase”, when the payee doesn’t say. It shows in place of the payee, and search finds it.'
         "
