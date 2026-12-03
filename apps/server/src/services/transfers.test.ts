@@ -1080,7 +1080,7 @@ describe('choosing a transfer’s other side', () => {
     expect(count(w)).toBe(before + 1)
   })
 
-  it('never offers or takes another ledger’s record', async () => {
+  it('offers and takes another ledger’s record only with that ledger’s context (cross-ledger-transfers.test.ts)', async () => {
     const w = world()
     const family = testLedger(w.storage)
     const account = makeAccount(family, 'Savings', 'savings')

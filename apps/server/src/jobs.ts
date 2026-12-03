@@ -2,7 +2,7 @@ import { purgeIdempotencyKeys } from './api/idempotency'
 import { dailyUpkeep } from './db/client'
 import { LedgerScopeError } from './db/scope'
 import type { BankService } from './services/bank/service'
-import type { AppContext } from './services/context'
+import type { AppContext, CtxOf } from './services/context'
 import { detectRecurring } from './services/recurring'
 import { setAppSetting, today } from './services/settings'
 import { purgeDeleted } from './services/transactions'
@@ -12,7 +12,7 @@ import type { Storage } from './storage'
 export const LAST_JOB_ERROR = 'jobs.lastError'
 
 /** One ledger's daily maintenance: what it says it did, for the log. */
-export type DailyTask = (ctx: AppContext) => string | null
+export type DailyTask = (ctx: AppContext, ctxOf: CtxOf) => string | null
 
 /** Suggests new recurring items, then deletes what's been in the trash for 30 days. */
 export const DAILY_TASKS: DailyTask[] = [
@@ -20,8 +20,8 @@ export const DAILY_TASKS: DailyTask[] = [
     const { created } = detectRecurring(ctx)
     return created ? `${created} new recurring suggestion(s)` : null
   },
-  (ctx) => {
-    purgeDeleted(ctx)
+  (ctx, ctxOf) => {
+    purgeDeleted(ctx, 30, { ctxOf, actor: { name: 'web', apiKeyId: null } })
     return null
   },
 ]
@@ -36,7 +36,7 @@ export function runDailyJobs(storage: Storage, tasks: DailyTask[] = DAILY_TASKS)
   for (const ledger of storage.registry.list().filter((l) => !l.archived)) {
     try {
       const ctx = storage.registry.context(ledger.id)
-      const said = ctx.q.transaction(() => tasks.map((task) => task(ctx)))
+      const said = ctx.q.transaction(() => tasks.map((task) => task(ctx, storage.ctxOf)))
       for (const line of said) if (line) console.log(`[jobs] ${ledger.name}: ${line}`)
     } catch (err) {
       failed.push(ledger.id)

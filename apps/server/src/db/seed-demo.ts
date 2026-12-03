@@ -10,7 +10,7 @@ import { createCustomReport } from '../services/custom-reports'
 import { addPayment, confirmRecurring, createRecurring, detectRecurring, dismissRecurring, listRecurring } from '../services/recurring'
 import { today } from '../services/settings'
 import { refuseWhileSharing } from '../services/sharing'
-import { insertTransaction } from '../services/transactions'
+import { endLinksAcross, insertTransaction } from '../services/transactions'
 import type { Storage } from '../storage'
 import { clearLedger, safetyCopy } from './maintenance'
 
@@ -47,6 +47,8 @@ export function clearForDemo(storage: Storage, ctx: AppContext): string | null {
   storage.sqlite.transaction(() => {
     const splitOff = ctx.q.column<number>('SELECT id FROM ledger_accounts WHERE ledger_id = @ledger AND home_ledger_id = @ledger AND split_from_id IS NOT NULL ORDER BY id')
     for (const id of splitOff) leaveSplitOffBankIds(ctx, storage.ctxOf, id)
+    // Transfers with records other ledgers hold end there first: those records stay, counted again.
+    endLinksAcross(ctx, { ctxOf: storage.ctxOf, actor: { name: 'web', apiKeyId: null } }, 'went with the ledger’s data')
     clearLedger(storage.sqlite, ctx.ledger.id, KEPT_FOR_DEMO)
   })()
   return backup

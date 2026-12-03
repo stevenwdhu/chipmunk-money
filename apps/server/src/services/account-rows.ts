@@ -53,6 +53,21 @@ export interface AccountLedger {
   isOpening: boolean
 }
 
+/** Where a record is, as a transfer's other side in another ledger is read (otherSides). */
+export interface OtherSide {
+  id: number
+  ledgerId: string
+  /** Its ledger's slug and name. */
+  slug: string
+  name: string
+  accountId: number
+  accountName: string
+  accountType: string
+  /** The record it names as its other side. */
+  pairId: number | null
+  deleted: boolean
+}
+
 /** What one ledger holds on the account: its live rows, counted and summed. */
 export interface Held {
   ledgerId: string
@@ -639,6 +654,38 @@ const READS = {
          AND (@from IS NULL OR t.date >= @from) AND (@to IS NULL OR t.date <= @to) AND (@cursor IS NULL OR ${SORT_KEY} < @cursor)
        ORDER BY ${SORT_KEY} DESC LIMIT @limit`,
       { accountId, from: opts.from ?? null, to: opts.to ?? null, cursor: opts.cursor ?? null, limit: opts.limit },
+    )
+  },
+
+  /**
+   * Where these records are, for a transfer whose two sides two ledgers hold: each one's ledger and
+   * account by id and name, the record it names as its other side, and whether it's deleted. Nothing
+   * else of the record: the rest is read through its own ledger's context, by a caller allowed there.
+   * Not the rows kept only for their bank ids. For transactions.ts only.
+   */
+  otherSides(db: UnscopedQuery, ids: readonly number[]): OtherSide[] {
+    if (!ids.length) return []
+    return db
+      .all<Omit<OtherSide, 'deleted'> & { deleted: number }>(
+        `SELECT t.id, t.ledger_id AS ledgerId, l.slug, l.name, t.account_id AS accountId, a.name AS accountName, a.type AS accountType,
+           t.transfer_pair_id AS pairId, t.deleted_at IS NOT NULL AS deleted
+         FROM transactions t JOIN accounts a ON a.id = t.account_id JOIN ledgers l ON l.id = t.ledger_id
+         WHERE t.bank_id_only = 0 AND t.id IN (SELECT value FROM json_each(?))`,
+        JSON.stringify(ids),
+      )
+      .map((r) => ({ ...r, deleted: !!r.deleted }))
+  },
+
+  /**
+   * The records other ledgers hold that name a row of `ledgerId` as their transfer's other side (one of
+   * `ids`, or any of its rows): each by id, with its ledger and the row it names. For endLinksAcross
+   * (transactions.ts), which lets each go through its own ledger's context before that row goes.
+   */
+  pairedElsewhere(db: UnscopedQuery, ledgerId: string, ids?: readonly number[]): Array<{ id: number; ledgerId: string; pairId: number }> {
+    return db.all(
+      `SELECT p.id, p.ledger_id AS ledgerId, t.id AS pairId FROM transactions t JOIN transactions p ON p.transfer_pair_id = t.id
+       WHERE t.ledger_id = @ledgerId AND p.ledger_id <> t.ledger_id AND (@ids IS NULL OR t.id IN (SELECT value FROM json_each(@ids))) ORDER BY p.id`,
+      { ledgerId, ids: ids ? JSON.stringify(ids) : null },
     )
   },
 

@@ -223,6 +223,7 @@ export function toListRow(row: AccountTransaction, accountId: number): ListRow {
     notes: row.notes,
     recurringItemId: null,
     transferPairId: null,
+    transferLedger: null,
     transferEntered: false,
     transferMatched: false,
     transferPairAdded: false,

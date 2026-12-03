@@ -83,7 +83,7 @@ describe('views', () => {
 describe('guard triggers', () => {
   const CROSS = 'cross-ledger reference'
 
-  it('keep a transaction to its ledger’s account, category, recurring item, import batch and transfer pair', () => {
+  it('keep a transaction to its ledger’s account, category, recurring item and import batch, and let its transfer pair be another ledger’s', () => {
     const w = world()
     const insert = (values: Record<string, unknown>) =>
       w.sqlite
@@ -96,7 +96,8 @@ describe('guard triggers', () => {
     expect(() => insert({ category: w.c.category })).toThrow(CROSS)
     expect(() => insert({ item: w.b.item })).toThrow(CROSS)
     expect(() => insert({ batch: w.b.batch })).toThrow(CROSS)
-    expect(() => insert({ pair: w.b.purchase })).toThrow(CROSS)
+    // 0009: a transfer's two sides may be held by two ledgers.
+    insert({ pair: w.b.purchase })
     insert({ account: w.a.account, category: w.shared.fun, item: w.a.item, batch: w.a.batch, pair: w.a.purchase })
     // A ledger with its own list can't use the shared one.
     expect(() =>
@@ -109,7 +110,7 @@ describe('guard triggers', () => {
     expect(() => update('category_id', w.c.category)).toThrow(CROSS)
     expect(() => update('recurring_item_id', w.b.item)).toThrow(CROSS)
     expect(() => update('import_batch_id', w.b.batch)).toThrow(CROSS)
-    expect(() => update('transfer_pair_id', w.b.purchase)).toThrow(CROSS)
+    update('transfer_pair_id', w.b.purchase)
     update('account_id', w.a.savings)
     update('category_id', w.shared.fun)
     update('recurring_item_id', w.a.item)
@@ -317,7 +318,8 @@ describe('guard triggers', () => {
     expect(() => w.run("INSERT INTO review_rules (ledger_id, pattern) VALUES ('A', 'E-TRANSFER')")).toThrow(/UNIQUE constraint/)
     w.run("INSERT INTO review_rules (ledger_id, pattern) VALUES ('B', 'E-TRANSFER')")
     // A transaction moves only to a ledger that has its account (move-rows.test.ts has the rest).
-    expect(() => w.run("UPDATE transactions SET ledger_id = 'B' WHERE id = ?", w.a.purchase)).toThrow('a transaction moves only to a ledger that has its account')
+    // guard_transactions_update, made again in 0009, is the newer trigger and refuses it first.
+    expect(() => w.run("UPDATE transactions SET ledger_id = 'B' WHERE id = ?", w.a.purchase)).toThrow('cross-ledger reference')
   })
 
   it("don't let a stray delete of a ledger take its data", () => {

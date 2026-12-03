@@ -387,7 +387,7 @@ function keepOnOwnAccount(home: AppContext, member: AppContext, ctxOf: CtxOf, ac
     "SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ? AND deleted_at IS NOT NULL AND removed_at IS NULL AND status = 'pending' AND external_id IS NOT NULL ORDER BY id",
     accountId,
   )
-  for (let i = 0; i < gone.length; i += MOVE_LIMIT) sentAsDeleted += sendAsDeleted(member, ctxOf, { ids: gone.slice(i, i + MOVE_LIMIT), to: home.ledger.id })
+  for (let i = 0; i < gone.length; i += MOVE_LIMIT) sentAsDeleted += sendAsDeleted(member, ctxOf, { ids: gone.slice(i, i + MOVE_LIMIT), to: home.ledger.id, actor })
 
   const facts = home.accountWide.account(accountId)!
   const place = member.q.get<{ institutionId: number; sort: number; archivedAt: string | null }>(
@@ -513,7 +513,7 @@ function leave(
   const splits = letSplitsGo(home, member, ctxOf, accountId, rows, actor)
   // The rows it has only for their bank ids are the account's, not its own: they go home whatever it chose.
   const known = member.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ? AND bank_id_only = 1 ORDER BY id', accountId)
-  for (let i = 0; i < known.length; i += MOVE_LIMIT) sendAsDeleted(member, ctxOf, { ids: known.slice(i, i + MOVE_LIMIT), to: home.ledger.id })
+  for (let i = 0; i < known.length; i += MOVE_LIMIT) sendAsDeleted(member, ctxOf, { ids: known.slice(i, i + MOVE_LIMIT), to: home.ledger.id, actor })
   let moved = 0
   let sentAsDeleted = 0
   let recurringItems = 0
@@ -531,7 +531,7 @@ function leave(
       deferred.push(...result.deferred!)
     }
     const gone = member.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ? AND deleted_at IS NOT NULL ORDER BY id', accountId)
-    for (let i = 0; i < gone.length; i += MOVE_LIMIT) sentAsDeleted += sendAsDeleted(member, ctxOf, { ids: gone.slice(i, i + MOVE_LIMIT), to: home.ledger.id })
+    for (let i = 0; i < gone.length; i += MOVE_LIMIT) sentAsDeleted += sendAsDeleted(member, ctxOf, { ids: gone.slice(i, i + MOVE_LIMIT), to: home.ledger.id, actor })
     recurringItems = member.q.run('UPDATE recurring_items SET account_id = NULL WHERE ledger_id = @ledger AND account_id = ?', accountId).changes
     // Transfers that named the account are to or from outside this ledger now.
     member.q.run('UPDATE transactions SET transfer_account_id = NULL WHERE ledger_id = @ledger AND transfer_account_id = ?', accountId)

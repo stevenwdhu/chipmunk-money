@@ -13,6 +13,7 @@ import { MOVE_LIMIT, moveTransactions, sendAsBankIds, sendAsDeleted } from './mo
 import { today } from './settings'
 import { changeHome, changeWords, moveChunks, splitNotice, stepWords } from './sharing'
 import { leaveSplits } from './splits'
+import { endLinksAcross } from './transactions'
 
 /**
  * What's asked before a ledger is deleted, erased or archived, and what the answers then do. The
@@ -346,7 +347,7 @@ const sharedAccounts: Topic = {
           return sent
         }
         const known = ctx.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ? AND bank_id_only = 1 ORDER BY id', accountId)
-        each(known, (ids) => sendAsDeleted(ctx, ctxOf, { ids, to: homeId }))
+        each(known, (ids) => sendAsDeleted(ctx, ctxOf, { ids, to: homeId, actor }))
         // The ones a person deleted that have a bank id go home, kept for it: the bank still sends
         // them. One the bank removed goes with the ledger: sent home it would pass for one a person
         // deleted, and the posted row that replaces it would stay deleted too.
@@ -354,7 +355,7 @@ const sharedAccounts: Topic = {
           'SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ? AND deleted_at IS NOT NULL AND removed_at IS NULL AND external_id IS NOT NULL AND bank_id_only = 0 ORDER BY id',
           accountId,
         )
-        bankIds += each(gone, (ids) => sendAsBankIds(ctx, ctxOf, { ids, to: homeId }))
+        bankIds += each(gone, (ids) => sendAsBankIds(ctx, ctxOf, { ids, to: homeId, actor }))
         if (target) {
           const to = target.ledgerId
           for (const ids of moveChunks(ctx, accountId)) {
@@ -370,7 +371,7 @@ const sharedAccounts: Topic = {
             'SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ? AND deleted_at IS NULL AND external_id IS NOT NULL ORDER BY id',
             accountId,
           )
-          bankIds += each(synced, (ids) => sendAsBankIds(ctx, ctxOf, { ids, to: homeId }))
+          bankIds += each(synced, (ids) => sendAsBankIds(ctx, ctxOf, { ids, to: homeId, actor }))
           if (deleted) changes.push(`${me.name}’s ${count(deleted, 'transaction')} on ${name} ${deleted === 1 ? 'was' : 'were'} deleted.`)
         }
         if (bankIds) {
@@ -493,7 +494,9 @@ export function requireAnswers(ctx: AppContext, action: LedgerAction, answers: L
  * elsewhere), and its rows: moved to the ledger chosen, or deleted, the ones with a bank id going to
  * the home as rows kept only for it, as its deleted ones with a bank id always do. Then the opening
  * balance goes to the home, when this ledger carried it. Last, the accounts it kept its rows on when
- * it stopped sharing one leave their bank ids with the account they were split off from. Activity
+ * it stopped sharing one leave their bank ids with the account they were split off from. Before any
+ * of it, when the ledger is deleted or erased, its transfers with records other ledgers hold end
+ * (endLinksAcross). Activity
  * in every ledger touched. Returns what was done, in words, and what to categorize once committed
  * (categorizeMoved).
  */
@@ -507,6 +510,12 @@ export function applyAnswers(
   return ctx.q.transaction(() => {
     requireAnswers(ctx, action, answers, opts.allowed)
     const applied: Applied = { changes: [], categorize: new Map() }
+    // A ledger that goes takes its rows with it: the records other ledgers hold as their transfers' other sides are let go first,
+    // each in its own ledger (403 for a caller who can't use one of them).
+    if (action !== 'archive') {
+      const ended = endLinksAcross({ ...ctx, usable: opts.allowed ? [...opts.allowed] : null }, { ctxOf, actor: opts.actor }, action === 'delete' ? 'went with the ledger' : 'went with the ledger’s data')
+      if (ended) applied.changes.push(`${ended} transfer${ended === 1 ? '' : 's'} with a record in another ledger ${ended === 1 ? 'is' : 'are'} unlinked. The other ledger’s records stay there and count again.`)
+    }
     for (const topic of TOPICS) {
       const one = topic.apply(ctx, ctxOf, action, answers, opts.actor)
       applied.changes.push(...one.changes)

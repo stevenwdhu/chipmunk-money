@@ -313,8 +313,21 @@ function upgradeProblems(migrations: string): string[] {
     ['a transaction moved to another ledger', run("UPDATE transactions SET ledger_id = 'B' WHERE id = ?", A.purchase)],
     ['an account moved to another ledger', run("UPDATE accounts SET ledger_id = 'B' WHERE id = ?", A.account)],
     ["a refund linked to another ledger's purchase", run("INSERT INTO transaction_links (kind, money_in_id, money_out_id, amount_minor) VALUES ('refund', ?, ?, 1)", A.refund, B.purchase)],
+    // 0009 made the transactions guards again without the transfer pair: the rest of them holds.
+    ["a transaction with another ledger's recurring item", run('UPDATE transactions SET recurring_item_id = ? WHERE id = ?', B.item, A.purchase)],
+    ["a transaction with another ledger's import batch", run('UPDATE transactions SET import_batch_id = ? WHERE id = ?', B.batch, A.purchase)],
+    ["a transfer naming another ledger's account", run('UPDATE transactions SET transfer_account_id = ? WHERE id = ?', B.savings, A.purchase)],
+    ["a transfer rejected with another ledger's row", run('INSERT INTO transfer_rejections (in_id, out_id) VALUES (?, ?)', A.refund, B.purchase)],
   ]
   for (const [what, write] of guards) if (!refusedByGuard(write)) problems.push(`${what} was let through`)
+  // 0009: a transfer's two sides may be held by two ledgers, each naming the other, made by an UPDATE or as the row is added.
+  try {
+    run('UPDATE transactions SET transfer_pair_id = ? WHERE id = ?', B.transferIn, A.transferOut)()
+    run('UPDATE transactions SET transfer_pair_id = ? WHERE id = ?', A.transferOut, B.transferIn)()
+    run("INSERT INTO transactions (ledger_id, account_id, date, amount_minor, payee, payee_key, transfer_pair_id) VALUES ('A', ?, '2026-09-01', -100, 'x', 'x', ?)", A.account, B.purchase)()
+  } catch (err) {
+    problems.push(`a transfer paired with another ledger's row was refused: ${(err as Error).message}`)
+  }
   try {
     transaction(A.account)()
   } catch (err) {
@@ -352,7 +365,7 @@ function rebuildTable(name: string, opts: { legacyRename?: boolean; view?: strin
 }
 
 describe('upgrading a database from the baseline', () => {
-  it('keeps every row, foreign key, account and guard', () => {
+  it('keeps every row, foreign key, account and guard, and lets a transfer pair be another ledger’s (0009)', () => {
     expect(upgradeProblems(env.migrations)).toEqual([])
   })
 

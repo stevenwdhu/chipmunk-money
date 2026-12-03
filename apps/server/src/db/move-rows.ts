@@ -169,8 +169,9 @@ const CROSSINGS: Record<string, string> = {
     WHERE r.ledger_id <> t.ledger_id AND (${HELD('t.ledger_id')} OR ${HELD('r.ledger_id')})`,
   'transaction with another ledger’s import batch': `SELECT count(*) FROM transactions t JOIN import_batches b ON b.id = t.import_batch_id
     WHERE b.ledger_id <> t.ledger_id AND (${HELD('t.ledger_id')} OR ${HELD('b.ledger_id')})`,
-  'transfer paired across ledgers': `SELECT count(*) FROM transactions t JOIN transactions p ON p.id = t.transfer_pair_id
-    WHERE p.ledger_id <> t.ledger_id AND (${HELD('t.ledger_id')} OR ${HELD('p.ledger_id')})`,
+  // A transfer's two sides may be held by two ledgers. Half of one is the problem: a pair that is gone or doesn't point back.
+  'transfer whose other side doesn’t point back': `SELECT count(*) FROM transactions t LEFT JOIN transactions p ON p.id = t.transfer_pair_id
+    WHERE t.transfer_pair_id IS NOT NULL AND p.transfer_pair_id IS NOT t.id AND (${HELD('t.ledger_id')} OR ${HELD('p.ledger_id')})`,
   'transfer naming an account its ledger doesn’t have': `SELECT count(*) FROM transactions t WHERE t.transfer_account_id IN (SELECT a.id FROM accounts a WHERE a.ledger_id <> t.ledger_id
     AND NOT EXISTS (SELECT 1 FROM account_ledgers m WHERE m.account_id = a.id AND m.ledger_id = t.ledger_id)) AND ${HELD('t.ledger_id')}`,
   'link across ledgers': `SELECT count(*) FROM transaction_links l JOIN transactions i ON i.id = l.money_in_id JOIN transactions o ON o.id = l.money_out_id
@@ -189,7 +190,8 @@ const CROSSINGS: Record<string, string> = {
 
 /**
  * Every reference that crosses ledgers, by what it is, with how many there are: none is how it
- * should be. A transaction's account, category, parts' categories, recurring item, import batch, transfer pair and the account its transfer names,
+ * should be. A transaction's account, category, parts' categories, recurring item, import batch and the account its transfer names,
+ * a transfer pair that is gone or doesn't point back (two ledgers may hold a transfer's two sides, each naming the other),
  * a recurring item's account, links, rejected pairs, tags, dues and not-payments, and bank
  * payloads (which point only at rows the account's home holds). With `ledgers`, only references
  * from or to rows those ledgers hold. Read with every ledger in scope (`db`).

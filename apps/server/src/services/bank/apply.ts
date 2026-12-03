@@ -380,9 +380,10 @@ export function applyRemoteTransactions(
         undoSplit(at, ctxOf, p.id, syncActor(provider))
       }
       // A transfer's side: the transfer ends as when a person deletes one side. The other side is an expense or income
-      // again with no category, or goes too when the app added it (unless it's a split payment, which stays).
+      // again with no category, or goes too when the app added it (unless it's a split payment, which stays). One another
+      // ledger holds is let go there, and stays.
       if (p.transferPairId !== null) {
-        unpairTransfer(at, p.id, { reject: true, deleteEntered: !splitPartOf(at, p.transferPairId) })
+        unpairTransfer(at, p.id, { reject: true, deleteEntered: !splitPartOf(at, p.transferPairId), across: { ctxOf, actor: syncActor(provider) }, why: 'was removed by the bank' })
         at.q.run(`UPDATE transactions SET transfer_fee_minor = 0, transfer_discount_minor = 0, ${NO_TRANSFER_CATEGORY} WHERE id = ? AND ledger_id = @ledger`, p.id)
       }
       one(at.q.run('UPDATE transactions SET deleted_at = @now, removed_at = @now WHERE id = @id AND ledger_id = @ledger AND deleted_at IS NULL', { now, id: p.id }), 'removal', p.id)

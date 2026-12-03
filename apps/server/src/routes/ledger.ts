@@ -190,6 +190,9 @@ export function toCsv(rows: Array<Record<string, unknown>>, text: ReadonlySet<st
 /** Whoever made the request, as the activity log names them: for a service that records in several ledgers. */
 const acting = (c: C): ActivityActor => ({ name: actorName(c.var.actor), apiKeyId: c.var.actor.kind === 'key' ? c.var.actor.key.id : null })
 
+/** For a transfer whose other side another ledger holds: that ledger's context, and who acts (transactions.ts). */
+const acrossOf = (storage: Storage, c: C): txs.Across => ({ ctxOf: storage.ctxOf, actor: acting(c) })
+
 /** Records a change in this ledger's activity log, as whoever made the request. */
 function log(c: C, entry: ActivityEntry) {
   recordActivity(c.var.ctx, acting(c), entry)
@@ -240,6 +243,10 @@ const describe = (t: Transaction) => `${t.payee} ${money(t)} on ${t.date}`
 const ACROSS =
   ' A key limited to some ledgers must be allowed in every ledger this touches (403 otherwise). An id another ledger holds is answered like one that doesn’t exist.'
 
+/** The same for a transfer whose other side another ledger holds, where the app is told which ledger an account is in. */
+const ACROSS_TRANSFER =
+  ' A key limited to some ledgers must be allowed in both ledgers (403 otherwise, with the same answer for a record or an account that doesn’t exist).'
+
 /** What a list of AI records says, for the ledger's and the app's. */
 export const AI_USAGE =
   'What AI was asked to do, one record per thing asked: a category for a payee (the payee as the ledger calls it is all that’s kept of the transaction), names for payees, a connection test. The primary provider failing and the fallback answering is one record that is `ok`, with `primaryError`. A failure asked again (a retry, the next sync, by hand) corrects its record, never a second one. A failed record reads `unneeded` once nothing is left to ask: the payee has no uncategorized transaction, or the payees all have names. One asked with POST /categorize/again about transactions that had a category (`again`) remembers which ones, and reads `unneeded` once none of them is still open: each is deleted, has another category, was confirmed by a person if it waited for review, or is one POST /categorize/again leaves as it is (its payee is one you always set one way). A request to name payees is about the payees of every ledger, so a key limited to some ledgers gets nothing of it: no record, no count, no tokens. `recent` is the newest 20, and the totals count every record.'
@@ -273,6 +280,8 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
   r.hono.use('*', async (c, next) => {
     const ctx = storage.registry.context(c.req.param('ledger')!)
     requireLedger(c.var.actor, ctx.ledger.id)
+    // What a record shows of a transfer's other side in another ledger goes by the ledgers the caller may use.
+    ctx.usable = usableLedgers(c)
     c.set('ctx', ctx)
     await next()
   })
@@ -312,11 +321,11 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'read',
       summary: 'Find the records that could be a transfer’s other side',
       description:
-        'For a transfer as it is typed, saved or not: the records in the other account that could be its other side. Not deleted, the other direction, the same transfer amount (each record’s own fee and discount counted, or the ones given), within 31 days, in any category, not another transfer’s side, not split, linked or a recurring item’s payment. The nearest date first, up to 20. With `near`, the records with another amount come after those, the closest amount first, and `exact` tells the two apart. `auto` is the one the app picks by itself when none is chosen, and `current` the other side it has now, which is always listed. Choose one with `transferPairId` on POST /transactions or PATCH /transactions/{id}, or none of them with `transferNew`.',
+        'For a transfer as it is typed, saved or not: the records in the other account that could be its other side. Not deleted, the other direction, the same transfer amount (each record’s own fee and discount counted, or the ones given), within 31 days, in any category, not another transfer’s side, not split, linked or a recurring item’s payment. The nearest date first, up to 20. `accountId` may be an account of another ledger you can use: then, and for an account several ledgers share, the records on it that each other ledger holds follow, up to 20 a ledger, each with its `ledger`, and none of them `auto` (nothing links across ledgers by itself). Archived ledgers are left out. A key limited to some ledgers gets only the ledgers it can use, and 403 for an account none of them has. With `near`, the records with another amount come after those, the closest amount first, and `exact` tells the two apart. `auto` is the one the app picks by itself when none is chosen, and `current` the other side it has now, which is always listed. Choose one with `transferPairId` on POST /transactions or PATCH /transactions/{id}, or none of them with `transferNew`.',
       query: transferCandidatesQuerySchema,
       response: z.array(transferCandidateSchema),
     },
-    (c, { query }) => txs.listTransferCandidates(c.var.ctx, query),
+    (c, { query }) => txs.listTransferCandidates(c.var.ctx, query, acrossOf(storage, c)),
   )
   r.get(
     '/transactions/span',
@@ -330,7 +339,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Create a transaction',
       description:
-        'Leave out `categoryId` to let the app suggest one from your history (or AI); suggestions are flagged `needsReview`. With `parts`, it’s split into categories from the start. With an `externalId` that the account already has, nothing is added and the existing transaction is returned with status 200.',
+        'Leave out `categoryId` to let the app suggest one from your history (or AI); suggestions are flagged `needsReview`. With `parts`, it’s split into categories from the start. With an `externalId` that the account already has, nothing is added and the existing transaction is returned with status 200. A transfer is with another account of the ledger, or with a record another ledger holds (`transferPairId`): then the two records are linked, one in each ledger, neither ledger counts them, and both ledgers’ activity says so.' + ACROSS_TRANSFER,
       body: transactionCreateSchema,
       response: transactionSchema,
       status: 201,
@@ -345,7 +354,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
         }
         if (existing) return c.json(txs.getTransaction(c.var.ctx, existing.id), 200)
       }
-      const t = await txs.createTransaction(c.var.ctx, body)
+      const t = await txs.createTransaction(c.var.ctx, body, { across: acrossOf(storage, c) })
       log(c, { action: 'create', entity: 'transaction', entityId: t.id, summary: `Added ${describe(t)}`, after: t })
       void tidyNewPayees(names.worldOf(storage))
       return t
@@ -364,7 +373,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       dryRun: true,
     },
     (c, { body, dryRun }) => {
-      const result = txs.withChanges(c.var.ctx, body.ids, () => txs.bulkUpdate(c.var.ctx, body))
+      const result = txs.withChanges(c.var.ctx, body.ids, () => txs.bulkUpdate(c.var.ctx, body, acrossOf(storage, c)))
       const what = body.delete ? 'Deleted' : 'Changed'
       if (result.updated) {
         log(c, {
@@ -570,13 +579,13 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Update a transaction',
       description:
-        'Only the fields you send change. Setting `categoryId` also teaches the app for this payee, and on a transaction split into categories it undoes the split. A transfer category is for a transfer: on a record with no other account it is refused (400), unless it is the one the record has already. `transferHint: false` says a record marked as looking like a transfer isn’t one. `tags` replaces all tags. `parts` splits it into categories, as PUT /transactions/{id}/parts does. `recurringItemId` adds it to that recurring item as one payment, as POST /recurring/{id}/add-payment does: outside the item’s price variation too, and a second one in a period is an extra payment. Its payee isn’t added to the item’s, and no others like it are linked (POST /recurring/{id}/link-payment does that). It then has the item’s category, whatever `categoryId` says in the same request (one split into categories keeps its parts and its category): to change the category of an item and its payments, send `categoryId` for one of its payments on its own. All of it happens or none: when the item refuses the payment (400, with the reason), no other field you sent changes.',
+        'Only the fields you send change. Setting `categoryId` also teaches the app for this payee, and on a transaction split into categories it undoes the split. A transfer category is for a transfer: on a record with no other account it is refused (400), unless it is the one the record has already. `transferHint: false` says a record marked as looking like a transfer isn’t one. `tags` replaces all tags. `parts` splits it into categories, as PUT /transactions/{id}/parts does. `recurringItemId` adds it to that recurring item as one payment, as POST /recurring/{id}/add-payment does: outside the item’s price variation too, and a second one in a period is an extra payment. Its payee isn’t added to the item’s, and no others like it are linked (POST /recurring/{id}/link-payment does that). It then has the item’s category, whatever `categoryId` says in the same request (one split into categories keeps its parts and its category): to change the category of an item and its payments, send `categoryId` for one of its payments on its own. All of it happens or none: when the item refuses the payment (400, with the reason), no other field you sent changes. A transfer whose other side another ledger holds (`transferLedger`) is two records and a link: nothing you change here changes the other ledger’s record but the link itself and that record’s fee and discount (`pairFeeMinor`, `pairDiscountMinor`), the two sides must still balance, and each side keeps its own ledger’s category. Ending the link leaves the other record in its ledger, counted again with no category, and both ledgers’ activity says so.' + ACROSS_TRANSFER,
       body: transactionUpdateSchema,
       response: transactionSchema,
     },
     (c, { params, body }) => {
       const before = txs.getTransaction(c.var.ctx, params.id)
-      const after = txs.updateTransaction(c.var.ctx, params.id, body)
+      const after = txs.updateTransaction(c.var.ctx, params.id, body, acrossOf(storage, c))
       logUpdate(c, 'transaction', after.id, `Edited ${describe(before)}`, before, after)
       // "It's not a transfer", and your history had nothing for it: AI is asked, and not offered that answer.
       if (body.transferHint === false && before.transferHint && after.categoryId === null && aiEnabled(c.var.ctx)) {
@@ -592,12 +601,12 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Delete a transaction',
       description:
-        'Deleted transactions can be restored for 30 days. Deleting one side of an entered transfer (`transferEntered`) deletes both, and restoring one brings both back. Deleting one side of a matched transfer deletes that record only: the other is an expense or income again, with no category, unless the app added it for the transfer, in which case it is deleted too.',
+        'Deleted transactions can be restored for 30 days. Deleting one side of an entered transfer (`transferEntered`) deletes both, and restoring one brings both back. Deleting one side of a matched transfer deletes that record only: the other is an expense or income again, with no category, unless the app added it for the transfer, in which case it is deleted too. An other side that another ledger holds (`transferLedger`) always stays in its ledger, counted again, and restoring this record doesn’t link the two again.' + ACROSS_TRANSFER,
       status: 204,
     },
     (c, { params }) => {
       const before = txs.getTransaction(c.var.ctx, params.id)
-      txs.deleteTransaction(c.var.ctx, params.id)
+      txs.deleteTransaction(c.var.ctx, params.id, acrossOf(storage, c))
       log(c, { action: 'delete', entity: 'transaction', entityId: before.id, summary: `Deleted ${describe(before)}`, before })
     },
   )
@@ -901,7 +910,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
     },
     (c, { params }) => {
       const before = accounts.getAccount(c.var.ctx, params.id)
-      const { kept } = accounts.deleteAccount(c.var.ctx, storage.ctxOf, params.id, usableLedgers(c))
+      const { kept } = accounts.deleteAccount(c.var.ctx, storage.ctxOf, params.id, usableLedgers(c), acting(c))
       log(c, { action: 'delete', entity: 'account', entityId: before.id, summary: `Deleted the account ${before.name}`, before })
       // The account it was split off from keeps its bank ids, in another ledger: that one's log says so.
       if (kept) {

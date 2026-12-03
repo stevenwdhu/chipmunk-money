@@ -13,10 +13,12 @@ import {
   monthRange,
 } from '@chipmunk/shared'
 import type { AccountFacts, Held } from './account-rows'
+import type { ActivityActor } from './activity'
 import type { AppContext, CtxOf } from './context'
 import { resolveInstitution } from './institutions'
 import { today } from './settings'
 import { monthToDate } from './totals'
+import { endLinksAcross } from './transactions'
 
 interface AccountRow {
   id: number
@@ -301,9 +303,17 @@ export function updateAccount(ctx: AppContext, id: number, input: AccountUpdate)
  * one leaves that one the bank ids it must keep knowing first (leaveSplitOffBankIds), in that one's
  * home. So when that home is another ledger, a caller limited to some ledgers (`usable`, by id, or
  * null for all) must be allowed in it too: a 403 otherwise, before anything changes. Returns what
- * was left there (`kept`), for the activity log of that home, or null when nothing was.
+ * was left there (`kept`), for the activity log of that home, or null when nothing was. A record
+ * another ledger holds that is linked as a transfer with one of its rows is let go first, in that
+ * ledger (endLinksAcross: 403 for a key that can't use it), whose activity names `actor`.
  */
-export function deleteAccount(ctx: AppContext, ctxOf: CtxOf, id: number, usable: readonly string[] | null = null): { kept: SplitOffKept | null } {
+export function deleteAccount(
+  ctx: AppContext,
+  ctxOf: CtxOf,
+  id: number,
+  usable: readonly string[] | null = null,
+  actor: ActivityActor = { name: 'web', apiKeyId: null },
+): { kept: SplitOffKept | null } {
   const a = getAccount(ctx, id)
   if (ctx.accountWide.isShared(id)) throw new HTTPException(409, { message: `Stop sharing ${a.name} first.` })
   const parent = ctx.accountWide.splitOffParent(id)
@@ -317,6 +327,7 @@ export function deleteAccount(ctx: AppContext, ctxOf: CtxOf, id: number, usable:
     const bankIds = leaveSplitOffBankIds(ctx, ctxOf, id)
     // Transfers with it lose their other side: each is an expense or income from now on, in the category it had, with no fee
     // or discount (those are a transfer's). The ones that named it stop (the foreign key).
+    endLinksAcross(ctx, { ctxOf, actor }, 'went with its account', ctx.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND account_id = ?', id))
     ctx.q.run(
       `UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL, transfer_linked = 0, transfer_fee_minor = 0, transfer_discount_minor = 0
        WHERE ledger_id = @ledger AND account_id <> @id

@@ -276,7 +276,7 @@ export const transactionCreateSchema = z.object({
   transferAccountId: id
     .nullish()
     .describe(
-      'Makes this a transfer with another account of the ledger. A record in that account that fits (the other direction, the same transfer amount, within 5 days) becomes its other side. With none, it waits for the record when that account is synced with a bank, and otherwise the record is added there. `amountMinor` is this side’s total: what leaves or reaches this account, fee and discount counted.',
+      'Makes this a transfer with another account of the ledger. A record in that account that fits (the other direction, the same transfer amount, within 5 days) becomes its other side. With none, it waits for the record when that account is synced with a bank, and otherwise the record is added there. `amountMinor` is this side’s total: what leaves or reaches this account, fee and discount counted. An account of another ledger needs `transferPairId` with it (400 otherwise): across ledgers a transfer links two records that are already there.',
     ),
   transferFeeMinor: feeMinor.optional().describe('This side’s fee, 0 or more. Money out is the transfer’s amount plus the fee less the discount, money in is the amount less the fee plus the discount. Only for a transfer. Not counted in reports.'),
   transferDiscountMinor: feeMinor.optional().describe('This side’s discount, 0 or more. See `transferFeeMinor`.'),
@@ -285,7 +285,7 @@ export const transactionCreateSchema = z.object({
   transferPairId: id
     .nullish()
     .describe(
-      'The record that is its other side, chosen from GET /transactions/transfer-candidates. `transferAccountId` may be left out (the record’s account is taken). Refused (400, and nothing is added) when the record isn’t one of the candidates.',
+      'The record that is its other side, chosen from GET /transactions/transfer-candidates. `transferAccountId` may be left out (the record’s account is taken). Refused (400, and nothing is added) when the record isn’t one of the candidates. It may be a record another ledger holds: the two are linked, each in its own ledger’s transfer category, and a key limited to some ledgers must be allowed in both (403).',
     ),
   transferNew: z
     .boolean()
@@ -345,7 +345,7 @@ export const transactionUpdateSchema = z.object({
     .nullable()
     .optional()
     .describe(
-      'An id: the record that is its other side, chosen from GET /transactions/transfer-candidates, whatever the app picked before. Refused (400, and nothing changes) when the record isn’t one of the candidates. The other side it had is deleted when the app added it for the transfer, and any other record stays, with no category. null: it isn’t a transfer any more, and the matching never bonds the two again (naming its account again with `transferAccountId` does). Both records are expenses or income again, with no category. An entered transfer (`transferEntered`) is one thing, so its other side is deleted. So is a hand-entered other side the app added for a matched transfer. Any other record stays.',
+      'An id: the record that is its other side, chosen from GET /transactions/transfer-candidates, whatever the app picked before. Refused (400, and nothing changes) when the record isn’t one of the candidates. It may be a record another ledger holds: the two are linked, each in its own ledger’s transfer category, and a key limited to some ledgers must be allowed in both (403). The other side it had is deleted when the app added it for the transfer, and any other record stays, with no category. null: it isn’t a transfer any more, and the matching never bonds the two again (naming its account again with `transferAccountId` does). Both records are expenses or income again, with no category. An entered transfer (`transferEntered`) is one thing, so its other side is deleted. So is a hand-entered other side the app added for a matched transfer. Any other record stays. A record another ledger holds always stays there, counted again with no category, and ending the link needs a key allowed in both ledgers (403).',
     ),
   transferNew: z
     .boolean()
@@ -355,7 +355,7 @@ export const transactionUpdateSchema = z.object({
     .nullable()
     .optional()
     .describe(
-      'An account of the ledger: makes it a transfer with that account, or changes the account, as when one is created. null: the same as `transferPairId: null`, no other account any more. When the other side changes, the old one is deleted when the app added it for the transfer, and any other record stays. Refused (400 or 409, and nothing changes) for a refund or payback that’s linked, a payment of a recurring item, or part of a payment split between ledgers. A split into categories is undone.',
+      'An account of the ledger: makes it a transfer with that account, or changes the account, as when one is created. null: the same as `transferPairId: null`, no other account any more. When the other side changes, the old one is deleted when the app added it for the transfer, and any other record stays. Refused (400 or 409, and nothing changes) for a refund or payback that’s linked, a payment of a recurring item, or part of a payment split between ledgers. A split into categories is undone. An account of another ledger needs `transferPairId` with it (400 otherwise).',
     ),
   transferFeeMinor: feeMinor
     .optional()
@@ -382,7 +382,11 @@ const boolish = z
   .transform((v) => v === true || v === 'true' || v === '1')
 
 export const transferCandidatesQuerySchema = z.object({
-  accountId: z.coerce.number().int().positive().describe('The other account, where the other side is looked for.'),
+  accountId: z.coerce
+    .number()
+    .int()
+    .positive()
+    .describe('The other account, where the other side is looked for. It may be an account of another ledger you can use: the records on it in every such ledger that has it are listed.'),
   ownAccountId: z.coerce
     .number()
     .int()

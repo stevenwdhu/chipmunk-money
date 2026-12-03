@@ -3,6 +3,7 @@ import type { LedgerQuery } from '../db/scope'
 import type { LlmCategorizer } from '../ai/types'
 import type { SecretBox } from '../lib/secrets'
 import type { AccountWide } from './account-rows'
+import type { UsableLedgers } from './bank/service'
 
 /** What the whole app shares: app settings, API keys, bank connections, payee names. */
 export interface AppStore {
@@ -33,12 +34,19 @@ export interface AppContext {
    * whose rows reach a response only in a switch's review, a CSV import's duplicate check
    * (importedRows), the all-ledgers list (accountTransactions), and a split payment's rows
    * (splitRows), which splits.ts writes each through its holder's context. The review and the list
-   * show them only to a caller allowed in every ledger that has the account. And the two writes that
+   * show them only to a caller allowed in every ledger that has the account. Where a transfer's other
+   * side in another ledger is (otherSides, pairedElsewhere), shown to a caller allowed there. And the two writes that
    * span two ledgers, bound to this ledger: a move's UPDATE of this ledger's rows (moveRows), and a
    * home change of an account this ledger is the home of (changeHome), the other ledger a context
    * from ctxOf.
    */
   accountWide: AccountWide
+  /**
+   * The ledgers the caller may use, by id, when it's a key limited to some: set for a request (routes/ledger.ts).
+   * A transfer's other side in another ledger is shown, linked and let go only for a caller allowed there
+   * (transactions.ts). Left out or null: every ledger.
+   */
+  usable?: UsableLedgers
   /** Injectable clock for tests. */
   now: () => Date
   /** Injectable LLM runner for tests; defaults to the configured providers. */

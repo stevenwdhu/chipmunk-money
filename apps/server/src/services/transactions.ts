@@ -27,16 +27,16 @@ import type { z } from 'zod'
 import type { bulkUpdateSchema, transactionCreateSchema, transactionDaysQuerySchema, transactionQuerySchema, transactionUpdateSchema, transferCandidatesQuerySchema } from '@chipmunk/shared'
 import { HTTPException } from 'hono/http-exception'
 import { badRequest, notFound } from '../lib/http'
-import type { AccountTransactionRow, SplitShare } from './account-rows'
+import type { AccountTransactionRow, OtherSide, SplitShare } from './account-rows'
 import { currentParts, getAccount } from './accounts'
-import { diff } from './activity'
+import { diff, recordActivity, type ActivityActor } from './activity'
 import { COUNTABLE, IS_INCOME, IS_SPENDING } from './totals'
 import { listScope, positional, textLike } from './filters'
 import { checkParts, isSplitIntoCategories, learnOwn, partsFor, saveParts, setParts } from './category-splits'
 import { heldForReview, historySuggestion, learn, suggestCategory, type SuggestionResult } from './categorize'
 import { upsertTags } from './categories'
 import type { UsableLedgers } from './bank/service'
-import type { AppContext } from './context'
+import type { AppContext, CtxOf } from './context'
 import { payeeKeyOf, payeeNamerFor } from './payee-namer'
 import { linksFor } from './links'
 import { bond, bondNamed, isPersonTransfer, releaseLinks, setTransferCategory, transferCandidates, transferCategoryId } from './matching'
@@ -132,6 +132,7 @@ const handEntered = (row: Pick<TxRow, 'origin' | 'external_id'>) => row.origin =
  * Its other side is a hand-entered record the app added for the transfer: it has no meaning alone, and goes when the transfer ends.
  * Not one that was there before a bank's or a file's record came: a pair from before pairs said how they were made
  * (transfer_linked is 0 on all of those), where you entered your side first and the bank's record was bonded to it.
+ * Never another ledger's record (pair_origin is read in this ledger only): across ledgers a transfer is always two records and a link.
  */
 const pairAdded = (row: TxRow) => !!row.transfer_pair_id && row.pair_origin === 'manual' && !row.transfer_linked && !(row.pair_older && !handEntered(row))
 /**
@@ -153,6 +154,25 @@ const NOTHING_TO_TRANSFER = 'The fee and discount leave nothing to transfer. A t
 const TRANSFER_CATEGORY_ONLY =
   'A transfer category is for a transfer between two of your accounts. Pick an expense or income category, or make this a transfer with the other account.'
 const TRANSFERS_CATEGORY = 'A transfer’s category is a transfer category, like Transfer.'
+/**
+ * What a service needs to write a transfer's other side in another ledger: that ledger's context,
+ * and who acts, for its activity log. Without it nothing is linked or let go across ledgers.
+ */
+export interface Across {
+  ctxOf: CtxOf
+  actor: ActivityActor
+}
+const NEEDS_BOTH =
+  'This record is linked as a transfer with a record in another ledger. Changing, unlinking or deleting it needs a key that can use both ledgers, or do it in the app.'
+const NOT_THIS_KEYS = 'This key can’t use the ledger that record or account is in, so it can’t link a transfer there. Use a key that can use both ledgers, or do it in the app.'
+const forbidden = (message: string): never => {
+  throw new HTTPException(403, { message })
+}
+/** The caller may use that ledger (ctx.usable: a key limited to some ledgers). */
+const mayUse = (ctx: AppContext, ledgerId: string) => !ctx.usable || ctx.usable.includes(ledgerId)
+/** Another ledger's context for this caller: what it shows of further ledgers goes by the same key. */
+const ctxThere = (ctx: AppContext, across: Across, ledgerId: string): AppContext => ({ ...across.ctxOf(ledgerId), usable: ctx.usable })
+
 /** A transfer category. Being in one doesn't make a row a transfer: its other side, or the account it names, does. */
 export const isTransferCategory = (ctx: AppContext, categoryId: number | null) =>
   categoryId !== null && !!ctx.q.pluck('SELECT 1 FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1 AND id = ?', categoryId)
@@ -187,7 +207,7 @@ function tagsFor(ctx: AppContext, ids: number[]): Map<number, Tag[]> {
   return map
 }
 
-function toDTO(r: TxRow, tags: Tag[], links: TransactionLink[], payee: PayeeNaming, split: Transaction['split'], parts: Transaction['parts']): Transaction {
+function toDTO(r: TxRow, tags: Tag[], links: TransactionLink[], payee: PayeeNaming, split: Transaction['split'], parts: Transaction['parts'], far: OtherSide | undefined): Transaction {
   return {
     id: r.id,
     accountId: r.account_id,
@@ -209,10 +229,11 @@ function toDTO(r: TxRow, tags: Tag[], links: TransactionLink[], payee: PayeeNami
     notes: r.notes,
     recurringItemId: r.recurring_item_id,
     transferPairId: r.transfer_pair_id,
+    transferLedger: far ? { slug: far.slug, name: far.name } : null,
     transferEntered: isEnteredTransfer(r),
     transferMatched: !!r.transfer_pair_id && !isEnteredTransfer(r),
     transferPairAdded: pairAdded(r),
-    transferAccountId: (r.transfer_pair_id ? r.pair_account_id : null) ?? r.transfer_account_id,
+    transferAccountId: (r.transfer_pair_id ? (r.pair_account_id ?? far?.accountId) : null) ?? r.transfer_account_id,
     transferWaiting: !r.transfer_pair_id && r.transfer_account_id !== null,
     transferFeeMinor: r.transfer_fee_minor,
     transferDiscountMinor: r.transfer_discount_minor,
@@ -244,8 +265,18 @@ function dtos(ctx: AppContext, rows: TxRow[]): Transaction[] {
   )
   const parts = partsFor(ctx, ids)
   const accounts = accountNames(ctx, rows.some((r) => r.payee === TRANSFER_PAYEE))
-  const payee = (r: TxRow) => transferNaming(name(r.payee), r.payee, r.amount_minor, accounts.get((r.transfer_pair_id ? r.pair_account_id : null) ?? r.transfer_account_id ?? -1))
-  return rows.map((r) => toDTO(r, tags.get(r.id) ?? [], links.get(r.id) ?? [], payee(r), splits.get(r.id) ?? null, parts.get(r.id) ?? null))
+  // An other side this ledger doesn't hold: where it is, for a caller who may use that ledger. Only when it names this record back.
+  const elsewhere = new Map(ctx.accountWide.otherSides(rows.flatMap((r) => (r.transfer_pair_id && r.pair_account_id === null ? [r.transfer_pair_id] : []))).map((o) => [o.id, o]))
+  const farOf = (r: TxRow) => {
+    const o = elsewhere.get(r.transfer_pair_id ?? -1)
+    return o && o.ledgerId !== ctx.ledger.id && o.pairId === r.id && mayUse(ctx, o.ledgerId) ? o : undefined
+  }
+  const payee = (r: TxRow, far: OtherSide | undefined) =>
+    transferNaming(name(r.payee), r.payee, r.amount_minor, far ? `${far.accountName} · ${far.name}` : accounts.get((r.transfer_pair_id ? r.pair_account_id : null) ?? r.transfer_account_id ?? -1))
+  return rows.map((r) => {
+    const far = farOf(r)
+    return toDTO(r, tags.get(r.id) ?? [], links.get(r.id) ?? [], payee(r, far), splits.get(r.id) ?? null, parts.get(r.id) ?? null, far)
+  })
 }
 
 /** The ledger's accounts' names by id, read only when a row is called by one (transferNaming). */
@@ -748,14 +779,18 @@ export const NO_TRANSFER_CATEGORY = `category_id = CASE WHEN ${MOVES_MONEY} THEN
  * With `deleteEntered`, the other side is deleted (soft, so it can be restored) when the app added
  * it for this transfer (pairAdded): 409 when it's a split payment (refuseSplitDelete). A record
  * that was there on its own always stays. Returns the other side's id, or null when it isn't bonded.
+ * An other side that another ledger holds is let go there first (endLinksAcross, with `across` and
+ * `why`): it always stays, counted again, and the pair isn't remembered (a rejection can't hold two ledgers).
  */
-export function unpairTransfer(ctx: AppContext, id: number, opts: { reject: boolean; deleteEntered?: boolean }): number | null {
+export function unpairTransfer(ctx: AppContext, id: number, opts: { reject: boolean; deleteEntered?: boolean; across?: Across; why?: string }): number | null {
   const row = ctx.q.get<{ amount: number; pairId: number | null; linked: number }>(
     'SELECT amount_minor AS amount, transfer_pair_id AS pairId, transfer_linked AS linked FROM transactions WHERE ledger_id = @ledger AND id = ?',
     id,
   )
   if (!row?.pairId) return null
   const pairId = row.pairId
+  const elsewhere = !ctx.q.pluck('SELECT 1 FROM transactions WHERE ledger_id = @ledger AND id = ?', pairId)
+  if (elsewhere) endLinksAcross(ctx, opts.across, opts.why ?? 'was unlinked', [id])
   // One with a bank id is the bank's record, though entered here first.
   const deletes =
     !!opts.deleteEntered &&
@@ -780,11 +815,62 @@ export function unpairTransfer(ctx: AppContext, id: number, opts: { reject: bool
     pairId,
   )
   if (deletes) ctx.q.run('UPDATE transactions SET deleted_at = ? WHERE ledger_id = @ledger AND id = ?', new Date().toISOString(), pairId)
-  else if (opts.reject) {
+  else if (opts.reject && !elsewhere) {
     const [inId, outId] = row.amount > 0 ? [id, pairId] : [pairId, id]
     ctx.q.run('INSERT OR IGNORE INTO transfer_rejections (in_id, out_id) VALUES (?, ?)', inId, outId)
   }
   return pairId
+}
+
+/**
+ * Ends the transfers that rows of this ledger (`ids`, or every row of it) have with records other
+ * ledgers hold, before those rows are unlinked, deleted or moved: nothing leaves half a transfer.
+ * Each other record is let go through its own ledger's context, as unlinking leaves a matched
+ * transfer's other side: no longer a transfer, no fee or discount, out of its transfer category and
+ * counted again. Its ledger's activity says so, with `why` (after "its other side in Personal").
+ * This ledger's side stops naming it, and the caller settles the rest of it. A caller limited to
+ * some ledgers must be allowed in each of those ledgers: 403 otherwise, and without `across`.
+ * Returns how many were let go.
+ */
+export function endLinksAcross(ctx: AppContext, across: Across | undefined, why: string, ids?: readonly number[]): number {
+  if (ids && !ids.length) return 0
+  const sides = ctx.accountWide.pairedElsewhere(ctx.ledger.id, ids)
+  if (!sides.length) return 0
+  if (!across || sides.some((s) => !mayUse(ctx, s.ledgerId))) return forbidden(NEEDS_BOTH)
+  const unbond = `UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL, transfer_linked = 0, needs_review = 0,
+    category_source = CASE WHEN category_id IS NULL THEN NULL ELSE 'user' END WHERE ledger_id = @ledger AND id = ? AND transfer_pair_id = ?`
+  return ctx.q.transaction(() => {
+    for (const s of sides) {
+      const there = across.ctxOf(s.ledgerId)
+      const was = there.q.get<{ payee: string; amountMinor: number; currency: string; date: string }>(
+        'SELECT payee, amount_minor AS amountMinor, currency, date FROM transactions WHERE ledger_id = @ledger AND id = ?',
+        s.id,
+      )!
+      there.q.run(unbond, s.id, s.pairId)
+      there.q.run(`UPDATE transactions SET transfer_fee_minor = 0, transfer_discount_minor = 0, ${NO_TRANSFER_CATEGORY} WHERE ledger_id = @ledger AND id = ?`, s.id)
+      recordActivity(there, across.actor, {
+        action: 'update',
+        entity: 'transaction',
+        entityId: s.id,
+        summary: `${was.payee} ${formatMoney(was.amountMinor, was.currency)} on ${was.date} is no longer a transfer: its other side in ${ctx.ledger.name} ${why}`,
+        before: { transferPairId: s.pairId },
+        after: { transferPairId: null },
+      })
+      ctx.q.run(unbond, s.pairId, s.id)
+    }
+    return sides.length
+  })
+}
+
+/** An account this ledger doesn't have, named as a transfer's other account with no record chosen there: refused, saying why. */
+function refuseAccountElsewhere(ctx: AppContext, accountId: number, fresh: boolean): never {
+  // The same answer for an account that isn't there as for one in a ledger the key can't use.
+  if (!ctx.accountWide.ledgers(accountId).some((l) => mayUse(ctx, l.ledgerId))) return ctx.usable ? forbidden(NOT_THIS_KEYS) : badRequest('The transfer account does not exist')
+  return badRequest(
+    fresh
+      ? 'That account is in another ledger, and the app doesn’t add a record to another ledger. Choose the record there that is its other side.'
+      : 'That account is in another ledger. Choose the record there that is its other side.',
+  )
 }
 
 export { transferCategoryId }
@@ -802,12 +888,13 @@ export { transferCategoryId }
  * It takes the ledger's transfer category as yours, unless it's in a transfer category already, and
  * its other side takes the same one (bond). With `fresh`, none of the rows there now is its other
  * side: each that could be chosen is remembered as not it, so step 1 finds none, now or after a sync.
- * Returns the other side's id (null while it waits), and whether it was added.
+ * Returns the other side's id (null while it waits), and whether it was added. An account of
+ * another ledger is refused: across ledgers a transfer links two records that are there (linkAcross).
  */
 function makeTransfer(ctx: AppContext, id: number, accountId: number, pair: { feeMinor?: number; discountMinor?: number }, fresh = false): { pairId: number | null; added: boolean } {
   const row = getRow(ctx, id)
   const target = ctx.q.get<{ id: number; type: string; currency: string }>('SELECT id, type, currency FROM ledger_accounts WHERE ledger_id = @ledger AND id = ?', accountId)
-  if (!target) badRequest('The transfer account does not exist')
+  if (!target) return refuseAccountElsewhere(ctx, accountId, fresh)
   if (target.id === row.account_id) badRequest('Pick a different account to transfer to')
   const pairFees = !!pair.feeMinor || !!pair.discountMinor
   const amount = transferAmount(row.amount_minor, row.transfer_fee_minor, row.transfer_discount_minor)
@@ -866,9 +953,79 @@ function makeTransfer(ctx: AppContext, id: number, accountId: number, pair: { fe
 
 const OTHER_ACCOUNT = 'That record is in another account than the one the transfer is with.'
 const NOT_A_CANDIDATE = 'That record can’t be this transfer’s other side. Pick one of the records offered for its account.'
-/** The account of a record chosen as a transfer's other side (400 when it isn't there). */
-function chosenAccount(ctx: AppContext, pairId: number): number {
-  return ctx.q.pluck<number>('SELECT account_id FROM transactions WHERE ledger_id = @ledger AND id = ? AND deleted_at IS NULL', pairId) ?? badRequest(NOT_A_CANDIDATE)
+/**
+ * A record another ledger holds, chosen as a transfer's other side: where it is. 400 when it isn't
+ * there. A key limited to some ledgers must be allowed in its ledger: 403 otherwise, and the same
+ * answer for a record that doesn't exist, so it doesn't say which records there are.
+ */
+function chosenElsewhere(ctx: AppContext, pairId: number, across: Across | undefined): OtherSide {
+  const far = ctx.accountWide.otherSides([pairId])[0]
+  if (far?.ledgerId === ctx.ledger.id) return badRequest(NOT_A_CANDIDATE)
+  if (!far || !mayUse(ctx, far.ledgerId)) return ctx.usable ? forbidden(NOT_THIS_KEYS) : badRequest(NOT_A_CANDIDATE)
+  if (far.deleted || !across) return badRequest(NOT_A_CANDIDATE)
+  return far
+}
+
+/** The account of a record chosen as a transfer's other side, in this ledger or another (400 when it isn't there, 403 as chosenElsewhere). */
+function chosenAccount(ctx: AppContext, pairId: number, across: Across | undefined): number {
+  return ctx.q.pluck<number>('SELECT account_id FROM transactions WHERE ledger_id = @ledger AND id = ? AND deleted_at IS NULL', pairId) ?? chosenElsewhere(ctx, pairId, across).accountId
+}
+
+/**
+ * Links a transaction with a record another ledger holds, as chooseTransfer does inside a ledger,
+ * in the caller's database transaction. The record must be one of its candidates there
+ * (transferCandidates, in that ledger), on another account than this one's. Each side is written
+ * through its own ledger's context, and takes its own ledger's transfer category unless it's in one
+ * already. Neither names an account (transfer_account_id is only ever an account of the row's own
+ * ledger): the other account is read from the other record. Of the other ledger's record only the
+ * link's own facts change: its pair, its category, its fee and discount (`pair`'s when given), and
+ * it no longer needs review, is Not counted or looks like a transfer. That ledger's activity says so.
+ */
+function linkAcross(ctx: AppContext, id: number, pairId: number, accountId: number | null, pair: { feeMinor?: number; discountMinor?: number }, across: Across | undefined) {
+  const row = getRow(ctx, id)
+  const far = chosenElsewhere(ctx, pairId, across)
+  const there = ctxThere(ctx, across!, far.ledgerId)
+  if (there.ledger.archived) badRequest(`${there.ledger.name} is archived. Restore it to link a record there.`)
+  if (accountId !== null && accountId !== far.accountId) badRequest(OTHER_ACCOUNT)
+  if (far.accountId === row.account_id) badRequest('Pick a different account to transfer to')
+  const amount = transferAmount(row.amount_minor, row.transfer_fee_minor, row.transfer_discount_minor)
+  if (amount <= 0) badRequest(NOTHING_TO_TRANSFER)
+  const query = { accountId: far.accountId, ownAccountId: row.account_id, amountMinor: amount, side: row.amount_minor < 0 ? ('in' as const) : ('out' as const), date: row.date, ...pair, exceptId: id }
+  if (!transferCandidates(there, query, pairId).length) badRequest(NOT_A_CANDIDATE)
+  const was = there.q.get<{ payee: string; payeeKey: string; amount: number; currency: string; date: string; categoryId: number | null; source: string | null }>(
+    `SELECT payee, payee_key AS payeeKey, amount_minor AS amount, currency, date, category_id AS categoryId, category_source AS source
+     FROM transactions WHERE ledger_id = @ledger AND id = ?`,
+    pairId,
+  )!
+  there.q.run(
+    'UPDATE transactions SET transfer_fee_minor = coalesce(@fee, transfer_fee_minor), transfer_discount_minor = coalesce(@discount, transfer_discount_minor) WHERE id = @pairId AND ledger_id = @ledger',
+    { pairId, fee: pair.feeMinor ?? null, discount: pair.discountMinor ?? null },
+  )
+  const receives = row.amount_minor > 0 ? ctx.q.pluck<string>('SELECT type FROM ledger_accounts WHERE ledger_id = @ledger AND id = ?', row.account_id) : far.accountType
+  for (const [at, a, b] of [
+    [ctx, id, pairId],
+    [there, pairId, id],
+  ] as const) {
+    at.q.run(
+      `UPDATE transactions SET transfer_pair_id = @b, transfer_account_id = NULL, transfer_linked = 1, needs_review = 0, not_counted = 0, transfer_hint = 0,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = @a AND ledger_id = @ledger`,
+      { a, b },
+    )
+    const categoryId = transferCategoryId(at, receives)
+    if (categoryId !== null) setTransferCategory(at, a, categoryId)
+  }
+  // Filed there as an expense or income before: its payee no longer learns that category.
+  if (was.source === 'user' && was.categoryId && !isTransferCategory(there, was.categoryId) && isTransferCategory(there, getRow(there, pairId).category_id)) {
+    learn(there, was.payeeKey, was.amount, was.categoryId, -1)
+  }
+  recordActivity(there, across!.actor, {
+    action: 'update',
+    entity: 'transaction',
+    entityId: pairId,
+    summary: `Linked ${was.payee} ${formatMoney(was.amount, was.currency)} on ${was.date} as a transfer with a record in ${ctx.ledger.name}`,
+    before: { transferPairId: null },
+    after: { transferPairId: id },
+  })
 }
 
 /**
@@ -876,15 +1033,15 @@ function chosenAccount(ctx: AppContext, pairId: number): number {
  * free of the other side it had), in the caller's database transaction. The row must be one of its
  * candidates (transferCandidates), in `accountId` when given. What was said before of the two (not
  * a transfer) no longer holds, the row takes `pair`'s fee and discount, and the two are bonded as
- * bondNamed bonds.
+ * bondNamed bonds. A row another ledger holds is linked across the two ledgers (linkAcross).
  */
-function chooseTransfer(ctx: AppContext, id: number, pairId: number, accountId: number | null, pair: { feeMinor?: number; discountMinor?: number }) {
+function chooseTransfer(ctx: AppContext, id: number, pairId: number, accountId: number | null, pair: { feeMinor?: number; discountMinor?: number }, across?: Across) {
   const row = getRow(ctx, id)
   const chosen = ctx.q.get<{ accountId: number; payeeKey: string; amount: number; categoryId: number | null; source: string | null }>(
     'SELECT account_id AS accountId, payee_key AS payeeKey, amount_minor AS amount, category_id AS categoryId, category_source AS source FROM transactions WHERE ledger_id = @ledger AND id = ?',
     pairId,
   )
-  if (!chosen) badRequest(NOT_A_CANDIDATE)
+  if (!chosen) return linkAcross(ctx, id, pairId, accountId, pair, across)
   if (accountId !== null && accountId !== chosen.accountId) badRequest(OTHER_ACCOUNT)
   const amount = transferAmount(row.amount_minor, row.transfer_fee_minor, row.transfer_discount_minor)
   if (amount <= 0) badRequest(NOTHING_TO_TRANSFER)
@@ -907,11 +1064,23 @@ function chooseTransfer(ctx: AppContext, id: number, pairId: number, accountId: 
   }
 }
 
-/** The records that could be a transfer's other side (transferCandidates), up to 20. */
-export function listTransferCandidates(ctx: AppContext, query: z.output<typeof transferCandidatesQuerySchema>): TransferCandidate[] {
-  const found = transferCandidates(ctx, query).filter((f, i) => i < 20 || f.current)
-  const list = getTransactions(ctx, found.map((f) => f.id))
-  return found.map((f, i) => ({ transaction: list[i]!, auto: f.auto, current: f.current, exact: f.exact }))
+/**
+ * The records that could be a transfer's other side (transferCandidates), up to 20 in this ledger.
+ * With `across`, then the ones on the account in each other ledger that has it, isn't archived and
+ * the caller may use, up to 20 each, with the ledger that holds them: never `auto`, as nothing
+ * links across ledgers by itself. An account this ledger doesn't have, with no such ledger: none,
+ * or 403 for a key limited to some ledgers (the same answer for an account that isn't there).
+ */
+export function listTransferCandidates(ctx: AppContext, query: z.output<typeof transferCandidatesQuerySchema>, across?: Across): TransferCandidate[] {
+  const lines = (at: AppContext, ledger: TransferCandidate['ledger']) => {
+    const found = transferCandidates(at, query).filter((f, i) => i < 20 || f.current)
+    const list = getTransactions(at, found.map((f) => f.id))
+    return found.map((f, i) => ({ transaction: list[i]!, ledger, auto: !ledger && f.auto, current: f.current, exact: f.exact }))
+  }
+  const has = ctx.accountWide.ledgers(query.accountId)
+  const others = across ? has.filter((l) => l.ledgerId !== ctx.ledger.id && mayUse(ctx, l.ledgerId)) : []
+  if (ctx.usable && !others.length && !has.some((l) => l.ledgerId === ctx.ledger.id)) forbidden(NOT_THIS_KEYS)
+  return [...lines(ctx, null), ...others.filter((l) => !l.archived).flatMap((l) => lines(ctxThere(ctx, across!, l.ledgerId), { slug: l.slug, name: l.name }))]
 }
 
 export interface CreateOptions {
@@ -921,6 +1090,8 @@ export interface CreateOptions {
   suggestion?: SuggestionResult | null
   useAi?: boolean
   skipRecurring?: boolean
+  /** For `transferPairId` naming a record another ledger holds (linkAcross). */
+  across?: Across
 }
 
 interface ResolvedCategory {
@@ -967,11 +1138,13 @@ export function insertTransaction(ctx: AppContext, input: CreateInput, opts: Cre
   if (!account) badRequest('That account does not exist')
   if (input.transferNew && input.transferPairId) badRequest(NEW_OR_CHOSEN)
   if (input.transferNew && !input.transferAccountId) badRequest(NEW_NEEDS_ACCOUNT)
-  const transferAccountId = input.transferAccountId ?? (input.transferPairId ? chosenAccount(ctx, input.transferPairId) : null)
+  const chosen = input.transferPairId ? chosenAccount(ctx, input.transferPairId, opts.across) : null
+  const transferAccountId = input.transferAccountId ?? chosen
+  // An account of another ledger is the other end only as the account of the record chosen there.
   const target = transferAccountId
-    ? ctx.q.get<{ id: number }>('SELECT id FROM ledger_accounts WHERE ledger_id = @ledger AND id = ?', transferAccountId)
+    ? (ctx.q.get<{ id: number }>('SELECT id FROM ledger_accounts WHERE ledger_id = @ledger AND id = ?', transferAccountId) ??
+      (transferAccountId === chosen ? { id: chosen } : input.transferPairId ? badRequest(OTHER_ACCOUNT) : refuseAccountElsewhere(ctx, transferAccountId, !!input.transferNew)))
     : undefined
-  if (transferAccountId && !target) badRequest('The transfer account does not exist')
   if (target && target.id === account.id) badRequest('Pick a different account to transfer to')
   const fee = input.transferFeeMinor ?? 0
   const discount = input.transferDiscountMinor ?? 0
@@ -1039,7 +1212,7 @@ export function insertTransaction(ctx: AppContext, input: CreateInput, opts: Cre
       hint: hinted ? 1 : 0,
     })
     const pairFees = { feeMinor: input.pairFeeMinor, discountMinor: input.pairDiscountMinor }
-    if (input.transferPairId) chooseTransfer(ctx, txId, input.transferPairId, input.transferAccountId ?? null, pairFees)
+    if (input.transferPairId) chooseTransfer(ctx, txId, input.transferPairId, input.transferAccountId ?? null, pairFees, opts.across)
     else if (target) {
       const made = makeTransfer(ctx, txId, target.id, pairFees, input.transferNew)
       if (made.added && input.tags.length) setTags(ctx, made.pairId!, input.tags)
@@ -1055,8 +1228,12 @@ export function insertTransaction(ctx: AppContext, input: CreateInput, opts: Cre
   return id
 }
 
-export function updateTransaction(ctx: AppContext, id: number, update: UpdateInput): Transaction {
+export function updateTransaction(ctx: AppContext, id: number, update: UpdateInput, across?: Across): Transaction {
   const row = getRow(ctx, id)
+  // Its other side when another ledger holds it: where it is. `far` only for a caller who may use that ledger, and when it names this record back.
+  const farSide = row.transfer_pair_id && row.pair_account_id === null ? ctx.accountWide.otherSides([row.transfer_pair_id]).find((o) => o.ledgerId !== ctx.ledger.id) : undefined
+  const far = farSide && farSide.pairId === id && mayUse(ctx, farSide.ledgerId) ? farSide : undefined
+  const pairAccount = row.pair_account_id ?? far?.accountId ?? null
   // Split into categories: `parts` says how, and `categoryId` is left aside. On one that's split, one
   // category (or no parts) undoes the split, and with neither the split stays. Added to a recurring
   // item, it takes the item's category, as its payments share one: `categoryId` is left aside then too.
@@ -1069,7 +1246,7 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
   if (input.transferNew && input.transferPairId != null) badRequest(NEW_OR_CHOSEN)
   if (input.transferNew && input.transferAccountId == null) badRequest(NEW_NEEDS_ACCOUNT)
   if (pickId !== null && input.transferAccountId === null) badRequest('Choose a record as the other side, or say it has no other account, not both.')
-  if (input.transferPairId != null && pickId === null && input.transferAccountId != null && input.transferAccountId !== row.pair_account_id) badRequest(OTHER_ACCOUNT)
+  if (input.transferPairId != null && pickId === null && input.transferAccountId != null && input.transferAccountId !== pairAccount) badRequest(OTHER_ACCOUNT)
   // A transfer isn't split into categories: making it one undoes the split, as setting one category does.
   if (parts && (input.transferAccountId != null || pickId !== null)) badRequest('A transfer can’t be split into categories.')
   const undoesSplit = wasSplit && !parts && (input.categoryId !== undefined || input.parts !== undefined || input.transferAccountId !== undefined || pickId !== null)
@@ -1084,7 +1261,7 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
   if (input.accountId !== undefined && input.accountId !== row.account_id) {
     const acc = ctx.q.get<{ id: number; currency: string }>('SELECT id, currency FROM ledger_accounts WHERE ledger_id = @ledger AND id = ?', input.accountId)
     if (!acc) badRequest('That account does not exist')
-    if (pickId === null && acc.id === (input.transferAccountId !== undefined ? input.transferAccountId : ((row.transfer_pair_id ? row.pair_account_id : null) ?? row.transfer_account_id))) {
+    if (pickId === null && acc.id === (input.transferAccountId !== undefined ? input.transferAccountId : ((row.transfer_pair_id ? (pairAccount ?? farSide?.accountId) : null) ?? row.transfer_account_id))) {
       badRequest('A transfer needs two different accounts')
     }
     set('account_id', 'accountId', acc.id)
@@ -1142,7 +1319,7 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
   }
   if (categoryChanged || confirmsSuggestion) set('needs_review', 'needsReview', 0)
   // Its other end now: its other side's account, or the one it names while it waits.
-  const otherAccount = (row.transfer_pair_id ? row.pair_account_id : null) ?? row.transfer_account_id
+  const otherAccount = (row.transfer_pair_id ? pairAccount : null) ?? row.transfer_account_id
   const wasTransfer = !!row.transfer_pair_id || row.transfer_account_id !== null
   // A transfer with another account: one that isn't its other end already, or one it's still waiting for (it looks again).
   const toAccount = input.transferAccountId ?? null
@@ -1182,12 +1359,19 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
     const names = accountNames(ctx, true)
     const mine = `The ${names.get(row.account_id)} side is from a bank or a file, so its amount can’t be changed.`
     badRequest(
-      !row.transfer_pair_id || unlinksTransfer
+      !row.transfer_pair_id || unlinksTransfer || farSide
         ? `${mine} Set a fee or a discount instead.`
         : row.pair_origin === 'manual'
           ? `${mine} Change the ${names.get(row.pair_account_id ?? -1)} side’s amount, or set a fee or a discount.`
           : 'Both sides of this transfer are from a bank or a file, so neither amount can be changed. Set a fee or a discount on a side instead.',
     )
+  }
+  // What the balance is checked for: an amount, a fee or a discount that's no longer what it was, not one sent as it is.
+  const differs = (sent: number | undefined, was: number) => sent !== undefined && sent !== was
+  const givesPairFees = input.pairFeeMinor !== undefined || input.pairDiscountMinor !== undefined
+  // The two sides must balance, which takes the other ledger's record: its money changes only for a caller who may use both ledgers.
+  if (farSide && !unlinksTransfer && !(far && across) && (amountChanges || differs(input.transferFeeMinor, row.transfer_fee_minor) || differs(input.transferDiscountMinor, row.transfer_discount_minor) || givesPairFees)) {
+    forbidden(NEEDS_BOTH)
   }
   const dateChanges = (input.date !== undefined && input.date !== row.date) || (datetime !== undefined && datetime !== row.datetime)
   const payeeChanges = input.payee !== undefined && input.payee !== row.payee
@@ -1214,7 +1398,7 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
     if (parts) saveParts(ctx, id, parts)
     else if (undoesSplit) saveParts(ctx, id, [])
     if (input.tags !== undefined) setTags(ctx, id, input.tags)
-    if (unlinksTransfer) unpairTransfer(ctx, id, { reject: true, deleteEntered: true })
+    if (unlinksTransfer) unpairTransfer(ctx, id, { reject: true, deleteEntered: true, across })
     if (lets) ctx.q.run('UPDATE transactions SET transfer_account_id = NULL WHERE id = ? AND ledger_id = @ledger', id)
     // No transfer any more: an expense or income, which can't keep a transfer category.
     if (lets && wasTransfer && !makes) {
@@ -1227,16 +1411,15 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
       )
     }
     const pairFees = { feeMinor: input.pairFeeMinor, discountMinor: input.pairDiscountMinor }
-    const givesPairFees = input.pairFeeMinor !== undefined || input.pairDiscountMinor !== undefined
-    if (pickId !== null) chooseTransfer(ctx, id, pickId, toAccount, pairFees)
+    if (pickId !== null) chooseTransfer(ctx, id, pickId, toAccount, pairFees, across)
     else if (makes) makeTransfer(ctx, id, toAccount, pairFees, renews)
     // Its amount, a fee or a discount is given: the other side follows, or the two must balance as they are.
     const amountTouched = input.amountMinor !== undefined || input.transferFeeMinor !== undefined || input.transferDiscountMinor !== undefined || givesPairFees
     const now = getRow(ctx, id)
-    const pair = !makes && !picks && now.transfer_pair_id ? (ctx.q.get<TxRow>(`SELECT ${ROW} FROM transactions t WHERE t.id = ? AND t.ledger_id = @ledger`, now.transfer_pair_id) ?? null) : null
+    // The other side as it is, read and written where it's held: in this ledger, or the other one of a transfer across two.
+    const pairCtx = far && across ? ctxThere(ctx, across, far.ledgerId) : ctx
+    const pair = !makes && !picks && now.transfer_pair_id ? (pairCtx.q.get<TxRow>(`SELECT ${ROW} FROM transactions t WHERE t.id = ? AND t.ledger_id = @ledger`, now.transfer_pair_id) ?? null) : null
     if ((input.pairFeeMinor || input.pairDiscountMinor) && !now.transfer_pair_id) badRequest('It has no other side to give a fee or discount.')
-    // What the balance is checked for: an amount, a fee or a discount that's no longer what it was, not one sent as it is.
-    const differs = (sent: number | undefined, was: number) => sent !== undefined && sent !== was
     const moneyChanges =
       amountChanges ||
       differs(input.transferFeeMinor, row.transfer_fee_minor) ||
@@ -1244,7 +1427,7 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
       (!!pair && (differs(input.pairFeeMinor, pair.transfer_fee_minor) || differs(input.pairDiscountMinor, pair.transfer_discount_minor)))
     if (pair) {
       if (givesPairFees) {
-        ctx.q.run(
+        pairCtx.q.run(
           'UPDATE transactions SET transfer_fee_minor = coalesce(@feeMinor, transfer_fee_minor), transfer_discount_minor = coalesce(@discountMinor, transfer_discount_minor) WHERE id = @id AND ledger_id = @ledger',
           { id: pair.id, feeMinor: pairFees.feeMinor ?? null, discountMinor: pairFees.discountMinor ?? null },
         )
@@ -1253,12 +1436,12 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
       const pairDiscount = pairFees.discountMinor ?? pair.transfer_discount_minor
       // Its other side went the way a bank or a file says: this one can't turn round to go the same way.
       if (!follows && now.amount_minor > 0 === pair.amount_minor > 0 && now.amount_minor > 0 !== row.amount_minor > 0) {
-        badRequest('Its other side is from a bank or a file, so this transfer can’t go the other way.')
+        badRequest(far ? 'Its other side is another ledger’s record, so this transfer can’t go the other way.' : 'Its other side is from a bank or a file, so this transfer can’t go the other way.')
       }
       // It names this one's account, when it names one.
       if (now.account_id !== row.account_id) ctx.q.run('UPDATE transactions SET transfer_account_id = ? WHERE id = ? AND ledger_id = @ledger AND transfer_account_id IS NOT NULL', now.account_id, pair.id)
-      // Both sides have the same transfer category.
-      if (categoryChanged) {
+      // Both sides have the same transfer category. Not across ledgers: each side has its own ledger's.
+      if (categoryChanged && !far) {
         ctx.q.run("UPDATE transactions SET category_id = ?, category_source = 'user', category_confidence = NULL, needs_review = 0 WHERE id = ? AND ledger_id = @ledger", now.category_id, pair.id)
       }
       if (follows) {
@@ -1307,14 +1490,17 @@ export function updateTransaction(ctx: AppContext, id: number, update: UpdateInp
     // What leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount. Checked only when
     // this request changed an amount, a fee, a discount or the link: a pair a bank sync left unbalanced holds nothing else up.
     if ((moneyChanges || makes || picks) && end.transfer_pair_id) {
-      const other = getRow(ctx, end.transfer_pair_id, true)
+      // A record another ledger holds is read there: the one just chosen, or the one it had.
+      const endFar = picks ? ctx.accountWide.otherSides([end.transfer_pair_id]).find((o) => o.ledgerId !== ctx.ledger.id) : far
+      const other = getRow(endFar && across ? ctxThere(ctx, across, endFar.ledgerId) : ctx, end.transfer_pair_id, true)
       const [out, into] = end.amount_minor < 0 ? [end, other] : [other, end]
       const leaves = out.amount_minor < 0 ? transferAmount(out.amount_minor, out.transfer_fee_minor, out.transfer_discount_minor) : 0
       const arrives = into.amount_minor > 0 ? transferAmount(into.amount_minor, into.transfer_fee_minor, into.transfer_discount_minor) : 0
       if (leaves !== arrives) {
         const names = accountNames(ctx, true)
+        const nameOf = (r: TxRow) => (r === other && endFar ? `${endFar.accountName} in ${endFar.name}` : names.get(r.account_id))
         badRequest(
-          `The two sides are ${formatMoney(Math.abs(leaves - arrives), end.currency)} apart: ${formatMoney(leaves, out.currency)} leaves ${names.get(out.account_id)} and ${formatMoney(arrives, into.currency)} reaches ${names.get(into.account_id)}, with each side’s fee and discount counted. Change an amount, a fee or a discount so they match.`,
+          `The two sides are ${formatMoney(Math.abs(leaves - arrives), end.currency)} apart: ${formatMoney(leaves, out.currency)} leaves ${nameOf(out)} and ${formatMoney(arrives, into.currency)} reaches ${nameOf(into)}, with each side’s fee and discount counted. Change an amount, a fee or a discount so they match.`,
         )
       }
     }
@@ -1418,11 +1604,12 @@ export function acceptAllSuggestions(ctx: AppContext): number {
  * Deletes it (soft, so it can be restored). An entered transfer is one thing: both sides go, and
  * come back together. A matched transfer's side goes alone, and its other side is unlinked as
  * "not a transfer" unlinks it (unpairTransfer: an expense or income again, with no category),
- * unless that side is a record the app added for the transfer, which goes with it. Not a split
+ * unless that side is a record the app added for the transfer, which goes with it. One another
+ * ledger holds always stays there, let go through `across` (403 for a key that can't use that ledger). Not a split
  * payment or a split row, nor a transfer whose other side would go with it and is a split
  * payment: 409 (refuseSplitDelete).
  */
-export function deleteTransaction(ctx: AppContext, id: number) {
+export function deleteTransaction(ctx: AppContext, id: number, across?: Across) {
   const row = getRow(ctx, id)
   refuseSplitDeletes(ctx, row)
   const itemWasPaidOff = row.recurring_item_id ? paidOff(ctx, row.recurring_item_id) : false
@@ -1430,7 +1617,7 @@ export function deleteTransaction(ctx: AppContext, id: number) {
   if (row.transfer_pair_id && !pairAdded(row)) {
     // The other side is a record of its own, which stays.
     ctx.q.transaction(() => {
-      unpairTransfer(ctx, id, { reject: true })
+      unpairTransfer(ctx, id, { reject: true, across, why: 'was deleted' })
       ctx.q.run(`UPDATE transactions SET deleted_at = ?, transfer_fee_minor = 0, transfer_discount_minor = 0, ${NO_TRANSFER_CATEGORY} WHERE id = ? AND ledger_id = @ledger`, stamp, id)
     })
     return
@@ -1454,7 +1641,7 @@ function refuseSplitDeletes(ctx: AppContext, row: TxRow) {
   if (pairAdded(row)) refuseSplitDelete(ctx, row.transfer_pair_id!)
 }
 
-export function bulkUpdate(ctx: AppContext, input: BulkInput): { updated: number } {
+export function bulkUpdate(ctx: AppContext, input: BulkInput, across?: Across): { updated: number } {
   // What's refused for any of them, before anything changes: deleting part of a split, a split row's category counted in
   // totals, or a transfer category for one that's no transfer.
   const toTransferCategory = input.categoryId != null && isTransferCategory(ctx, input.categoryId)
@@ -1479,14 +1666,14 @@ export function bulkUpdate(ctx: AppContext, input: BulkInput): { updated: number
     )
     if (!row || row.deleted_at) continue
     if (input.delete) {
-      deleteTransaction(ctx, id)
+      deleteTransaction(ctx, id, across)
       updated++
       continue
     }
     // Money in linked in full keeps what it pays back's category. A transfer stays one: an expense or
     // income category would take its other side off, which is for one edit at a time.
     const keepsTransfer = !!row.with_account && !toTransferCategory
-    if (input.categoryId !== undefined && row.category_source !== 'linked' && !keepsTransfer) updateTransaction(ctx, id, { categoryId: input.categoryId })
+    if (input.categoryId !== undefined && row.category_source !== 'linked' && !keepsTransfer) updateTransaction(ctx, id, { categoryId: input.categoryId }, across)
     if (input.notCounted !== undefined && !row.with_account) updateTransaction(ctx, id, { notCounted: input.notCounted })
     if (input.acceptSuggestions) acceptSuggestion(ctx, id)
     if (input.addTags?.length || input.removeTags?.length) {
@@ -1531,11 +1718,14 @@ export function withChanges(ctx: AppContext, ids: number[], fn: () => void): Omi
 
 /**
  * Purges soft-deleted transactions older than `days` (called by the nightly job). Not the rows
- * kept only for their bank ids (bank_id_only): those stay as long as their account does.
+ * kept only for their bank ids (bank_id_only): those stay as long as their account does. A record
+ * another ledger holds that still names one of them as its transfer's other side is let go first
+ * (endLinksAcross, with `across`): deleting a side ends its link, so this finds none.
  */
-export function purgeDeleted(ctx: AppContext, days = 30) {
+export function purgeDeleted(ctx: AppContext, days = 30, across?: Across) {
   const cutoff = new Date(ctx.now().getTime() - days * 86_400_000).toISOString()
   ctx.q.transaction(() => {
+    endLinksAcross(ctx, across, 'was deleted', ctx.q.column<number>('SELECT id FROM transactions WHERE ledger_id = @ledger AND deleted_at IS NOT NULL AND deleted_at < ? AND bank_id_only = 0', cutoff))
     releaseLinks(ctx, 'deleted_at IS NOT NULL AND deleted_at < ? AND bank_id_only = 0', cutoff)
     ctx.q.run('DELETE FROM transactions WHERE ledger_id = @ledger AND deleted_at IS NOT NULL AND deleted_at < ? AND bank_id_only = 0', cutoff)
   })

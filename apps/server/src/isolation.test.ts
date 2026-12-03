@@ -707,7 +707,7 @@ for (const world of WORLDS) {
           const words = (m?: string) => m?.replace(/\d+/g, '#')
           const ok =
             foreign.status === missing.status &&
-            words(foreign.message) === words(missing.message) &&
+            (words(foreign.message) === words(missing.message) || TOLD_WHERE.has(p.name)) &&
             foreign.status < 500 &&
             !holds(foreign.body, c.other.canary)
           if (!ok) failures.push({ probe: p.name, foreign: [foreign.status, foreign.message], missing: [missing.status, missing.message] })
@@ -924,6 +924,13 @@ for (const world of WORLDS) {
 }
 
 // Ids in requests -------------------------------------------------------------------------------
+
+/**
+ * Refused with the same status, but saying why: a transfer may be with a record another ledger holds,
+ * so the app, which can use every ledger, is told to choose the record there. A key limited to this
+ * ledger gets one answer for both (cross-ledger-transfers.test.ts).
+ */
+const TOLD_WHERE = new Set(['POST transactions transferAccountId'])
 
 type Id = (kind: NumberKind) => number
 

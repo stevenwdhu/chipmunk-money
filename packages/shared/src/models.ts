@@ -435,7 +435,12 @@ export const transactionSchema = z
     needsReview: z.boolean().describe('The category was suggested and is waiting for you to accept or change it.'),
     notes: z.string().nullable(),
     recurringItemId: id.nullable(),
-    transferPairId: id.nullable().describe('The other side of a transfer between two of your accounts.'),
+    transferPairId: id.nullable().describe('The other side of a transfer between two of your accounts. With `transferLedger`, a record that ledger holds: read it there.'),
+    transferLedger: ledgerRef
+      .nullable()
+      .describe(
+        'The ledger that holds the other side, when it isn’t this one: the transfer is two records, one in each ledger, linked by hand (always `transferMatched`), and neither ledger counts it. Null when the other side is in this ledger, when there is none, and for a key that can’t use that ledger.',
+      ),
     transferEntered: z
       .boolean()
       .describe(
@@ -451,7 +456,9 @@ export const transactionSchema = z
       .describe('Its other side is a hand-entered record the app added for this transfer. That record is deleted when the transfer ends or this record is deleted. Any other other side stays, with no category.'),
     transferAccountId: id
       .nullable()
-      .describe('The other account of a transfer: its other side’s account when it has one, else the account you named. Null for anything that isn’t a transfer.'),
+      .describe(
+        'The other account of a transfer: its other side’s account when it has one, else the account you named. With `transferLedger`, an account of that ledger. Null for anything that isn’t a transfer, and for a key that can’t use the ledger the other side is in.',
+      ),
     transferWaiting: z.boolean().describe('It names its other account, and its other side isn’t there yet: it bonds when that record arrives from the bank.'),
     transferFeeMinor: minor.describe('This side’s fee, 0 or more. `amountMinor` counts it: money out is the transfer’s amount plus the fee less the discount, money in is the amount less the fee plus the discount. Not counted in reports.'),
     transferDiscountMinor: minor.describe('This side’s discount, 0 or more. See `transferFeeMinor`.'),
@@ -623,7 +630,8 @@ export type LinkCandidate = z.output<typeof linkCandidateSchema>
 export const transferCandidateSchema = z
   .object({
     transaction: transactionSchema,
-    auto: z.boolean().describe('The one the app picks by itself when none is chosen.'),
+    ledger: ledgerRef.nullable().describe('The ledger that holds the record, when it isn’t this one. Null for a record of this ledger.'),
+    auto: z.boolean().describe('The one the app picks by itself when none is chosen. Never a record another ledger holds.'),
     current: z.boolean().describe('The other side the transaction has now.'),
     exact: z.boolean().describe('Its transfer amount is this transfer’s, or it is the other side the transaction has now. False only with `near`: the amount differs, and `transferPairId` takes it only with a fee or a discount that makes up the difference.'),
   })

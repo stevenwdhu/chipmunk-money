@@ -415,7 +415,10 @@ describe('transactions in two ledgers', () => {
     )
     await expect(
       createTransaction(a, tx({ accountId: accA.chequing, date: '2026-09-04', amountMinor: -100, payee: 'X', transferAccountId: accB.card })),
-    ).rejects.toThrow('The transfer account does not exist')
+    ).rejects.toThrow('That account is in another ledger. Choose the record there that is its other side.')
+    await expect(
+      createTransaction({ ...a, usable: [a.ledger.id] }, tx({ accountId: accA.chequing, date: '2026-09-04', amountMinor: -100, payee: 'X', transferAccountId: accB.card })),
+    ).rejects.toThrow('This key can’t use the ledger that record or account is in')
     const mine = addTx(a, accA.chequing, '2026-09-04', -100, 'X')
     expect(() => updateTransaction(a, mine, { accountId: accB.chequing })).toThrow('That account does not exist')
 

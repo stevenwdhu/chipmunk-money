@@ -57,10 +57,11 @@ describe('tx_move_keeps_refs', () => {
 
   it("refuses a ledger that doesn't have the account, and an account its ledger isn't shared with", () => {
     const w = world()
-    expect(w.move(w.clean(), 'C')).toThrow(MOVE)
-    expect(w.move(w.clean(w.a.savings), 'B')).toThrow(MOVE)
+    // guard_transactions_update, made again in 0009, is the newer trigger and refuses these first.
+    expect(w.move(w.clean(), 'C')).toThrow(CROSS)
+    expect(w.move(w.clean(w.a.savings), 'B')).toThrow(CROSS)
     // Nor onto another account in the same statement.
-    expect(w.move(w.clean(), 'B', `, account_id = ${w.a.savings}`)).toThrow(MOVE)
+    expect(w.move(w.clean(), 'B', `, account_id = ${w.a.savings}`)).toThrow(CROSS)
     // Not even onto an account the new ledger has: the row would leave its account with its bank id.
     expect(w.move(w.clean(), 'B', `, account_id = ${w.b.account}`)).toThrow(MOVE)
   })
@@ -106,8 +107,12 @@ describe('tx_move_keeps_refs', () => {
     }
     own('import_batch_id', w.a.batch)
     own('recurring_item_id', w.a.item)
-    // Its own pair, when that one doesn't name it back (when it does, the trigger above refuses first).
-    own('transfer_pair_id', w.a.transferOut)
+    // Its own pair is no longer the guard's (0009: two ledgers may hold a transfer's two sides). One that names it back still
+    // stops the move (the trigger above), and one that doesn't is what crossLedgerReferences finds.
+    w.run('UPDATE transactions SET transfer_pair_id = ? WHERE id = ?', w.a.transferOut, tx)
+    w.move(tx, 'B')()
+    expect(crossLedgerReferences(new UnscopedQuery(w.sqlite))).toEqual({ 'transfer whose other side doesn’t point back': 1 })
+    w.move(tx, 'A', ', transfer_pair_id = NULL')()
     // A category of A's own list isn't B's.
     const group = Number(w.run("INSERT INTO category_groups (ledger_id, name) VALUES ('A', 'Own')").lastInsertRowid)
     own('category_id', Number(w.run("INSERT INTO categories (ledger_id, group_id, name) VALUES ('A', ?, 'Mine')", group).lastInsertRowid))
@@ -133,8 +138,6 @@ describe('crossLedgerReferences', () => {
       'transaction in a category its ledger doesn’t use': 1,
       'transaction with another ledger’s recurring item': 1,
       'transaction with another ledger’s import batch': 1,
-      // Each side names the other.
-      'transfer paired across ledgers': 2,
       'link across ledgers': 1,
       'rejected pair across ledgers': 1,
       'tag of another ledger': 1,
@@ -142,10 +145,16 @@ describe('crossLedgerReferences', () => {
       'not-payment across ledgers': 1,
       'bank payload pointing at a row held outside the home': 1,
     })
+    // A transfer's two sides in two ledgers, each naming the other, are as they should be (A's transferOut and B's transferIn). Half of one isn't.
+    w.run('UPDATE transactions SET transfer_pair_id = NULL WHERE id = ?', w.a.transferOut)
+    expect(crossLedgerReferences(db)['transfer whose other side doesn’t point back']).toBe(1)
+    w.run('UPDATE transactions SET transfer_pair_id = 999999 WHERE id = ?', w.a.transferOut)
+    expect(crossLedgerReferences(db)['transfer whose other side doesn’t point back']).toBe(2)
+    w.run('UPDATE transactions SET transfer_pair_id = ? WHERE id = ?', w.a.transferIn, w.a.transferOut)
     // Only what A and B hold is involved.
     expect(crossLedgerReferences(db, ['C'])).toEqual({})
     // Each crossing with a side in A, but not B's rows on an account or in a category B doesn't have: those are B's to answer for.
-    expect(Object.keys(crossLedgerReferences(db, ['A']))).toHaveLength(9)
+    expect(Object.keys(crossLedgerReferences(db, ['A']))).toHaveLength(8)
   })
 })
 

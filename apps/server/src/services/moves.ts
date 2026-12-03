@@ -13,7 +13,7 @@ import { releaseTransactionLinks, settleLinkedCategory } from './links'
 import { matchTransactions, transferCategoryId } from './matching'
 import { deleteRecurring, detachPayments, itemToCarry, matchRecurring, itemsOf, matchingItem, recalculateRecurring, receiveItem } from './recurring'
 import { undoSplitFirst } from './splits'
-import { unpairTransfer } from './transactions'
+import { endLinksAcross, unpairTransfer } from './transactions'
 
 /**
  * Moving transactions to another ledger that has their account: a shared account's home, or a
@@ -336,7 +336,7 @@ export function moveTransactions(fromCtx: AppContext, ctxOf: CtxOf, input: MoveI
     const pairs: MoveResult['dropped']['pairs'] = []
     for (const r of rows) {
       if (!r.transferPairId) continue
-      const pairId = unpairTransfer(fromCtx, r.id, { reject: false })
+      const pairId = unpairTransfer(fromCtx, r.id, { reject: false, across: { ctxOf, actor }, why: 'moved to another ledger' })
       if (pairId !== null) pairs.push({ id: r.id, pairId })
     }
     fromCtx.q.run(`DELETE FROM transfer_rejections WHERE in_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND ${THESE})`, these)
@@ -595,9 +595,10 @@ export function routeToItems(home: AppContext, ctxOf: CtxOf, ids: number[], acto
  * and work out their payments again, and their bank payloads point at no row. Then one UPDATE
  * (moveRows) puts them in `to` with no category, recurring item, transfer pair or import batch. Up
  * to MOVE_LIMIT at a time, all of them held by `from`, and none part of a split (the caller lets
- * those go first, with leaveSplits). Run it inside the caller's transaction. Returns how many went.
+ * those go first, with leaveSplits). A transfer with a record a third ledger holds ends there too
+ * (endLinksAcross), in the name of `actor`. Run it inside the caller's transaction. Returns how many went.
  */
-export function sendAsDeleted(fromCtx: AppContext, ctxOf: CtxOf, input: { ids: number[]; to: string }): number {
+export function sendAsDeleted(fromCtx: AppContext, ctxOf: CtxOf, input: { ids: number[]; to: string; actor?: ActivityActor }): number {
   const ids = [...new Set(input.ids)]
   if (!ids.length) return 0
   if (ids.length > MOVE_LIMIT) throw new Error(`Send at most ${MOVE_LIMIT} transactions at a time, not ${ids.length}`)
@@ -615,7 +616,8 @@ export function sendAsDeleted(fromCtx: AppContext, ctxOf: CtxOf, input: { ids: n
     fromCtx.q.run(`UPDATE transactions SET removed_at = NULL WHERE ledger_id = @ledger AND removed_at IS NOT NULL AND ${THESE}`, these)
 
     releaseTransactionLinks(fromCtx, THESE, these)
-    // Both sides of each pair, the other one whichever account or state it's in.
+    // Both sides of each pair, the other one whichever account or state it's in: one another ledger holds first, in that ledger.
+    endLinksAcross(fromCtx, { ctxOf, actor: input.actor ?? { name: 'web', apiKeyId: null } }, 'moved to another ledger', ids)
     fromCtx.q.run(`UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL, transfer_linked = 0 WHERE ledger_id = @ledger AND transfer_pair_id IN (SELECT value FROM json_each(?))`, these)
     fromCtx.q.run(`UPDATE transactions SET transfer_pair_id = NULL, transfer_account_id = NULL, transfer_linked = 0 WHERE ledger_id = @ledger AND (transfer_pair_id IS NOT NULL OR transfer_account_id IS NOT NULL) AND ${THESE}`, these)
     fromCtx.q.run(`DELETE FROM transfer_rejections WHERE in_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND ${THESE})`, these)
@@ -646,12 +648,12 @@ export function sendAsDeleted(fromCtx: AppContext, ctxOf: CtxOf, input: { ids: n
  * has nothing to be known by: it's an ordinary deleted row in `to`, which the purge removes. The
  * same limits as sendAsDeleted. Run it inside the caller's transaction. Returns how many went.
  */
-export function sendAsBankIds(fromCtx: AppContext, ctxOf: CtxOf, input: { ids: number[]; to: string }): number {
+export function sendAsBankIds(fromCtx: AppContext, ctxOf: CtxOf, input: { ids: number[]; to: string; actor?: ActivityActor }): number {
   const ids = [...new Set(input.ids)]
   if (!ids.length) return 0
   const toCtx = ctxOf(input.to)
   return fromCtx.q.transaction(() => {
-    const sent = sendAsDeleted(fromCtx, ctxOf, { ids, to: input.to })
+    const sent = sendAsDeleted(fromCtx, ctxOf, { ids, to: input.to, actor: input.actor })
     toCtx.q.run(`UPDATE transactions SET bank_id_only = 1 WHERE ledger_id = @ledger AND external_id IS NOT NULL AND bank_id_only = 0 AND ${THESE}`, json(ids))
     return sent
   })
