@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowRightFromLine } from '@lucide/vue'
+import { ArrowLeftRight, ArrowRightFromLine } from '@lucide/vue'
 import { formatDateLong, type Account, type AccountTransaction, type MoveResult } from '@chipmunk/shared'
+import CategoryBadge from '@/components/CategoryBadge.vue'
+import LedgerMark from '@/components/ledger/LedgerMark.vue'
 import MoneyText from '@/components/MoneyText.vue'
 import { Button } from '@/components/ui/button'
-import { categoryAcross, MOVE_SPLIT } from '@/lib/sharing'
+import { useLedgers } from '@/composables/queries'
+import { categoryAcross, MOVE_SPLIT, transferAcross } from '@/lib/sharing'
+import { transferWith } from '@/lib/transfer'
 import MoveToMenu from './MoveToMenu.vue'
 
 /**
@@ -14,6 +18,9 @@ import MoveToMenu from './MoveToMenu.vue'
 const props = defineProps<{ account: Account; row: AccountTransaction }>()
 const emit = defineEmits<{ moved: [MoveResult] }>()
 const title = computed(() => props.row.name ?? props.row.payeeName)
+const ledgers = useLedgers()
+const otherSide = computed(() => transferAcross(props.row))
+const there = computed(() => ledgers.all.value.find((l) => l.slug === otherSide.value.ledger?.slug))
 </script>
 
 <template>
@@ -30,7 +37,21 @@ const title = computed(() => props.row.name ?? props.row.payeeName)
       <dt class="text-muted-foreground">Ledger</dt>
       <dd>{{ row.ledger.name }}</dd>
       <dt class="text-muted-foreground">Category</dt>
-      <dd>{{ categoryAcross(row) ?? 'Uncategorized' }}</dd>
+      <dd class="min-w-0"><CategoryBadge :category-id="null" :held="categoryAcross(row)" :transfer="!!row.transfer" class="max-w-full" /></dd>
+      <template v-if="row.transfer">
+        <dt class="text-muted-foreground">Transfer</dt>
+        <dd class="flex min-w-0 items-center gap-1.5">
+          <ArrowLeftRight class="size-3.5 shrink-0 text-muted-foreground" />
+          <span class="truncate">{{ transferWith(row, otherSide.name) }}</span>
+          <LedgerMark v-if="otherSide.ledger" :ledger="there" size="sm" />
+        </dd>
+      </template>
+      <template v-if="row.tags.length">
+        <dt class="text-muted-foreground">Tags</dt>
+        <dd class="flex flex-wrap gap-1">
+          <span v-for="t in row.tags" :key="t" class="rounded-full border px-1.5 text-[11px] text-muted-foreground">#{{ t }}</span>
+        </dd>
+      </template>
       <template v-if="row.split">
         <dt class="text-muted-foreground">Split</dt>
         <dd>

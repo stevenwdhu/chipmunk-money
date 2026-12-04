@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Check, HandCoins, Repeat, Sparkles, Undo2 } from '@lucide/vue'
-import type { Transaction } from '@chipmunk/shared'
+import { UNGROUPED_COLOR, type Transaction } from '@chipmunk/shared'
 import { Button } from '@/components/ui/button'
 import PayeeChoicePopover from '@/components/PayeeChoicePopover.vue'
 import { useCategories } from '@/composables/queries'
@@ -10,6 +10,8 @@ import { useUiStore } from '@/stores/ui'
 
 const props = defineProps<{
   categoryId: number | null
+  /** Another ledger's category, by its name and colour there, in place of `categoryId`: shown, not changed here. */
+  held?: { name: string | null; color: string | null }
   needsReview?: boolean
   source?: Transaction['categorySource']
   confidence?: number | null
@@ -28,6 +30,8 @@ const emit = defineEmits<{ accept: [] }>()
 const { byId, colorOf } = useCategories()
 const ui = useUiStore()
 const category = computed(() => (props.categoryId ? byId.value.get(props.categoryId) : undefined))
+const name = computed(() => (props.held ? props.held.name : category.value?.name))
+const color = computed(() => (props.held ? (props.held.name ? (props.held.color ?? UNGROUPED_COLOR) : undefined) : colorOf(category.value)))
 // A refund's or payback's is always what it pays back's: greyed out, as it isn't its own.
 const refund = computed(() => props.source === 'linked')
 const several = computed(() => refund.value && (props.bills ?? 0) > 1)
@@ -54,15 +58,15 @@ const title = computed(() => {
         cn(
           'inline-flex min-w-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap',
           needsReview ? 'border-dashed border-ai bg-ai-soft' : 'border-border',
-          (refund || (!category && !transfer)) && 'text-muted-foreground',
+          (refund || (!name && !transfer)) && 'text-muted-foreground',
         )
       "
     >
       <span
         :class="cn('size-2 shrink-0 rounded-full', refund && 'opacity-50')"
-        :style="{ background: colorOf(category) ?? 'transparent', border: category ? undefined : '1px dashed currentColor' }"
+        :style="{ background: color ?? 'transparent', border: name ? undefined : '1px dashed currentColor' }"
       />
-      <span class="truncate">{{ several ? `${bills} bills` : (category?.name ?? (transfer ? 'Transfer' : hint ? 'Looks like a transfer' : 'Uncategorized')) }}</span>
+      <span class="truncate">{{ several ? `${bills} bills` : (name ?? (transfer ? 'Transfer' : hint ? 'Looks like a transfer' : 'Uncategorized')) }}</span>
       <Sparkles v-if="needsReview" class="size-3 shrink-0 text-ai" aria-label="Suggested" />
       <Repeat v-else-if="source === 'recurring'" class="size-3 shrink-0 text-muted-foreground" aria-label="From recurring item" />
       <HandCoins v-else-if="several" class="size-3 shrink-0 text-muted-foreground" aria-label="A payback for several bills" />

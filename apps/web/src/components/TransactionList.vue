@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils'
  * category under the payee, and on a phone the account under the amount, and a transfer with both
  * sides listed on one day is one row. On a computer only a transfer you entered is, as in the table. What a split payment gave the other ledgers shows
  * under the payment when both are listed, not as a row of its own. A row of a shared account's All
- * ledgers list says the ledger that holds it where the category would be.
+ * ledgers list says the ledger that holds it before its category.
  */
 const props = withDefaults(
   defineProps<{

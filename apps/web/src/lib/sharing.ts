@@ -1,5 +1,6 @@
 import { statementBalance, type Account, type AccountTransaction, type MoveResult, type RoutedTransaction, type SharingChange, type Transaction, type TransactionListItem, type TransactionSplitShare } from '@chipmunk/shared'
 import { money } from './format'
+import { acrossName } from './transfer'
 
 type LedgerRef = { slug: string; name: string }
 type Split = NonNullable<Transaction['split']>
@@ -219,16 +220,17 @@ export function foldGiven<T extends Pick<Transaction, 'id' | 'accountId' | 'date
 
 /**
  * A row of a transactions list. `across`: it's a row of a shared account's All ledgers list, as that
- * list has it, with the ledger that holds it and its category by name.
+ * list has it, with the ledger that holds it.
  */
 export type ListRow = TransactionListItem & { across?: AccountTransaction }
 
 /**
- * A row of a shared account's All ledgers list as a row the transactions list reads. That list sends
- * less than a ledger's own: what it leaves out is empty here (no category id, tags or links), and a
- * row this ledger holds is asked for in full when it's opened.
+ * A row of a shared account's All ledgers list as a row the transactions list reads. A row this
+ * ledger holds is its record in full, with the account's total after it. Another ledger's says less:
+ * what it leaves out is empty here (no category id, links or transfer, which it shows from `across`).
  */
 export function toListRow(row: AccountTransaction, accountId: number): ListRow {
+  if (row.transaction) return { ...row.transaction, balanceAfterMinor: row.balanceAfterMinor, across: row }
   return {
     id: row.id,
     accountId,
@@ -252,7 +254,6 @@ export function toListRow(row: AccountTransaction, accountId: number): ListRow {
     transferEntered: false,
     transferMatched: false,
     transferPairAdded: false,
-    // The All ledgers list doesn't send a transfer's other account.
     transferAccountId: null,
     transferWaiting: false,
     transferFeeMinor: row.transferFeeMinor,
@@ -265,7 +266,8 @@ export function toListRow(row: AccountTransaction, accountId: number): ListRow {
     origin: row.origin,
     externalId: null,
     correctedAt: null,
-    tags: [],
+    // Another ledger's tags come by name only: these ids are just keys for the list.
+    tags: row.tags.map((name, i) => ({ id: -1 - i, name, color: null })),
     split: row.split && { part: 'payment', ...row.split },
     parts: null,
     createdAt: '',
@@ -275,8 +277,14 @@ export function toListRow(row: AccountTransaction, accountId: number): ListRow {
   }
 }
 
-/** A row's category in the All ledgers list, by name: one split into categories says so, as its mark does in a ledger's own list. */
-export const categoryAcross = (row: AccountTransaction) => (row.splitByCategory ? 'Split by category' : row.category)
+/** Another ledger's category in the All ledgers list, for its badge: one split into categories says so, as its mark does in a ledger's own list. */
+export const categoryAcross = (row: AccountTransaction) => ({ name: row.splitByCategory ? 'Split by category' : row.category, color: row.categoryColor })
+
+/** Another ledger's transfer in the All ledgers list: its other account, with the other side's ledger when that isn't the row's own ("Joint · Trip"). */
+export function transferAcross(row: AccountTransaction) {
+  const ledger = row.transfer?.ledger && row.transfer.ledger.slug !== row.ledger.slug ? row.transfer.ledger : null
+  return { name: acrossName(row.transfer?.account?.name, ledger), ledger }
+}
 
 /** Another ledger's row in the All ledgers list: why it's read-only there. */
 export const heldElsewhere = (row: AccountTransaction) => `In ${row.ledger.name}. Move it here to edit it.`

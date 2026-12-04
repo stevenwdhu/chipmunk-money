@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { MoveResult, SharingChange } from '@chipmunk/shared'
-import { accountMoveLines, dropsAnything, keptLine, moveDrops, moveSummary } from './sharing'
+import type { AccountTransaction, MoveResult, SharingChange, Transaction } from '@chipmunk/shared'
+import { accountMoveLines, categoryAcross, dropsAnything, keptLine, moveDrops, moveSummary, toListRow, transferAcross } from './sharing'
 
 const result = (over: Partial<MoveResult> = {}): MoveResult => ({
   moved: 1,
@@ -109,5 +109,62 @@ describe('a recurring item split between two ledgers by a move', () => {
     expect(moveDrops(result({ recurringItems: [{ ...item, joined: true, staysActive: true, left: 1 }] }), 'Personal', 'Family')).toEqual([
       'Hydro is a recurring item, so its payment goes too, as a payment of Family’s own recurring item for it. 1 payment stays in Personal with the item, which stays active there.',
     ])
+  })
+})
+
+describe('a row of a shared account’s All ledgers list', () => {
+  const family = { slug: 'family', name: 'Family' }
+  const row = (over: Partial<AccountTransaction> = {}): AccountTransaction => ({
+    id: 7,
+    ledger: family,
+    here: false,
+    date: '2026-12-01',
+    datetime: null,
+    amountMinor: -2500,
+    transferFeeMinor: 0,
+    transferDiscountMinor: 0,
+    currency: 'CAD',
+    payee: 'SAFEWAY #12',
+    payeeName: 'Safeway',
+    name: null,
+    category: 'Groceries',
+    categoryColor: '#16a34a',
+    splitByCategory: false,
+    tags: ['food', 'trip'],
+    transfer: null,
+    transaction: null,
+    notes: null,
+    status: 'cleared',
+    origin: 'sync',
+    split: null,
+    balanceAfterMinor: 10000,
+    ...over,
+  })
+
+  it('is this ledger’s record in full, with the account’s total after it', () => {
+    const tx = { id: 7, accountId: 3, categoryId: 12, tags: [{ id: 4, name: 'food', color: null }], balanceAfterMinor: undefined } as unknown as Transaction
+    const r = row({ here: true, transaction: tx })
+    const listed = toListRow(r, 3)
+    expect(listed).toMatchObject({ id: 7, categoryId: 12, tags: tx.tags, balanceAfterMinor: 10000 })
+    expect(listed.across).toBe(r)
+  })
+
+  it('is another ledger’s row as it shows there: its tags by name, and no category or transfer of this ledger’s', () => {
+    const listed = toListRow(row({ transfer: { account: { id: 9, name: 'Joint' }, ledger: family } }), 3)
+    expect(listed).toMatchObject({ accountId: 3, categoryId: null, transferPairId: null, transferAccountId: null, balanceAfterMinor: 10000 })
+    expect(listed.tags.map((t) => t.name)).toEqual(['food', 'trip'])
+    expect(new Set(listed.tags.map((t) => t.id)).size).toBe(2)
+  })
+
+  it('says its category and colour, or that it’s split by category', () => {
+    expect(categoryAcross(row())).toEqual({ name: 'Groceries', color: '#16a34a' })
+    expect(categoryAcross(row({ splitByCategory: true })).name).toBe('Split by category')
+  })
+
+  it('says a transfer’s other account, with its ledger when another ledger holds that side', () => {
+    const trip = { slug: 'trip', name: 'Trip' }
+    expect(transferAcross(row({ transfer: { account: { id: 9, name: 'Joint' }, ledger: family } }))).toEqual({ name: 'Joint', ledger: null })
+    expect(transferAcross(row({ transfer: { account: { id: 9, name: 'Joint' }, ledger: trip } }))).toEqual({ name: 'Joint · Trip', ledger: trip })
+    expect(transferAcross(row({ transfer: { account: null, ledger: null } }))).toEqual({ name: undefined, ledger: null })
   })
 })

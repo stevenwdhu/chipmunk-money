@@ -61,7 +61,7 @@ import { useToday } from '@/composables/useToday'
 import { errorMessage } from '@/lib/api'
 import { kindsFor, NOT_TRANSFER } from '@/lib/categories'
 import { shortDate } from '@/lib/format'
-import { currentLedger, lapi } from '@/lib/ledger'
+import { currentLedger } from '@/lib/ledger'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { feeLines, feeNote, foldTransfers, namesAccount, NOT_SELECTABLE, selectable, transferAmount, transferWith } from '@/lib/transfer'
 import TransferSum from '@/components/TransferSum.vue'
@@ -79,6 +79,7 @@ import {
   sharesFor,
   SHARES_OVER,
   splitTitle,
+  transferAcross,
   type ListRow as Item,
 } from '@/lib/sharing'
 import { cn } from '@/lib/utils'
@@ -91,8 +92,8 @@ import { useUiStore } from '@/stores/ui'
  *
  * With `allLedgersOf` it's a shared account's All ledgers list, like the bank's statement: every
  * ledger's rows, each with the ledger that holds it (the Ledger column) and the whole account's
- * balance after it. A row this ledger holds opens in the editor. Another ledger's is read-only, and
- * can be moved (here, to edit it). The rows a split adds aren't listed: a split payment shows its shares.
+ * balance after it. A row this ledger holds works as in the ledger's own list. Another ledger's is
+ * read-only, and can be moved (here, to edit it). The rows a split adds aren't listed: a split payment shows its shares.
  */
 const props = defineProps<{
   /** The rows, a page at a time: what useTransactions gives, or useAccountTransactions for All ledgers. */
@@ -460,7 +461,7 @@ function markPayback() {
   paybackOpen.value = true
 }
 
-// The All ledgers list: its rows say less than a ledger's own, and another ledger's is only looked at.
+// The All ledgers list: another ledger's row says less than this ledger's, and is only looked at.
 const isDesktop = useIsDesktop()
 const ledgerOf = (slug: string) => ledgers.all.value.find((l) => l.slug === slug)
 /** A transfer's other account, with its ledger when another ledger holds the other side. */
@@ -469,14 +470,9 @@ const elsewhere = (tx: Item) => !!tx.across && !tx.across.here
 /** Another ledger's row, opened to look at. */
 const viewing = ref<AccountTransaction | null>(null)
 const viewOpen = computed({ get: () => !!viewing.value, set: (v) => !v && (viewing.value = null) })
-async function open(tx: Transaction & Pick<Item, 'across'>) {
-  if (!tx.across) return ui.openView(tx)
-  if (!tx.across.here) return void (viewing.value = tx.across)
-  try {
-    ui.openView(await lapi.get<Transaction>(`/transactions/${tx.id}`))
-  } catch (err) {
-    toast.error(errorMessage(err))
-  }
+function open(tx: Transaction & Pick<Item, 'across'>) {
+  if (tx.across && !tx.across.here) return void (viewing.value = tx.across)
+  ui.openView(tx.across?.transaction ?? tx)
 }
 
 async function setCategory(tx: Transaction, id: number | null) {
@@ -641,9 +637,9 @@ async function accept(tx: Transaction) {
                   <Repeat v-if="tx.recurringItemId" class="size-3.5 shrink-0 text-muted-foreground" aria-label="Recurring" />
                 </div>
                 <!-- All ledgers: a split payment's shares, each ledger's. -->
-                <div v-if="tx.across?.split" class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                  <span v-for="s in sharesAcross(tx.across)" :key="s.name" class="whitespace-nowrap">{{ s.name }} <MoneyText :amount="s.minor" :colored="false" /></span>
-                  <span v-if="tx.across.split.keptMinor < 0" class="text-amber-700 dark:text-amber-400">{{ SHARES_OVER }}</span>
+                <div v-if="elsewhere(tx) && tx.across!.split" class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                  <span v-for="s in sharesAcross(tx.across!)" :key="s.name" class="whitespace-nowrap">{{ s.name }} <MoneyText :amount="s.minor" :colored="false" /></span>
+                  <span v-if="tx.across!.split!.keptMinor < 0" class="text-amber-700 dark:text-amber-400">{{ SHARES_OVER }}</span>
                 </div>
                 <!-- A split payment: what it gave the other ledgers, under it. The amount only when its given row is folded here, so the totals have it. -->
                 <div v-else-if="tx.split?.part === 'payment'" class="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -671,8 +667,14 @@ async function accept(tx: Transaction) {
                   <span class="truncate">{{ tx.across.ledger.name }}</span>
                 </span>
               </TableCell>
-              <!-- All ledgers: its category in the ledger that holds it, by name. It's changed in the editor. -->
-              <TableCell v-else-if="col === 'category' && tx.across" :style="columns.cellStyle(col)" class="max-w-0 truncate text-muted-foreground">{{ categoryAcross(tx.across) }}</TableCell>
+              <!-- All ledgers, another ledger's row: its category or transfer there, shown as this ledger's are, not changed here. -->
+              <TableCell v-else-if="col === 'category' && elsewhere(tx)" :style="columns.cellStyle(col)" class="max-w-0">
+                <span v-if="tx.across!.transfer" class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, transferAcross(tx.across!).name)">
+                  <ArrowLeftRight class="size-3.5 shrink-0" /><span class="truncate">{{ tx.across!.category ?? 'Transfer' }}</span>
+                  <LedgerMark v-if="transferAcross(tx.across!).ledger" :ledger="ledgerOf(transferAcross(tx.across!).ledger!.slug)" size="sm" />
+                </span>
+                <CategoryBadge v-else :category-id="null" :held="categoryAcross(tx.across!)" class="max-w-full" />
+              </TableCell>
               <!-- Split into categories: changed in the editor the row opens, so picking one here can't undo it by a slip. -->
               <TableCell v-else-if="col === 'category' && tx.parts" :style="columns.cellStyle(col)" class="max-w-0">
                 <CategoryParts :parts="tx.parts" />

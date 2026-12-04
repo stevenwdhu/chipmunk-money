@@ -144,8 +144,8 @@ export const namesAccount = (tx: Pick<Transaction, 'transferPairId' | 'transferA
 export const isLegacy = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId' | 'split'>, category: Pick<Category, 'kind'> | undefined) =>
   !namesAccount(tx) && !tx.split && category?.kind === 'transfer'
 
-/** Can be selected for bulk changes: anything but a transfer with another account, which has two sides to keep in step. */
-export const selectable = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId'>) => !namesAccount(tx)
+/** Can be selected for bulk changes: anything but a transfer with another account, which has two sides to keep in step. Every row of an All ledgers list can, as its only bulk change is a move, which keeps a transfer whole. */
+export const selectable = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId'> & { across?: unknown }) => !!tx.across || !namesAccount(tx)
 export const NOT_SELECTABLE = 'A transfer is changed one at a time'
 
 /**

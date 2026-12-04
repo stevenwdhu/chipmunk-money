@@ -12,7 +12,7 @@ import { sentPayeeUnder, titleOf } from '@/lib/payee'
 import { feeLines, feeNote, namesAccount, NOT_SELECTABLE, selectable, transferAmount } from '@/lib/transfer'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import TransferSum from '@/components/TransferSum.vue'
-import { categoryAcross, sharesAcross, sharesFor, SHARES_OVER, splitTitle, type ListRow } from '@/lib/sharing'
+import { categoryAcross, sharesAcross, sharesFor, SHARES_OVER, splitTitle, transferAcross, type ListRow } from '@/lib/sharing'
 import MoneyText from '@/components/MoneyText.vue'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useAccounts, useLedgers, useShownCategory, useTransferAccountName } from '@/composables/queries'
@@ -22,7 +22,7 @@ import { useUiStore } from '@/stores/ui'
 // Absent boolean props are cast to false by Vue, so showDate needs an explicit default.
 const props = withDefaults(
   defineProps<{
-    /** With `across`, a row of a shared account's All ledgers list: it says its ledger, and its category by name. */
+    /** With `across`, a row of a shared account's All ledgers list: it says its ledger, and another ledger's is read-only. */
     tx: Transaction & Pick<ListRow, 'across'>
     today?: string
     showAccount?: boolean
@@ -53,9 +53,12 @@ const ledgers = useLedgers()
 /** All ledgers: the row as that list has it, and the ledger that holds it. */
 const across = computed(() => props.tx.across)
 const holder = computed(() => ledgers.all.value.find((l) => l.slug === across.value?.ledger.slug))
+/** All ledgers, another ledger's row: shown as it is there, not changed here. */
+const elsewhere = computed(() => (across.value && !across.value.here ? across.value : undefined))
+const otherSide = computed(() => (elsewhere.value?.transfer ? transferAcross(elsewhere.value) : null))
 // A transfer whose other side another ledger holds says that account and its ledger, "Joint · Family".
 const otherName = useTransferAccountName(() => !!props.tx.transferLedger)
-const there = computed(() => ledgers.all.value.find((l) => l.slug === props.tx.transferLedger?.slug))
+const there = computed(() => ledgers.all.value.find((l) => l.slug === (props.tx.transferLedger ?? otherSide.value?.ledger)?.slug))
 const ui = useUiStore()
 /** Open in the editor panel beside the list. */
 const open = computed(() => ui.editorOpen && ui.editing?.id === props.tx.id)
@@ -71,18 +74,17 @@ const sent = computed(() => (props.into && props.tx.payee === TRANSFER_PAYEE ? n
 const date = computed(() => shortDate(props.tx.date, props.today))
 const badge = computed(() => ({
   categoryId: shownCategory(props.tx),
+  held: elsewhere.value && categoryAcross(elsewhere.value),
   needsReview: props.tx.needsReview,
   source: props.tx.categorySource,
   confidence: props.tx.categoryConfidence,
-  transfer: namesAccount(props.tx),
+  transfer: namesAccount(props.tx) || !!elsewhere.value?.transfer,
   hint: props.tx.transferHint,
   bills: billCount(props.tx),
   acceptable: true,
   // Looked at in the phone's overview: the ✓ there asks about its payee, not the one under the Drawer.
   txId: ui.viewing && open.value ? undefined : props.tx.id,
 }))
-/** All ledgers: "Family · Groceries". */
-const held = computed(() => (across.value ? [across.value.ledger.name, categoryAcross(across.value)].filter(Boolean).join(' · ') : ''))
 /** Date and account, under the payee while a computer's row is too narrow for their own columns. */
 const meta = computed(() => {
   const parts: string[] = []
@@ -101,7 +103,7 @@ const meta = computed(() => {
       :data-tx-id="tx.id"
       :class="[
         'grid grid-cols-[minmax(7rem,1fr)_auto] items-start gap-x-3 border-t px-4 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none md:px-6 @xl:col-span-full @xl:grid-cols-subgrid',
-        open && !(across && !across.here) && 'bg-muted shadow-[inset_3px_0_0_var(--primary)]',
+        open && !elsewhere && 'bg-muted shadow-[inset_3px_0_0_var(--primary)]',
       ]"
       :aria-pressed="selecting ? selected : undefined"
       :aria-disabled="selecting && !canSelect ? true : undefined"
@@ -124,9 +126,9 @@ const meta = computed(() => {
           <Repeat v-if="tx.recurringItemId" class="size-3 shrink-0 text-muted-foreground" aria-label="Recurring" />
         </div>
         <!-- All ledgers: a split payment's shares, each ledger's. -->
-        <div v-if="across?.split" class="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-          <span v-for="s in sharesAcross(across)" :key="s.name" class="whitespace-nowrap">{{ s.name }} <MoneyText :amount="s.minor" :colored="false" /></span>
-          <span v-if="across.split.keptMinor < 0" class="text-amber-700 dark:text-amber-400">{{ SHARES_OVER }}</span>
+        <div v-if="elsewhere?.split" class="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+          <span v-for="s in sharesAcross(elsewhere)" :key="s.name" class="whitespace-nowrap">{{ s.name }} <MoneyText :amount="s.minor" :colored="false" /></span>
+          <span v-if="elsewhere.split.keptMinor < 0" class="text-amber-700 dark:text-amber-400">{{ SHARES_OVER }}</span>
         </div>
         <!-- A split payment: what it gave the other ledgers, under it. The amount only when its given row is folded here, so the totals have it. -->
         <div v-else-if="tx.split?.part === 'payment'" class="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
@@ -135,18 +137,20 @@ const meta = computed(() => {
           <span v-if="tx.split.keptMinor < 0" class="text-amber-700 dark:text-amber-400">{{ SHARES_OVER }}</span>
         </div>
         <div v-if="sent" class="truncate text-xs text-muted-foreground max-md:hidden">{{ sent }}</div>
-        <!-- While the list is too narrow for their own columns: the category (All ledgers: the ledger that holds it, and its category there by name), then date and account. -->
-        <div v-if="tx.transferLedger" class="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <!-- While the list is too narrow for their own columns: the category (All ledgers: after the ledger that holds it), then date and account. -->
+        <div v-if="tx.transferLedger || otherSide?.ledger" class="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           <LedgerMark :ledger="there" size="sm" />
-          <span class="truncate">{{ tx.amountMinor < 0 ? 'To' : 'From' }} {{ otherName(tx) }}</span>
+          <span class="truncate">{{ tx.amountMinor < 0 ? 'To' : 'From' }} {{ otherSide ? otherSide.name : otherName(tx) }}</span>
         </div>
         <div v-if="into" class="mt-1 truncate text-xs text-muted-foreground">{{ account?.name }} → {{ accounts.get(into.accountId)?.name }}</div>
-        <div v-else-if="across" class="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground @xl:hidden">
-          <LedgerMark :ledger="holder" size="sm" />
-          <span class="truncate">{{ held }}</span>
-        </div>
-        <CategoryParts v-else-if="tx.parts" :parts="tx.parts" class="mt-1 @xl:hidden" />
-        <CategoryBadge v-else v-bind="badge" class="mt-1 max-w-full @xl:hidden" @accept="emit('accept', tx)" />
+        <template v-else>
+          <div v-if="across" class="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground @xl:hidden">
+            <LedgerMark :ledger="holder" size="sm" />
+            <span class="truncate">{{ across.ledger.name }}</span>
+          </div>
+          <CategoryParts v-if="tx.parts" :parts="tx.parts" class="mt-1 @xl:hidden" />
+          <CategoryBadge v-else v-bind="badge" class="mt-1 max-w-full @xl:hidden" @accept="emit('accept', tx)" />
+        </template>
         <div v-if="meta" class="mt-1 truncate text-xs text-muted-foreground max-md:hidden @xl:hidden">{{ meta }}</div>
         <!-- Phone: the payee as sent comes after the category, and the account is under the amount. -->
         <div v-if="sent" class="mt-1 truncate text-xs text-muted-foreground md:hidden">{{ sent }}</div>
@@ -157,9 +161,12 @@ const meta = computed(() => {
         </div>
       </div>
       <!-- The category, with a button to accept a suggested one. -->
+      <!-- All ledgers: the ledger that holds it, then its category. -->
       <span v-if="across" class="hidden min-w-0 items-center gap-1.5 text-sm text-muted-foreground @xl:flex">
         <LedgerMark :ledger="holder" size="sm" />
-        <span class="truncate">{{ held }}</span>
+        <span class="truncate">{{ across.ledger.name }}</span>
+        <CategoryParts v-if="tx.parts" :parts="tx.parts" />
+        <CategoryBadge v-else v-bind="badge" class="min-w-0" @accept="emit('accept', tx)" />
       </span>
       <CategoryParts v-else-if="tx.parts" :parts="tx.parts" class="hidden @xl:flex" />
       <CategoryBadge v-else v-bind="badge" class="hidden @xl:inline-flex" @accept="emit('accept', tx)" />
