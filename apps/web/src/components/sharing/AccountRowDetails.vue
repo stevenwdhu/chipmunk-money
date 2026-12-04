@@ -1,22 +1,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowLeftRight, ArrowRightFromLine } from '@lucide/vue'
-import { formatDateLong, type Account, type AccountTransaction, type MoveResult } from '@chipmunk/shared'
+import { ArrowLeftRight } from '@lucide/vue'
+import { formatDateLong, type AccountTransaction } from '@chipmunk/shared'
 import CategoryBadge from '@/components/CategoryBadge.vue'
 import LedgerMark from '@/components/ledger/LedgerMark.vue'
 import MoneyText from '@/components/MoneyText.vue'
-import { Button } from '@/components/ui/button'
 import { useLedgers } from '@/composables/queries'
-import { categoryAcross, MOVE_SPLIT, transferAcross } from '@/lib/sharing'
+import { categoryAcross, transferAcross } from '@/lib/sharing'
 import { transferWith } from '@/lib/transfer'
-import MoveToMenu from './MoveToMenu.vue'
 
-/**
- * A shared account's transaction that another ledger holds, read-only: what it is, and Move to…,
- * which moves it out of the ledger that holds it (here, to edit it).
- */
-const props = defineProps<{ account: Account; row: AccountTransaction }>()
-const emit = defineEmits<{ moved: [MoveResult] }>()
+/** A shared account's transaction that's only looked at (an archived ledger holds it): what it is. */
+const props = defineProps<{ row: AccountTransaction }>()
 const title = computed(() => props.row.name ?? props.row.payeeName)
 const ledgers = useLedgers()
 const otherSide = computed(() => transferAcross(props.row))
@@ -64,8 +58,5 @@ const there = computed(() => ledgers.all.value.find((l) => l.slug === otherSide.
         <dd class="break-words whitespace-pre-line">{{ row.notes }}</dd>
       </template>
     </dl>
-    <MoveToMenu v-slot="{ busy }" :ids="[row.id]" :ledgers="account.sharing?.ledgers ?? []" :from="row.ledger.slug" :blocked="row.split ? MOVE_SPLIT : null" @moved="emit('moved', $event)">
-      <Button type="button" variant="outline" class="justify-self-start" :disabled="busy"><ArrowRightFromLine />Move to…</Button>
-    </MoveToMenu>
   </div>
 </template>

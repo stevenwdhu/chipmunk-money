@@ -5,12 +5,14 @@ import { useEventListener } from '@vueuse/core'
 import 'vue-sonner/style.css'
 import AppShell from '@/components/layout/AppShell.vue'
 import AppStatus from '@/components/layout/AppStatus.vue'
+import LedgerScope from '@/components/ledger/LedgerScope.vue'
 import PayeeChoicePrompt from '@/components/PayeeChoicePrompt.vue'
 import TransactionEditor from '@/components/TransactionEditor.vue'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useSetupStatus } from '@/composables/queries'
 import { useTheme } from '@/composables/useTheme'
+import { useUiStore } from '@/stores/ui'
 import { ShieldAlert } from '@lucide/vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { Button } from '@/components/ui/button'
@@ -19,6 +21,7 @@ import WelcomePage from '@/pages/WelcomePage.vue'
 
 // Top-level refs are unwrapped in templates, so expose the resolved theme directly.
 const resolvedTheme = useTheme().state
+const ui = useUiStore()
 
 // A ledger that is still empty and not set up shows the welcome screen instead of its pages.
 const route = useRoute()
@@ -55,7 +58,10 @@ useEventListener(document, 'click', (event) => {
         <RouterView />
       </AppShell>
       <TransactionEditor />
-      <PayeeChoicePrompt />
+      <!-- Asked in the ledger that holds the transaction: payee rules are each ledger's. -->
+      <LedgerScope :key="ui.payeePrompt?.ledger ?? ''" :slug="ui.payeePrompt?.ledger ?? undefined">
+        <PayeeChoicePrompt />
+      </LedgerScope>
     </template>
   </TooltipProvider>
   <Toaster

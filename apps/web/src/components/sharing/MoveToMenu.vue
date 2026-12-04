@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { previewMove, useLedgers, useMoveTransactions } from '@/composables/queries'
 import { errorMessage } from '@/lib/api'
-import { currentLedger } from '@/lib/ledger'
+import { useLedger } from '@/lib/ledger'
 import { dropsAnything, moveDrops, moveSummary } from '@/lib/sharing'
 import { useUiStore } from '@/stores/ui'
 
@@ -40,7 +40,8 @@ const emit = defineEmits<{ moved: [MoveResult] }>()
 const ui = useUiStore()
 const all = useLedgers()
 const m = useMoveTransactions()
-const from = computed(() => props.from ?? currentLedger.value)
+const here = useLedger()
+const from = computed(() => props.from ?? here())
 const nameOf = (slug: string) => all.all.value.find((l) => l.slug === slug)?.name ?? slug
 /** An archived ledger takes no transactions. */
 const targets = computed(() => all.all.value.filter((l) => !l.archived && l.slug !== from.value && props.ledgers.some((x) => x.slug === l.slug)))

@@ -11,7 +11,7 @@ import { useUiStore } from '@/stores/ui'
  * one for narrow screens); the panel at the bottom asks otherwise.
  */
 const ui = useUiStore()
-const { prompt, category, current, currentCategory, open, pending, close, choose, busy } = usePayeePrompt()
+const { prompt, category, current, currentCategory, inLedger, open, pending, close, choose, busy } = usePayeePrompt()
 const anchor = ref<HTMLElement | null>(null)
 const visible = ref(false)
 onMounted(() => {
@@ -36,7 +36,7 @@ const shown = computed(() => visible.value && open.value)
         {{ current?.mode === 'always' ? `Always ${currentCategory?.name ?? 'another category'} until now.` : `${prompt.payee} from now on?` }}
       </p>
       <button type="button" class="w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted" :disabled="busy" @click="choose('always')">
-        Always set to {{ category?.name }}
+        Always set to {{ category?.name }}{{ inLedger }}
         <span v-if="pending" class="block text-xs text-muted-foreground">{{ pending }} other{{ pending === 1 ? '' : 's' }} marked as reviewed</span>
       </button>
       <button type="button" class="w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted" :disabled="busy" @click="choose('review')">

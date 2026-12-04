@@ -12,7 +12,7 @@ import { sentPayeeUnder, titleOf } from '@/lib/payee'
 import { feeLines, feeNote, namesAccount, NOT_SELECTABLE, selectable, transferAmount } from '@/lib/transfer'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import TransferSum from '@/components/TransferSum.vue'
-import { categoryAcross, sharesAcross, sharesFor, SHARES_OVER, splitTitle, transferAcross, type ListRow } from '@/lib/sharing'
+import { categoryAcross, heldElsewhere, lookOnly, sharesAcross, sharesFor, SHARES_OVER, splitTitle, transferAcross, type ListRow } from '@/lib/sharing'
 import MoneyText from '@/components/MoneyText.vue'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useAccounts, useLedgers, useShownCategory, useTransferAccountName } from '@/composables/queries'
@@ -22,7 +22,7 @@ import { useUiStore } from '@/stores/ui'
 // Absent boolean props are cast to false by Vue, so showDate needs an explicit default.
 const props = withDefaults(
   defineProps<{
-    /** With `across`, a row of a shared account's All ledgers list: it says its ledger, and another ledger's is read-only. */
+    /** With `across`, a row of a shared account's All ledgers list: it says its ledger (the LedgerScope it's in), and one an archived ledger holds is only looked at. */
     tx: Transaction & Pick<ListRow, 'across'>
     today?: string
     showAccount?: boolean
@@ -42,10 +42,9 @@ const props = withDefaults(
 /** The amount's small sum is showing (a tap opens it, where there's no pointer to hover with). */
 const sumOpen = ref(false)
 const emit = defineEmits<{ open: [Transaction]; accept: [Transaction]; toggle: [Transaction] }>()
-const canSelect = computed(() => selectable(props.tx))
 // A touch screen has no hover for the disabled checkbox's title, so a tap says why.
 const tap = () =>
-  !props.selecting ? emit('open', props.tx) : canSelect.value ? emit('toggle', props.tx) : toast(NOT_SELECTABLE, { id: 'not-selectable' })
+  !props.selecting ? emit('open', props.tx) : canSelect.value ? emit('toggle', props.tx) : toast(notSelectable.value, { id: 'not-selectable' })
 
 const { byId: accounts } = useAccounts()
 const shownCategory = useShownCategory()
@@ -53,8 +52,10 @@ const ledgers = useLedgers()
 /** All ledgers: the row as that list has it, and the ledger that holds it. */
 const across = computed(() => props.tx.across)
 const holder = computed(() => ledgers.all.value.find((l) => l.slug === across.value?.ledger.slug))
-/** All ledgers, another ledger's row: shown as it is there, not changed here. */
-const elsewhere = computed(() => (across.value && !across.value.here ? across.value : undefined))
+/** All ledgers, a row only looked at: shown as the list has it, not changed here. */
+const elsewhere = computed(() => (lookOnly(across.value, ledgers.active.value.map((l) => l.slug)) ? across.value : undefined))
+const notSelectable = computed(() => (elsewhere.value ? heldElsewhere(elsewhere.value) : NOT_SELECTABLE))
+const canSelect = computed(() => !elsewhere.value && selectable(props.tx))
 const otherSide = computed(() => (elsewhere.value?.transfer ? transferAcross(elsewhere.value) : null))
 // A transfer whose other side another ledger holds says that account and its ledger, "Joint · Family".
 const otherName = useTransferAccountName(() => !!props.tx.transferLedger)
@@ -81,7 +82,7 @@ const badge = computed(() => ({
   transfer: namesAccount(props.tx) || !!elsewhere.value?.transfer,
   hint: props.tx.transferHint,
   bills: billCount(props.tx),
-  acceptable: true,
+  acceptable: !elsewhere.value,
   // Looked at in the phone's overview: the ✓ there asks about its payee, not the one under the Drawer.
   txId: ui.viewing && open.value ? undefined : props.tx.id,
 }))
@@ -116,7 +117,7 @@ const meta = computed(() => {
         <div class="flex items-center gap-1.5">
           <!-- The row is the button: the checkbox only shows its state. -->
           <Checkbox v-if="selecting && canSelect" :model-value="selected" tabindex="-1" aria-hidden="true" class="pointer-events-none" />
-          <Checkbox v-else-if="selecting" disabled :model-value="false" :title="NOT_SELECTABLE" :aria-label="NOT_SELECTABLE" />
+          <Checkbox v-else-if="selecting" disabled :model-value="false" :title="notSelectable" :aria-label="notSelectable" />
           <!-- A split row says what it is: whose payment it's a share of, or who its shares are for. -->
           <span :class="['truncate text-sm font-medium', tx.split?.part === 'given' && 'text-muted-foreground']">{{ title }}</span>
           <span v-if="tx.split?.part === 'payment'" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">Split between ledgers</span>
@@ -125,7 +126,7 @@ const meta = computed(() => {
           <LinkBadge :tx="tx" />
           <Repeat v-if="tx.recurringItemId" class="size-3 shrink-0 text-muted-foreground" aria-label="Recurring" />
         </div>
-        <!-- All ledgers: a split payment's shares, each ledger's. -->
+        <!-- All ledgers, a row only looked at: a split payment's shares, each ledger's. -->
         <div v-if="elsewhere?.split" class="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
           <span v-for="s in sharesAcross(elsewhere)" :key="s.name" class="whitespace-nowrap">{{ s.name }} <MoneyText :amount="s.minor" :colored="false" /></span>
           <span v-if="elsewhere.split.keptMinor < 0" class="text-amber-700 dark:text-amber-400">{{ SHARES_OVER }}</span>

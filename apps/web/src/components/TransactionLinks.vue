@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { useAccounts, useInvalidateAll, useLedgers, useLinkedTransactions, useRecurring, useTransaction, useTransactionMutations, useTransferAccountName } from '@/composables/queries'
 import { useToday } from '@/composables/useToday'
 import { useUiStore } from '@/stores/ui'
+import { useLedger } from '@/lib/ledger'
 import { errorMessage } from '@/lib/api'
 import { shortDate } from '@/lib/format'
 import { linkedAcross, linkInputs, namesOf, shortPayee } from '@/lib/links'
@@ -28,6 +29,8 @@ const props = defineProps<{ tx: Transaction }>()
 const emit = defineEmits<{ unlinked: [] }>()
 
 const ui = useUiStore()
+/** The ledger that holds `tx` (the editor's LedgerScope). */
+const here = useLedger()
 const today = useToday()
 const { byId: accounts } = useAccounts()
 const m = useTransactionMutations()
@@ -154,7 +157,7 @@ const ending = computed(() =>
 /** Opens a line's transaction. One another ledger holds (a transfer's other side, a refund's purchase) opens there, in its month's list. */
 async function openLine(l: Line) {
   const there = l.ledger
-  if (!there) return ui.openView(l.tx)
+  if (!there) return ui.openView(l.tx, here())
   if (ui.editorDirty) return void toast.error('Save your changes first to open it.')
   ui.close()
   await router.push({ name: 'transactions', params: { ledger: there.slug }, query: { month: l.tx.date.slice(0, 7), day: l.tx.date, jump: String(l.tx.id) } })

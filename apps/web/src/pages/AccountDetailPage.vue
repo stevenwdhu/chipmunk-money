@@ -66,9 +66,11 @@ const list = useTransactions(() => ({ accountId: id.value, ...f.filters.value })
 const items = computed(() => list.data.value?.pages.flatMap((p) => p.items) ?? [])
 /**
  * A shared account lists this ledger's transactions, or every ledger's (`?ledgers=all`), like the
- * bank's statement. The switch is for someone who can see every ledger that has the account.
+ * bank's statement. The switch is for someone who can use at least two of the ledgers that have the
+ * account: the list has the rows of those, and no others.
  */
-const seesAll = computed(() => !!sharing.value?.ledgers.every((l) => ledgers.all.value.some((x) => x.slug === l.slug)))
+const usableOf = computed(() => (sharing.value?.ledgers ?? []).filter((l) => ledgers.all.value.some((x) => x.slug === l.slug)))
+const seesAll = computed(() => usableOf.value.length >= 2)
 const allLedgers = computed({
   get: () => !!sharing.value && f.q('ledgers') === 'all',
   set: (v) => f.setQuery({ ledgers: v ? 'all' : undefined }),
@@ -213,7 +215,8 @@ async function removeSnapshot(snapshotId: number) {
           </p>
           <!-- A shared account: this ledger's part is above, and here the whole account's, as the bank has it. -->
           <p v-if="sharing" class="col-span-full text-sm text-muted-foreground">
-            <span class="tabular">{{ money(shown(sharing.totalBalanceMinor)) }}</span>{{ account.isLiability ? ' owed' : '' }} on the whole account ·
+            <span class="tabular">{{ money(shown(sharing.totalBalanceMinor)) }}</span>{{ account.isLiability ? ' owed' : '' }}
+            {{ usableOf.length === sharing.ledgers.length ? 'on the whole account' : 'in the ledgers you can use' }} ·
             <template v-if="sharing.isHome">Shared with {{ sharedWith }}</template>
             <template v-else>Home: {{ sharing.home.name }}</template>
           </p>
@@ -263,7 +266,7 @@ async function removeSnapshot(snapshotId: number) {
         </div>
         <template v-if="allLedgers">
           <p class="text-sm text-muted-foreground">
-            What every ledger has on {{ account.name }}, with the whole account’s balance after each. Another ledger’s transaction can be moved here to edit it.
+            The transactions on {{ account.name }} in all your ledgers, with the balance across them after each. Each is changed in its own ledger.
           </p>
           <!-- The server's reason, as it says it (a key that can't see every ledger that has the account, say). -->
           <Card v-if="everyLedger.error.value"><EmptyState :title="errorMessage(everyLedger.error.value)" /></Card>

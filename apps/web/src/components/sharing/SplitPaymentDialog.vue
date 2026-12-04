@@ -11,7 +11,7 @@ import { Label } from '@/components/ui/label'
 import { previewSplit, useAccounts, useLedgers, useSplitTransaction } from '@/composables/queries'
 import { errorMessage } from '@/lib/api'
 import { money } from '@/lib/format'
-import { currentLedger } from '@/lib/ledger'
+import { ledgerApi, useLedger } from '@/lib/ledger'
 import { SHARES_OVER } from '@/lib/sharing'
 
 /**
@@ -29,6 +29,8 @@ const emit = defineEmits<{ saved: [SplitResult] }>()
 const { byId: accounts } = useAccounts()
 const ledgers = useLedgers()
 const m = useSplitTransaction()
+/** The ledger that holds the payment (the editor's LedgerScope). */
+const holder = useLedger()
 
 const account = computed(() => accounts.value.get(props.tx.accountId))
 const sharing = computed(() => account.value?.sharing ?? null)
@@ -39,13 +41,13 @@ const holdsAsHome = computed(() => !!sharing.value?.isHome)
 /** What a ledger has of the payment now: its share, or for this ledger what it keeps. */
 function has(slug: string) {
   if (!split.value) return 0
-  return Math.max(0, slug === currentLedger.value ? split.value.keptMinor : (split.value.shares.find((s) => s.ledger.slug === slug)?.amountMinor ?? 0))
+  return Math.max(0, slug === holder() ? split.value.keptMinor : (split.value.shares.find((s) => s.ledger.slug === slug)?.amountMinor ?? 0))
 }
 /** Every ledger other than the home. An archived one's share stays as it is, and it gets none when it has none. */
 const rows = computed(() =>
   (sharing.value?.ledgers ?? [])
     .filter((l) => l.slug !== sharing.value!.home.slug)
-    .map((l) => ({ ...l, own: l.slug === currentLedger.value, archived: !!ledgers.all.value.find((x) => x.slug === l.slug)?.archived, has: has(l.slug) }))
+    .map((l) => ({ ...l, own: l.slug === holder(), archived: !!ledgers.all.value.find((x) => x.slug === l.slug)?.archived, has: has(l.slug) }))
     .filter((l) => l.own || !l.archived || l.has > 0),
 )
 
@@ -85,7 +87,7 @@ watch([open, shares, typo], ([isOpen]) => {
   setTimeout(async () => {
     if (mine !== asked) return
     try {
-      const r = await previewSplit(input)
+      const r = await previewSplit(input, ledgerApi(holder))
       if (mine === asked) checked.value = r
     } catch (err) {
       if (mine === asked) problem.value = errorMessage(err)
@@ -97,7 +99,7 @@ watch([open, shares, typo], ([isOpen]) => {
  * payment here, with no split: the home gets nothing, so the line for it gives way to saying so.
  */
 const keepsAll = computed(() => !holdsAsHome.value && !typo.value && (!shares.value.length || (!!checked.value && !checked.value.shares.length)))
-const here = computed(() => sharing.value?.ledgers.find((l) => l.slug === currentLedger.value)?.name ?? 'This ledger')
+const here = computed(() => sharing.value?.ledgers.find((l) => l.slug === holder())?.name ?? 'This ledger')
 const keepsAllNote = computed(() => {
   const home = sharing.value?.home.name
   if (!shares.value.length)
@@ -116,7 +118,7 @@ async function save(undo = false) {
   try {
     const r = await m.mutateAsync({ id: props.tx.id, shares: undo ? [] : shares.value })
     if (r.shares.length) {
-      const who = sharing.value?.ledgers.find((l) => l.slug === currentLedger.value)?.name
+      const who = sharing.value?.ledgers.find((l) => l.slug === holder())?.name
       toast.success('Payment split', {
         description: [...r.shares.map((s) => `${s.ledger.name} ${money(s.amountMinor)}`), who && `${who} keeps ${money(r.keptMinor)}`].filter(Boolean).join(' · '),
       })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AccountTransaction, MoveResult, SharingChange, Transaction } from '@chipmunk/shared'
-import { accountMoveLines, categoryAcross, dropsAnything, keptLine, moveDrops, moveSummary, toListRow, transferAcross } from './sharing'
+import { accountMoveLines, categoryAcross, commonCategoryIds, dropsAnything, heldElsewhere, idsByLedger, keptLine, lookOnly, moveDrops, moveSummary, toListRow, transferAcross } from './sharing'
 
 const result = (over: Partial<MoveResult> = {}): MoveResult => ({
   moved: 1,
@@ -132,7 +132,7 @@ describe('a row of a shared account’s All ledgers list', () => {
     splitByCategory: false,
     tags: ['food', 'trip'],
     transfer: null,
-    transaction: null,
+    transaction: { id: 7 } as Transaction,
     notes: null,
     status: 'cleared',
     origin: 'sync',
@@ -141,7 +141,7 @@ describe('a row of a shared account’s All ledgers list', () => {
     ...over,
   })
 
-  it('is this ledger’s record in full, with the account’s total after it', () => {
+  it('is its ledger’s record in full, with the account’s total after it', () => {
     const tx = { id: 7, accountId: 3, categoryId: 12, tags: [{ id: 4, name: 'food', color: null }], balanceAfterMinor: undefined } as unknown as Transaction
     const r = row({ here: true, transaction: tx })
     const listed = toListRow(r, 3)
@@ -149,11 +149,40 @@ describe('a row of a shared account’s All ledgers list', () => {
     expect(listed.across).toBe(r)
   })
 
-  it('is another ledger’s row as it shows there: its tags by name, and no category or transfer of this ledger’s', () => {
-    const listed = toListRow(row({ transfer: { account: { id: 9, name: 'Joint' }, ledger: family } }), 3)
+  it('without its record is the row as the list has it: its tags by name, and no category or transfer', () => {
+    const listed = toListRow(row({ transaction: null as never, transfer: { account: { id: 9, name: 'Joint' }, ledger: family } }), 3)
     expect(listed).toMatchObject({ accountId: 3, categoryId: null, transferPairId: null, transferAccountId: null, balanceAfterMinor: 10000 })
     expect(listed.tags.map((t) => t.name)).toEqual(['food', 'trip'])
     expect(new Set(listed.tags.map((t) => t.id)).size).toBe(2)
+  })
+
+  it('is only looked at when its ledger isn’t one the caller can use that’s open, or its record didn’t come', () => {
+    expect(lookOnly(row(), ['personal', 'family'])).toBe(false)
+    expect(lookOnly(row({ here: true }), ['family'])).toBe(false)
+    expect(lookOnly(row(), ['personal'])).toBe(true)
+    expect(lookOnly(row({ transaction: null as never }), ['family'])).toBe(true)
+    // Not a row of an All ledgers list.
+    expect(lookOnly(undefined, [])).toBe(false)
+    expect(heldElsewhere(row())).toBe('In Family, which is archived. It can’t be changed.')
+  })
+
+  it('a selection is split by the ledger that holds each row', () => {
+    const personal = { slug: 'personal', name: 'Personal' }
+    const rows = [{ id: 1, across: row() }, { id: 2, across: row({ ledger: personal }) }, { id: 3, across: row() }]
+    expect([...idsByLedger(rows)]).toEqual([['family', [1, 3]], ['personal', [2]]])
+    // A ledger's own list: one request, to that ledger.
+    expect([...idsByLedger([{ id: 1 }, { id: 2 }])]).toEqual([[undefined, [1, 2]]])
+    expect(idsByLedger([]).size).toBe(0)
+  })
+
+  it('a selection in several ledgers can be set to the categories each of them has turned on', () => {
+    const c = (id: number, archived = false) => ({ id, archived })
+    expect([...commonCategoryIds([[c(1), c(2), c(3)], [c(2), c(3, true), c(4)]])]).toEqual([2])
+    // One ledger: its own categories.
+    expect([...commonCategoryIds([[c(1), c(5, true)]])]).toEqual([1])
+    // A list that hasn't come has none, so nothing is offered.
+    expect(commonCategoryIds([[c(1)], undefined]).size).toBe(0)
+    expect(commonCategoryIds([]).size).toBe(0)
   })
 
   it('says its category and colour, or that it’s split by category', () => {

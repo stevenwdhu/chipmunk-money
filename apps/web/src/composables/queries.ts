@@ -1,5 +1,5 @@
 import { computed, shallowRef, toValue, watch, type MaybeRefOrGetter } from 'vue'
-import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/vue-query'
+import { keepPreviousData, useInfiniteQuery, type QueryClient, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { UNGROUPED_COLOR } from '@chipmunk/shared'
 import type {
   Account,
@@ -121,63 +121,91 @@ import type {
   WealthsimpleConnectResult,
 } from '@chipmunk/shared'
 import { api } from '@/lib/api'
-import { currentLedger, lapi, ledgerPath } from '@/lib/ledger'
+import { currentLedger, ledgerApi, ledgerPath, useLedger } from '@/lib/ledger'
 import { toListRow, type ListRow } from '@/lib/sharing'
 import { acrossName, hintCategory } from '@/lib/transfer'
 
-/** Query keys. Ledger data is keyed by the ledger's slug so caches for different ledgers never mix. */
-const lk = (...parts: string[]) => ['l', currentLedger.value, ...parts]
-
-export const keys = {
+/** Query keys that aren't one ledger's. */
+const appKeys = {
   settings: ['settings'] as const,
   ledgers: ['ledgers'] as const,
   aiUsage: ['ai-usage'] as const,
   /** Payee names: your rules and AI tidying (app-wide). */
   payeeNames: ['payee-names'] as const,
   chatgpt: ['chatgpt'] as const,
-  ledger: () => lk(),
-  accounts: () => lk('accounts'),
-  categories: () => lk('categories'),
   /** The shared category list (App settings → Categories). */
   sharedCategories: ['shared-categories'] as const,
-  tags: () => lk('tags'),
-  payees: () => lk('payees'),
-  reviewRules: () => lk('review-rules'),
-  transactions: () => lk('transactions'),
-  summary: () => lk('summary'),
-  reports: () => lk('reports'),
-  /** Under reports, so whatever refreshes reports refreshes what a report says is missing. */
-  customReports: () => lk('reports', 'custom'),
-  recurring: () => lk('recurring'),
-  aiStatus: () => lk('ai-status'),
-  setup: () => lk('setup'),
-  importBatches: () => lk('import-batches'),
-  activity: () => lk('activity'),
   apiKeys: ['api-keys'] as const,
   bank: ['bank'] as const,
+}
+
+/** Query keys of one ledger's data. Keyed by the ledger's slug so caches for different ledgers never mix. */
+const keysOf = (slug: () => string) => {
+  const lk = (...parts: string[]) => ['l', slug(), ...parts]
+  return {
+    ledger: () => lk(),
+    accounts: () => lk('accounts'),
+    categories: () => lk('categories'),
+    tags: () => lk('tags'),
+    payees: () => lk('payees'),
+    reviewRules: () => lk('review-rules'),
+    transactions: () => lk('transactions'),
+    summary: () => lk('summary'),
+    reports: () => lk('reports'),
+    /** Under reports, so whatever refreshes reports refreshes what a report says is missing. */
+    customReports: () => lk('reports', 'custom'),
+    recurring: () => lk('recurring'),
+    aiStatus: () => lk('ai-status'),
+    setup: () => lk('setup'),
+    importBatches: () => lk('import-batches'),
+    activity: () => lk('activity'),
+  }
+}
+
+const scopeOf = (slug: () => string) => ({ slug, lapi: ledgerApi(slug), keys: { ...appKeys, ...keysOf(slug) } })
+
+/**
+ * The ledger a composable works in (a LedgerScope above, else the one the app shows), its client and
+ * its keys. There's no module-level `lapi` or ledger `keys` in this file, so one that forgets this doesn't compile.
+ */
+const useScope = () => scopeOf(useLedger())
+
+/** The ledger the app shows, for what's called outside a component. */
+const current = scopeOf(() => currentLedger.value)
+const currentKeys = current.keys
+export { currentKeys as keys }
+
+/** Refreshes one ledger's data after a change there (useInvalidateLedger). */
+function invalidateIn(qc: QueryClient, ledger: string) {
+  const keys = keysOf(() => ledger)
+  // Not the ledger on screen: its lists (an All ledgers list) are refreshed before the change is done.
+  const foreign = ledger !== currentLedger.value
+  const others =
+    foreign || qc.getQueryData<Account[]>(keys.accounts())?.some((a) => a.sharing)
+      ? qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === 'l' && q.queryKey[1] !== ledger })
+      : undefined
+  return Promise.all([
+    foreign ? others : undefined,
+    qc.invalidateQueries({ queryKey: keys.transactions() }),
+    qc.invalidateQueries({ queryKey: keys.accounts() }),
+    qc.invalidateQueries({ queryKey: keys.summary() }),
+    qc.invalidateQueries({ queryKey: keys.reports() }),
+    qc.invalidateQueries({ queryKey: keys.recurring() }),
+    qc.invalidateQueries({ queryKey: keys.tags() }),
+    qc.invalidateQueries({ queryKey: keys.payees() }),
+  ])
 }
 
 /**
  * Anything that changes money moves these views. With a shared account in this ledger, a change here
  * moves the other ledgers' parts, totals and all-ledgers lists too, so what they have is marked
  * stale. None of it is on screen, so nothing is asked for until one of them is opened.
+ * It takes no arguments: it's passed as `onSuccess`, which is called with the answer.
  */
 export function useInvalidateLedger() {
   const qc = useQueryClient()
-  return () => {
-    const ledger = currentLedger.value
-    if (qc.getQueryData<Account[]>(keys.accounts())?.some((a) => a.sharing))
-      void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === 'l' && q.queryKey[1] !== ledger })
-    return Promise.all([
-      qc.invalidateQueries({ queryKey: keys.transactions() }),
-      qc.invalidateQueries({ queryKey: keys.accounts() }),
-      qc.invalidateQueries({ queryKey: keys.summary() }),
-      qc.invalidateQueries({ queryKey: keys.reports() }),
-      qc.invalidateQueries({ queryKey: keys.recurring() }),
-      qc.invalidateQueries({ queryKey: keys.tags() }),
-      qc.invalidateQueries({ queryKey: keys.payees() }),
-    ])
-  }
+  const { slug } = useScope()
+  return () => invalidateIn(qc, slug())
 }
 
 /** What a ledger asks before it's deleted, erased or archived, and what that would do (useLedgerQuestions). */
@@ -200,7 +228,7 @@ const dry = (path: string) => `${path}?dryRun=true`
 // Settings ------------------------------------------------------------------
 
 export function useSettings() {
-  return useQuery({ queryKey: keys.settings, queryFn: () => api.get<Settings>('/settings'), staleTime: 60_000 })
+  return useQuery({ queryKey: appKeys.settings, queryFn: () => api.get<Settings>('/settings'), staleTime: 60_000 })
 }
 
 /** The fallback AI provider becomes the primary one, and the primary the fallback, keys and all. */
@@ -208,11 +236,12 @@ export function useSwapAiProviders() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => api.post<Settings>('/settings/ai/swap'),
-    onSuccess: (data) => qc.setQueryData(keys.settings, data),
+    onSuccess: (data) => qc.setQueryData(appKeys.settings, data),
   })
 }
 
 export function useUpdateSettings() {
+  const { keys } = useScope()
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (input: SettingsUpdate) => api.patch<Settings>('/settings', input),
@@ -235,12 +264,12 @@ export function useUpdateSettings() {
 export function useChatgpt(waiting: MaybeRefOrGetter<boolean>) {
   const qc = useQueryClient()
   const status = useQuery({
-    queryKey: keys.chatgpt,
+    queryKey: appKeys.chatgpt,
     queryFn: () => api.get<ChatgptStatus>('/settings/ai/chatgpt'),
     refetchInterval: computed(() => (toValue(waiting) ? 2000 : false)),
   })
   const models = useQuery({
-    queryKey: [...keys.chatgpt, 'models'],
+    queryKey: [...appKeys.chatgpt, 'models'],
     queryFn: () => api.get<ChatgptModel[]>('/settings/ai/chatgpt/models'),
     enabled: computed(() => !!status.data.value?.signedIn && status.data.value.planUsage),
     staleTime: 5 * 60_000,
@@ -252,11 +281,11 @@ export function useChatgpt(waiting: MaybeRefOrGetter<boolean>) {
     start: useMutation({ mutationFn: () => api.post<{ url: string }>('/settings/ai/chatgpt/sign-in') }),
     finish: useMutation({
       mutationFn: (url: string) => api.post<ChatgptStatus>('/settings/ai/chatgpt/finish', { url }),
-      onSuccess: (s) => qc.setQueryData(keys.chatgpt, s),
+      onSuccess: (s) => qc.setQueryData(appKeys.chatgpt, s),
     }),
     signOut: useMutation({
       mutationFn: () => api.del<{ note: string | null }>('/settings/ai/chatgpt'),
-      onSuccess: () => qc.invalidateQueries({ queryKey: keys.chatgpt }),
+      onSuccess: () => qc.invalidateQueries({ queryKey: appKeys.chatgpt }),
     }),
   }
 }
@@ -264,7 +293,7 @@ export function useChatgpt(waiting: MaybeRefOrGetter<boolean>) {
 /** What AI was asked to do. Checked often while a failed request is being asked again. */
 export function useAiUsage() {
   return useQuery({
-    queryKey: keys.aiUsage,
+    queryKey: appKeys.aiUsage,
     queryFn: () => api.get<AiUsage>('/ai/usage'),
     refetchInterval: (q) => (q.state.data?.retrying ? 1500 : false),
   })
@@ -280,9 +309,9 @@ export function useAiRetryMutations() {
   const started = () => {
     // What shows AI at work elsewhere: a ledger's categorizing and the naming of payees.
     void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === 'l' && q.queryKey[2] === 'ai-status' })
-    void qc.invalidateQueries({ queryKey: [...keys.payeeNames, 'tidy'] })
+    void qc.invalidateQueries({ queryKey: [...appKeys.payeeNames, 'tidy'] })
   }
-  const onSettled = () => qc.invalidateQueries({ queryKey: keys.aiUsage })
+  const onSettled = () => qc.invalidateQueries({ queryKey: appKeys.aiUsage })
   return {
     one: useMutation({
       mutationFn: (record: Pick<AiRecord, 'id' | 'ledgerSlug'>) => api.post<AiRetry>(ledgerPath(`/ai/usage/${record.id}/retry`, record.ledgerSlug)),
@@ -296,6 +325,7 @@ export function useAiRetryMutations() {
 // Accounts ------------------------------------------------------------------
 
 export function useAccounts() {
+  const { lapi, keys } = useScope()
   const q = useQuery({ queryKey: computed(() => keys.accounts()), queryFn: () => lapi.get<Account[]>('/accounts') })
   const byId = computed(() => new Map((q.data.value ?? []).map((a) => [a.id, a])))
   const active = computed(() => (q.data.value ?? []).filter((a) => !a.archived))
@@ -311,7 +341,8 @@ export function useAccounts() {
 export function useOtherAccounts(on: MaybeRefOrGetter<boolean> = true) {
   const { all } = useLedgers()
   const own = useAccounts()
-  const ledgers = computed(() => all.value.filter((l) => l.slug !== currentLedger.value))
+  const { slug } = useScope()
+  const ledgers = computed(() => all.value.filter((l) => l.slug !== slug()))
   const lists = useQueries({
     // That ledger's own key, so whatever refreshes its accounts refreshes these.
     queries: computed(() => ledgers.value.map((l) => ({ queryKey: ['l', l.slug, 'accounts'], queryFn: () => api.get<Account[]>(ledgerPath('/accounts', l.slug)), enabled: toValue(on) }))),
@@ -338,6 +369,7 @@ export function useTransferAccountName(across: MaybeRefOrGetter<boolean>) {
 export const managedHere = (a: Pick<Account, 'sharing'>) => !a.sharing || a.sharing.isHome
 
 export function useAccountMutations() {
+  const { lapi } = useScope()
   const invalidate = useInvalidateLedger()
   const invalidateAll = useInvalidateAll()
   return {
@@ -361,6 +393,7 @@ export function useAccountMutations() {
 
 /** Institutions sit under the accounts key: adding or moving an account can create one or change its count. */
 export function useInstitutions() {
+  const { lapi, keys } = useScope()
   const q = useQuery({ queryKey: computed(() => [...keys.accounts(), 'institutions']), queryFn: () => lapi.get<Institution[]>('/institutions') })
   const byId = computed(() => new Map((q.data.value ?? []).map((i) => [i.id, i])))
   return { ...q, byId }
@@ -383,6 +416,7 @@ export function useGroupedAccounts(accounts: MaybeRefOrGetter<Account[]>) {
 }
 
 export function useInstitutionMutations() {
+  const { lapi, keys } = useScope()
   const qc = useQueryClient()
   const invalidate = () => qc.invalidateQueries({ queryKey: keys.accounts() })
   return {
@@ -400,6 +434,7 @@ export function useInstitutionMutations() {
 
 /** An account's recorded balances. They're its home's: a ledger it's shared with doesn't ask (`enabled`). */
 export function useSnapshots(accountId: MaybeRefOrGetter<number>, enabled: MaybeRefOrGetter<boolean> = true) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.accounts(), toValue(accountId), 'snapshots']),
     queryFn: () =>
@@ -412,7 +447,7 @@ export function useSnapshots(accountId: MaybeRefOrGetter<number>, enabled: Maybe
 
 /** What recording a balance would give, with nothing recorded: the account as it would be. */
 export function previewBalance({ id, ...input }: BalanceUpdate & { id: number }) {
-  return lapi.post<Account>(dry(`/accounts/${id}/balance`), input)
+  return current.lapi.post<Account>(dry(`/accounts/${id}/balance`), input)
 }
 
 // Shared accounts -------------------------------------------------------------
@@ -423,6 +458,7 @@ export function previewBalance({ id, ...input }: BalanceUpdate & { id: number })
  * it's shared with gets a 409), so `enabled` says when.
  */
 export function useAccountSharing(accountId: MaybeRefOrGetter<number | null>, enabled: MaybeRefOrGetter<boolean> = true) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.accounts(), toValue(accountId), 'sharing']),
     queryFn: () => lapi.get<AccountSharing>(`/accounts/${toValue(accountId)}/sharing`),
@@ -432,8 +468,8 @@ export function useAccountSharing(accountId: MaybeRefOrGetter<number | null>, en
 }
 
 /** What a change to how an account is shared would do, with nothing changed. */
-export function previewAccountSharing(id: number, input: AccountSharingSet) {
-  return lapi.put<SharingChange>(dry(`/accounts/${id}/sharing`), input)
+export function previewAccountSharing(id: number, input: AccountSharingSet, client = current.lapi) {
+  return client.put<SharingChange>(dry(`/accounts/${id}/sharing`), input)
 }
 
 /**
@@ -441,9 +477,10 @@ export function previewAccountSharing(id: number, input: AccountSharingSet) {
  * while `input` is null). Under the accounts key: whatever changes a balance asks again.
  */
 export function useAccountSharingPreview(accountId: MaybeRefOrGetter<number | null>, input: MaybeRefOrGetter<AccountSharingSet | null>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.accounts(), toValue(accountId), 'sharing', 'preview', toValue(input)]),
-    queryFn: () => previewAccountSharing(toValue(accountId)!, toValue(input)!),
+    queryFn: () => previewAccountSharing(toValue(accountId)!, toValue(input)!, lapi),
     enabled: computed(() => toValue(accountId) !== null && toValue(input) !== null),
     retry: false,
   })
@@ -454,6 +491,7 @@ export function useAccountSharingPreview(accountId: MaybeRefOrGetter<number | nu
  * this ledger may no longer have the account, and the page that showed it goes elsewhere first.
  */
 export function useSetAccountSharing() {
+  const { slug, lapi, keys } = useScope()
   const invalidateAll = useInvalidateAll()
   const qc = useQueryClient()
   return useMutation({
@@ -461,7 +499,7 @@ export function useSetAccountSharing() {
     onSuccess: (r, { id }) => {
       // Its page and dialog are still up: what they asked about the account is forgotten, so the refresh doesn't ask again (404).
       // Its list of transactions too: refreshed, it would be empty and ask for each row it had (a 404 each).
-      if (![r.sharing.home, ...r.sharing.members].some((l) => l.slug === currentLedger.value)) {
+      if (![r.sharing.home, ...r.sharing.members].some((l) => l.slug === slug())) {
         qc.removeQueries({ queryKey: [...keys.accounts(), id] })
         qc.removeQueries({ queryKey: [...keys.transactions(), 'list'], predicate: (q) => String((q.queryKey[4] as { accountId?: unknown } | undefined)?.accountId) === String(id) })
       }
@@ -470,7 +508,7 @@ export function useSetAccountSharing() {
   })
 }
 
-/** A move goes through the ledger that holds the transactions: `from`, by slug, or this one. */
+/** A move goes through the ledger that holds the transactions: `from`, by slug, or this one (the scope's, for useMoveTransactions). */
 export type MoveInput = TransactionMove & { from?: string }
 
 /** What moving transactions to another ledger would let go of and match there, with nothing moved. */
@@ -496,8 +534,9 @@ const ONE_ROW = new Set(['one', 'bank-data', 'links', 'link-candidates'])
 export function useMoveTransactions() {
   const qc = useQueryClient()
   const invalidateAll = useInvalidateAll()
+  const { slug } = useScope()
   return useMutation({
-    mutationFn: ({ from, ...input }: MoveInput) => api.post<MoveResult>(ledgerPath('/transactions/move', from), input),
+    mutationFn: ({ from, ...input }: MoveInput) => api.post<MoveResult>(ledgerPath('/transactions/move', from ?? slug()), input),
     onSuccess: (_r, { ids }) => {
       for (const id of ids) movedAway.add(id)
       qc.removeQueries({
@@ -509,12 +548,13 @@ export function useMoveTransactions() {
 }
 
 /** What splitting a card payment between the ledgers would give each, with nothing changed. */
-export function previewSplit({ id, ...input }: TransactionSplitSet & { id: number }) {
-  return lapi.put<SplitResult>(dry(`/transactions/${id}/split`), input)
+export function previewSplit({ id, ...input }: TransactionSplitSet & { id: number }, client = current.lapi) {
+  return client.put<SplitResult>(dry(`/transactions/${id}/split`), input)
 }
 
 /** Splits a card payment between the ledgers that have its account. No shares: the split is undone. */
 export function useSplitTransaction() {
+  const { lapi } = useScope()
   return useMutation({
     mutationFn: ({ id, ...input }: TransactionSplitSet & { id: number }) => lapi.put<SplitResult>(`/transactions/${id}/split`, input),
     onSuccess: useInvalidateAll(),
@@ -531,6 +571,7 @@ export function useAccountTransactions(
   range: MaybeRefOrGetter<{ from?: string; to?: string }> = {},
   opts: { pageSize?: number; enabled?: MaybeRefOrGetter<boolean> } = {},
 ) {
+  const { lapi, keys } = useScope()
   const pageSize = opts.pageSize ?? 100
   const q = useInfiniteQuery({
     queryKey: computed(() => [...keys.transactions(), 'account', toValue(accountId), toValue(range), pageSize]),
@@ -551,6 +592,7 @@ export function useAccountTransactions(
 export type CategoryScope = 'ledger' | 'shared'
 
 export function useCategories(scope: CategoryScope = 'ledger') {
+  const { lapi, keys } = useScope()
   const q = useQuery({
     queryKey: computed(() => (scope === 'shared' ? [...keys.sharedCategories] : keys.categories())),
     queryFn: () => (scope === 'shared' ? api.get<CategoryList>('/categories') : lapi.get<CategoryList>('/categories')),
@@ -579,11 +621,21 @@ export function useCategories(scope: CategoryScope = 'ledger') {
   return { ...q, categories, groups, byId, grouped, labels, colorOf, shared }
 }
 
+/** The category lists of these ledgers, by slug: for a list with rows of several (a shared account's All ledgers list). */
+export function useCategoriesIn(slugs: MaybeRefOrGetter<string[]>) {
+  const lists = useQueries({
+    // Each ledger's own key, so its pickers and these share one answer.
+    queries: computed(() => toValue(slugs).map((s) => ({ queryKey: ['l', s, 'categories'], queryFn: () => api.get<CategoryList>(ledgerPath('/categories', s)), staleTime: 5 * 60_000 }))),
+  })
+  return computed(() => new Map(toValue(slugs).map((s, i) => [s, lists.value[i]?.data?.categories])))
+}
+
 /**
  * Changes to categories: this ledger's own list (`ledger`), or the shared list (`shared`), which
  * every ledger that uses it follows, so everything refreshes after.
  */
 export function useCategoryMutations(scope: CategoryScope = 'ledger') {
+  const { lapi, keys } = useScope()
   const qc = useQueryClient()
   const client = scope === 'shared' ? api : lapi
   const invalidate = () => {
@@ -633,6 +685,7 @@ export function useCategoryMutations(scope: CategoryScope = 'ledger') {
 
 /** A ledger that uses the shared list turns its categories on and off, or switches to its own list. */
 export function useLedgerCategorySettings() {
+  const { lapi, keys } = useScope()
   const qc = useQueryClient()
   const invalidateLedger = useInvalidateLedger()
   return {
@@ -654,11 +707,13 @@ export function useLedgerCategorySettings() {
 
 /** Payees you chose to always set to one category, or to always review yourself. */
 export function usePayeeRules() {
+  const { lapi, keys } = useScope()
   return useQuery({ queryKey: computed(() => keys.payees()), queryFn: () => lapi.get<PayeeRule[]>('/payees') })
 }
 
 /** What you chose for a payee, and how many of its transactions "always" (this category) would set. */
 export function usePayeeChoice(payeeKey: MaybeRefOrGetter<string | null>, categoryId: MaybeRefOrGetter<number | null>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.payees(), 'choice', toValue(payeeKey), toValue(categoryId)]),
     queryFn: () => lapi.get<PayeeChoice>('/payees/choice', { payeeKey: toValue(payeeKey), categoryId: toValue(categoryId) }),
@@ -668,6 +723,7 @@ export function usePayeeChoice(payeeKey: MaybeRefOrGetter<string | null>, catego
 
 /** Choosing "always" also sets the category on the payee's transactions waiting for it. */
 export function useSetPayeeChoice() {
+  const { lapi, keys } = useScope()
   const qc = useQueryClient()
   const invalidateLedger = useInvalidateLedger()
   return useMutation({
@@ -678,7 +734,7 @@ export function useSetPayeeChoice() {
 
 /** Your payee name rules (app-wide), in the order they apply. */
 export function usePayeeNameRules() {
-  return useQuery({ queryKey: keys.payeeNames, queryFn: () => api.get<PayeeNameRule[]>('/payees/name-rules') })
+  return useQuery({ queryKey: appKeys.payeeNames, queryFn: () => api.get<PayeeNameRule[]>('/payees/name-rules') })
 }
 
 /** What a change to the payee name rules would make, before it's saved. */
@@ -689,7 +745,7 @@ export function previewPayeeNames(input: PayeeNamePreviewQuery) {
 /** AI tidying of payee names: on or off, its background run, and every payee it named. Checked often while it runs. */
 export function usePayeeTidy() {
   return useQuery({
-    queryKey: [...keys.payeeNames, 'tidy'],
+    queryKey: [...appKeys.payeeNames, 'tidy'],
     queryFn: () => api.get<PayeeTidyStatus>('/payees/tidy'),
     refetchInterval: (q) => (q.state.data?.running ? 1500 : false),
   })
@@ -705,6 +761,7 @@ export function previewPayeeTidy(page = 0) {
  * name can change with them, in every ledger, so they refresh.
  */
 export function usePayeeNameMutations() {
+  const { lapi } = useScope()
   const qc = useQueryClient()
   const onSuccess = () => qc.invalidateQueries()
   type Changed = { changed: number }
@@ -726,6 +783,7 @@ export function usePayeeNameMutations() {
 
 /** Before a ledger with its own list joins the shared one: its categories the shared list doesn't have by name. */
 export function useCategorySharingPreview(enabled: MaybeRefOrGetter<boolean>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.categories(), 'sharing']),
     queryFn: () => lapi.get<{ shared: boolean; differing: CategoryJoinItem[] }>('/categories/sharing'),
@@ -735,6 +793,7 @@ export function useCategorySharingPreview(enabled: MaybeRefOrGetter<boolean>) {
 
 /** Category labels. Lists filtered by a label change with them, so those refresh too. */
 export function useLabelMutations(scope: CategoryScope = 'ledger') {
+  const { lapi, keys } = useScope()
   const qc = useQueryClient()
   const client = scope === 'shared' ? api : lapi
   const invalidate = () => {
@@ -759,10 +818,12 @@ export function useLabelMutations(scope: CategoryScope = 'ledger') {
 }
 
 export function useTags() {
+  const { lapi, keys } = useScope()
   return useQuery({ queryKey: computed(() => keys.tags()), queryFn: () => lapi.get<Array<Tag & { count: number }>>('/tags') })
 }
 
 export function useTagMutations() {
+  const { lapi, keys } = useScope()
   const qc = useQueryClient()
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: keys.tags() })
@@ -780,11 +841,13 @@ export function useTagMutations() {
 
 /** The ledger's review rules: bank and file records whose payee has one of these texts are left for you to file. */
 export function useReviewRules() {
+  const { lapi, keys } = useScope()
   return useQuery({ queryKey: computed(() => keys.reviewRules()), queryFn: () => lapi.get<ReviewRule[]>('/review-rules') })
 }
 
 /** Records already there keep what they have, so only the list refreshes. */
 export function useReviewRuleMutations() {
+  const { lapi, keys } = useScope()
   const qc = useQueryClient()
   const onSuccess = () => qc.invalidateQueries({ queryKey: keys.reviewRules() })
   return {
@@ -803,6 +866,7 @@ export type TransactionFilters = Omit<TransactionQuery, 'cursor' | 'limit'>
  * filters change: so you can see what you did, and undo it. `kept`: those rows' ids.
  */
 export function useTransactions(filters: MaybeRefOrGetter<TransactionFilters>, pageSize = 100, opts: { keep?: boolean } = {}) {
+  const { lapi, keys } = useScope()
   const q = useInfiniteQuery({
     queryKey: computed(() => [...keys.transactions(), 'list', toValue(filters), pageSize]),
     queryFn: ({ pageParam }) =>
@@ -881,6 +945,7 @@ function withKept(before: TransactionListItem[], now: TransactionListItem[], kep
 
 /** What its current sync service last sent for a transaction, as it sent it (id null: don't fetch). */
 export function useBankData(id: MaybeRefOrGetter<number | null>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.transactions(), 'bank-data', toValue(id)]),
     queryFn: () => lapi.get<BankPayload | null>(`/transactions/${toValue(id)}/bank-data`),
@@ -890,7 +955,8 @@ export function useBankData(id: MaybeRefOrGetter<number | null>) {
 
 /** One transaction (such as the purchase a refund is for); nothing while `id` is null. `ledger`: the ledger that holds it when that isn't this one (a transfer's other side). */
 export function useTransaction(id: MaybeRefOrGetter<number | null>, ledger?: MaybeRefOrGetter<string | undefined>) {
-  const slug = () => toValue(ledger) ?? currentLedger.value
+  const here = useLedger()
+  const slug = () => toValue(ledger) ?? here()
   return useQuery({
     queryKey: computed(() => ['l', slug(), 'transactions', 'one', toValue(id)]),
     queryFn: () => api.get<Transaction>(ledgerPath(`/transactions/${toValue(id)}`, slug())),
@@ -910,6 +976,7 @@ export function useLinkCandidates(
   q: MaybeRefOrGetter<string>,
   categories: MaybeRefOrGetter<Array<number | 'none'>> = [],
 ) {
+  const { lapi, keys } = useScope()
   const categoryId = () => toValue(categories).join(',') || undefined
   return useQuery({
     queryKey: computed(() => [...keys.transactions(), 'link-candidates', toValue(id), toValue(kind), toValue(q), categoryId()]),
@@ -923,6 +990,7 @@ export function useLinkCandidates(
 export function useTransferCandidates(
   query: MaybeRefOrGetter<{ accountId: number; ownAccountId: number; amountMinor: number; side: 'in' | 'out'; date: string; feeMinor?: number; discountMinor?: number; exceptId?: number; near?: boolean } | null>,
 ) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.transactions(), 'transfer-candidates', toValue(query)]),
     queryFn: () => lapi.get<TransferCandidate[]>('/transactions/transfer-candidates', toValue(query)!),
@@ -933,6 +1001,7 @@ export function useTransferCandidates(
 
 /** A transaction's refunds and paybacks, each with the transaction on its other side (nothing while `id` is null). */
 export function useLinkedTransactions(id: MaybeRefOrGetter<number | null>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.transactions(), 'links', toValue(id)]),
     queryFn: () => lapi.get<LinkedTransaction[]>(`/transactions/${toValue(id)}/links`),
@@ -942,6 +1011,7 @@ export function useLinkedTransactions(id: MaybeRefOrGetter<number | null>) {
 
 /** Several transactions' refunds and paybacks, in one list (the same as one's, for one). */
 export function useLinkedTransactionsOf(ids: MaybeRefOrGetter<number[]>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.transactions(), 'links', ...toValue(ids)]),
     queryFn: () => Promise.all(toValue(ids).map((id) => lapi.get<LinkedTransaction[]>(`/transactions/${id}/links`))).then((lists) => lists.flat()),
@@ -951,6 +1021,7 @@ export function useLinkedTransactionsOf(ids: MaybeRefOrGetter<number[]>) {
 
 /** The days in `from`..`to` that have transactions under the list's filters, for the calendar's dots. */
 export function useTransactionDays(filters: MaybeRefOrGetter<TransactionFilters>, opts: { enabled?: MaybeRefOrGetter<boolean> } = {}) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.transactions(), 'days', toValue(filters)]),
     queryFn: () => lapi.get<TransactionDays>('/transactions/days', toValue(filters) as Record<string, string | number | boolean | undefined>),
@@ -961,6 +1032,7 @@ export function useTransactionDays(filters: MaybeRefOrGetter<TransactionFilters>
 
 /** The earliest and latest transaction dates (refreshed whenever transactions change). */
 export function useTransactionSpan() {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.transactions(), 'span']),
     queryFn: () => lapi.get<TransactionSpan>('/transactions/span'),
@@ -968,17 +1040,23 @@ export function useTransactionSpan() {
   })
 }
 
+/** The ledger that holds it, when a list shows rows of several (a shared account's All ledgers list). */
+export type Held = { ledger?: string }
+
 export function useTransactionMutations() {
+  const { slug, lapi, keys } = useScope()
   const invalidate = useInvalidateLedger()
   const qc = useQueryClient()
+  const invalidateHeld = (_d: unknown, v: Held) => invalidateIn(qc, v.ledger ?? slug())
   return {
     create: useMutation({
       mutationFn: (input: TransactionCreate) => lapi.post<Transaction>('/transactions', input),
       onSuccess: invalidate,
     }),
     update: useMutation({
-      mutationFn: ({ id, ...input }: TransactionUpdate & { id: number }) => lapi.patch<Transaction>(`/transactions/${id}`, input),
-      onSuccess: invalidate,
+      mutationFn: ({ id, ledger, ...input }: TransactionUpdate & { id: number } & Held) =>
+        api.patch<Transaction>(ledgerPath(`/transactions/${id}`, ledger ?? slug()), input),
+      onSuccess: invalidateHeld,
     }),
     remove: useMutation({ mutationFn: (id: number) => lapi.del(`/transactions/${id}`), onSuccess: invalidate }),
     restore: useMutation({
@@ -986,12 +1064,12 @@ export function useTransactionMutations() {
       onSuccess: invalidate,
     }),
     accept: useMutation({
-      mutationFn: (id: number) => lapi.post<Transaction>(`/transactions/${id}/accept-suggestion`),
-      onSuccess: invalidate,
+      mutationFn: ({ id, ledger }: { id: number } & Held) => api.post<Transaction>(ledgerPath(`/transactions/${id}/accept-suggestion`, ledger ?? slug())),
+      onSuccess: invalidateHeld,
     }),
     bulk: useMutation({
-      mutationFn: (input: BulkUpdate) => lapi.post<{ updated: number }>('/transactions/bulk', input),
-      onSuccess: invalidate,
+      mutationFn: ({ ledger, ...input }: BulkUpdate & Held) => api.post<{ updated: number }>(ledgerPath('/transactions/bulk', ledger ?? slug()), input),
+      onSuccess: invalidateHeld,
     }),
     /** AI looks at these transactions' categories again, in the background (see useAiJobStatus). */
     askAiAgain: useMutation({
@@ -1014,11 +1092,12 @@ export function useTransactionMutations() {
   }
 }
 
-export function suggestCategory(input: SuggestCategoryInput) {
-  return lapi.post<CategorySuggestion>('/categorize/suggest', input)
+export function suggestCategory(input: SuggestCategoryInput, client = current.lapi) {
+  return client.post<CategorySuggestion>('/categorize/suggest', input)
 }
 
 export function useAiJobStatus(enabled: MaybeRefOrGetter<boolean>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => keys.aiStatus()),
     queryFn: () => lapi.get<AiJobStatus>('/categorize/status'),
@@ -1027,9 +1106,23 @@ export function useAiJobStatus(enabled: MaybeRefOrGetter<boolean>) {
   })
 }
 
+/** The AI runs of these ledgers, in their order: asked from a list with rows of several, and watched while each runs. */
+export function useAiJobsIn(slugs: MaybeRefOrGetter<string[]>) {
+  return useQueries({
+    queries: computed(() =>
+      toValue(slugs).map((s) => ({
+        queryKey: ['l', s, 'ai-status'],
+        queryFn: () => api.get<AiJobStatus>(ledgerPath('/categorize/status', s)),
+        refetchInterval: (q: { state: { data?: AiJobStatus } }) => (q.state.data?.running ? 1500 : false),
+      })),
+    ),
+  })
+}
+
 // Reports ---------------------------------------------------------------------
 
 export function useSummary(month: MaybeRefOrGetter<string>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.summary(), toValue(month)]),
     queryFn: () => lapi.get<MonthSummary>('/reports/summary', { month: toValue(month) }),
@@ -1044,6 +1137,7 @@ export function useTrend(
   params: MaybeRefOrGetter<{ end: string; months: number; groupBy: 'category' | 'group' } & Filtered>,
   opts: { enabled?: MaybeRefOrGetter<boolean> } = {},
 ) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.reports(), 'trend', toValue(params)]),
     queryFn: () => lapi.get<TrendReport>('/reports/trend', toValue(params)),
@@ -1053,6 +1147,7 @@ export function useTrend(
 }
 
 export function useIncomeVsExpense(params: MaybeRefOrGetter<{ end: string; months: number }>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.reports(), 'income-vs-expense', toValue(params)]),
     queryFn: () =>
@@ -1068,6 +1163,7 @@ export function useByCategory(
   params: MaybeRefOrGetter<{ from: string; to: string; kind?: 'expense' | 'income' } & Filtered>,
   opts: { enabled?: MaybeRefOrGetter<boolean> } = {},
 ) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.reports(), 'by-category', toValue(params)]),
     queryFn: () => lapi.get<CategoryAmount[]>('/reports/by-category', toValue(params)),
@@ -1078,6 +1174,7 @@ export function useByCategory(
 
 /** Income, spending by group and category, and transfers for a period; no dates means all time. */
 export function usePeriodSummary(range: MaybeRefOrGetter<{ from?: string; to?: string } & Filtered>, opts: { enabled?: MaybeRefOrGetter<boolean> } = {}) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.reports(), 'period', toValue(range)]),
     queryFn: () => lapi.get<PeriodSummary>('/reports/period', toValue(range)),
@@ -1087,6 +1184,7 @@ export function usePeriodSummary(range: MaybeRefOrGetter<{ from?: string; to?: s
 }
 
 export function usePayees(params: MaybeRefOrGetter<{ from: string; to: string; limit?: number } & Filtered>, opts: { enabled?: MaybeRefOrGetter<boolean> } = {}) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.reports(), 'payees', toValue(params)]),
     queryFn: () => lapi.get<PayeeTotal[]>('/reports/payees', toValue(params)),
@@ -1096,6 +1194,7 @@ export function usePayees(params: MaybeRefOrGetter<{ from: string; to: string; l
 }
 
 export function useTagTotals(params: MaybeRefOrGetter<{ from: string; to: string } & Filtered>, opts: { enabled?: MaybeRefOrGetter<boolean> } = {}) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.reports(), 'tags', toValue(params)]),
     queryFn: () =>
@@ -1113,6 +1212,7 @@ export function useReportPurchases(
   params: MaybeRefOrGetter<{ from: string; to: string; side?: 'spending' | 'income'; set?: 'counted' | 'filtered-out'; limit?: number } & Filtered>,
   opts: { enabled?: MaybeRefOrGetter<boolean> } = {},
 ) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.reports(), 'purchases', toValue(params)]),
     queryFn: () => lapi.get<ReportPurchases>('/reports/purchases', toValue(params)),
@@ -1123,6 +1223,7 @@ export function useReportPurchases(
 
 /** Payees by name (`q`), or just these keys (to name the ones a filter has), most used first. */
 export function usePayeeSearch(params: MaybeRefOrGetter<{ q?: string; keys?: string[]; limit?: number }>, opts: { enabled?: MaybeRefOrGetter<boolean> } = {}) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.payees(), 'search', toValue(params)]),
     queryFn: () => {
@@ -1138,11 +1239,13 @@ export function usePayeeSearch(params: MaybeRefOrGetter<{ q?: string; keys?: str
 // Custom reports ----------------------------------------------------------------
 
 export function useCustomReports() {
+  const { lapi, keys } = useScope()
   return useQuery({ queryKey: computed(() => [...keys.customReports(), 'list']), queryFn: () => lapi.get<CustomReport[]>('/custom-reports') })
 }
 
 /** One report (none for null). A 404 isn't retried: the page goes back to Everything. */
 export function useCustomReport(id: MaybeRefOrGetter<number | null>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.customReports(), 'one', toValue(id)]),
     queryFn: () => lapi.get<CustomReport>(`/custom-reports/${toValue(id)}`),
@@ -1152,6 +1255,7 @@ export function useCustomReport(id: MaybeRefOrGetter<number | null>) {
 }
 
 export function useCustomReportMutations() {
+  const { lapi, keys } = useScope()
   const qc = useQueryClient()
   const settle = (r?: CustomReport) => {
     if (r) qc.setQueryData([...keys.customReports(), 'one', r.id], r)
@@ -1178,6 +1282,7 @@ export function useCustomReportMutations() {
 }
 
 export function useNetWorth(months: MaybeRefOrGetter<number>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.reports(), 'net-worth', toValue(months)]),
     queryFn: () => lapi.get<NetWorthReport>('/reports/net-worth', { months: toValue(months) }),
@@ -1188,6 +1293,7 @@ export function useNetWorth(months: MaybeRefOrGetter<number>) {
 // Recurring -------------------------------------------------------------------
 
 export function useRecurring(status?: MaybeRefOrGetter<RecurringStatus | undefined>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.recurring(), 'list', toValue(status) ?? 'all']),
     queryFn: () => lapi.get<RecurringItem[]>('/recurring', { status: toValue(status) }),
@@ -1195,6 +1301,7 @@ export function useRecurring(status?: MaybeRefOrGetter<RecurringStatus | undefin
 }
 
 export function useUpcoming(days: MaybeRefOrGetter<number>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.recurring(), 'upcoming', toValue(days)]),
     queryFn: () => lapi.get<UpcomingPayment[]>('/recurring/upcoming', { days: toValue(days) }),
@@ -1203,6 +1310,7 @@ export function useUpcoming(days: MaybeRefOrGetter<number>) {
 
 /** A recurring item's payments, newest first: the linked ones, or for a suggestion, the ones the scan found. */
 export function useRecurringPayments(id: MaybeRefOrGetter<number>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.recurring(), 'payments', toValue(id)]),
     queryFn: () => lapi.get<Transaction[]>(`/recurring/${toValue(id)}/transactions`),
@@ -1214,6 +1322,7 @@ export function useRecurringPayments(id: MaybeRefOrGetter<number>) {
  * dates, or with `q`, any that match (nothing while `id` is null).
  */
 export function useRecurringPaymentCandidates(id: MaybeRefOrGetter<number | null>, q: MaybeRefOrGetter<string>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.recurring(), 'payment-candidates', toValue(id), toValue(q)]),
     queryFn: () => lapi.get<RecurringPaymentCandidate[]>(`/recurring/${toValue(id)}/payment-candidates`, { q: toValue(q) || undefined }),
@@ -1222,6 +1331,7 @@ export function useRecurringPaymentCandidates(id: MaybeRefOrGetter<number | null
 }
 
 export function useRecurringMutations() {
+  const { lapi } = useScope()
   const invalidate = useInvalidateLedger()
   return {
     create: useMutation({ mutationFn: (input: RecurringCreate) => lapi.post<RecurringItem>('/recurring', input), onSuccess: invalidate }),
@@ -1251,6 +1361,7 @@ export function useRecurringMutations() {
 }
 
 export function useAccountHistory(accountId: MaybeRefOrGetter<number>, months: MaybeRefOrGetter<number>) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.accounts(), toValue(accountId), 'history', toValue(months)]),
     queryFn: () =>
@@ -1262,10 +1373,12 @@ export function useAccountHistory(accountId: MaybeRefOrGetter<number>, months: M
 }
 
 export function useImportBatches() {
+  const { lapi, keys } = useScope()
   return useQuery({ queryKey: computed(() => keys.importBatches()), queryFn: () => lapi.get<ImportBatch[]>('/import/batches') })
 }
 
 export function useImportMutations() {
+  const { lapi, keys } = useScope()
   const qc = useQueryClient()
   const invalidate = useInvalidateLedger()
   return {
@@ -1286,6 +1399,7 @@ export function useImportMutations() {
 // Setup (welcome screen) ---------------------------------------------------------
 
 export function useSetupStatus(enabled: MaybeRefOrGetter<boolean> = true) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => keys.setup()),
     queryFn: () => lapi.get<SetupStatus>('/setup'),
@@ -1295,6 +1409,7 @@ export function useSetupStatus(enabled: MaybeRefOrGetter<boolean> = true) {
 }
 
 export function useSetupMutations() {
+  const { lapi } = useScope()
   // Everything changes after any of these, so refetch all data.
   const refreshAll = useInvalidateAll()
   return {
@@ -1314,17 +1429,18 @@ export function useSetupMutations() {
 // Ledgers -------------------------------------------------------------------------
 
 export function useLedgers() {
-  const q = useQuery({ queryKey: keys.ledgers, queryFn: () => api.get<Ledger[]>('/ledgers'), staleTime: 30_000 })
+  const here = useLedger()
+  const q = useQuery({ queryKey: appKeys.ledgers, queryFn: () => api.get<Ledger[]>('/ledgers'), staleTime: 30_000 })
   const all = computed(() => q.data.value ?? [])
   const active = computed(() => all.value.filter((l) => !l.archived))
-  /** The ledger the app is showing. */
-  const current = computed(() => all.value.find((l) => l.slug === currentLedger.value))
+  /** The ledger the app is showing (a LedgerScope's, inside one). */
+  const current = computed(() => all.value.find((l) => l.slug === here()))
   return { ...q, all, active, current }
 }
 
 export function useLedgerMutations() {
   const qc = useQueryClient()
-  const refresh = () => qc.invalidateQueries({ queryKey: keys.ledgers })
+  const refresh = () => qc.invalidateQueries({ queryKey: appKeys.ledgers })
   const refreshAll = useInvalidateAll()
   return {
     create: useMutation({ mutationFn: (input: LedgerCreate) => api.post<Ledger>('/ledgers', input), onSuccess: refresh }),
@@ -1340,7 +1456,7 @@ export function useLedgerMutations() {
       // Nothing of the deleted ledger is asked for again (it would answer 404): what's cached of it is
       // only marked stale, and the page goes to another ledger.
       onSuccess: (_d, { id }) => {
-        const slug = qc.getQueryData<Ledger[]>(keys.ledgers)?.find((l) => l.id === id)?.slug
+        const slug = qc.getQueryData<Ledger[]>(appKeys.ledgers)?.find((l) => l.id === id)?.slug
         const gone = (key: readonly unknown[]) => key[0] === 'l' && key[1] === slug
         void qc.invalidateQueries({ predicate: (q) => gone(q.queryKey), refetchType: 'none' })
         return qc.invalidateQueries({ predicate: (q) => !isQuestions(q.queryKey) && !gone(q.queryKey) })
@@ -1381,12 +1497,12 @@ export function previewLedgerAction(ledger: Pick<Ledger, 'id' | 'slug' | 'name'>
 // API keys ------------------------------------------------------------------------
 
 export function useApiKeys() {
-  return useQuery({ queryKey: keys.apiKeys, queryFn: () => api.get<ApiKey[]>('/api-keys') })
+  return useQuery({ queryKey: appKeys.apiKeys, queryFn: () => api.get<ApiKey[]>('/api-keys') })
 }
 
 export function useApiKeyMutations() {
   const qc = useQueryClient()
-  const refresh = () => qc.invalidateQueries({ queryKey: keys.apiKeys })
+  const refresh = () => qc.invalidateQueries({ queryKey: appKeys.apiKeys })
   return {
     create: useMutation({ mutationFn: (input: ApiKeyCreate) => api.post<ApiKeyCreated>('/api-keys', input), onSuccess: refresh }),
     revoke: useMutation({ mutationFn: (id: string) => api.del(`/api-keys/${id}`), onSuccess: refresh }),
@@ -1396,6 +1512,7 @@ export function useApiKeyMutations() {
 // Activity ------------------------------------------------------------------------
 
 export function useActivity(filters: MaybeRefOrGetter<{ actor?: string; entity?: string }>) {
+  const { lapi, keys } = useScope()
   return useInfiniteQuery({
     queryKey: computed(() => [...keys.activity(), toValue(filters)]),
     queryFn: ({ pageParam }) => lapi.get<ActivityPage>('/activity', { ...toValue(filters), cursor: pageParam, limit: 50 }),
@@ -1405,6 +1522,7 @@ export function useActivity(filters: MaybeRefOrGetter<{ actor?: string; entity?:
 }
 
 export function useActivityActors() {
+  const { lapi, keys } = useScope()
   return useQuery({ queryKey: computed(() => [...keys.activity(), 'actors']), queryFn: () => lapi.get<string[]>('/activity/actors') })
 }
 
@@ -1412,7 +1530,7 @@ export function useActivityActors() {
 
 export function useBankConnections(enabled: MaybeRefOrGetter<boolean> = true) {
   return useQuery({
-    queryKey: keys.bank,
+    queryKey: appKeys.bank,
     queryFn: () => api.get<BankConnection[]>('/bank/connections'),
     enabled: computed(() => toValue(enabled)),
   })
@@ -1420,7 +1538,7 @@ export function useBankConnections(enabled: MaybeRefOrGetter<boolean> = true) {
 
 export function useBankMutations() {
   const qc = useQueryClient()
-  const refresh = () => qc.invalidateQueries({ queryKey: keys.bank })
+  const refresh = () => qc.invalidateQueries({ queryKey: appKeys.bank })
   // A sync can touch any ledger's accounts, transactions and reports.
   const refreshAll = () => qc.invalidateQueries()
   return {
@@ -1443,6 +1561,7 @@ export function useBankMutations() {
 
 /** Bank accounts this ledger can sync from (for switching an account to synced). */
 export function useLinkableBankAccounts(enabled: MaybeRefOrGetter<boolean> = true) {
+  const { lapi, keys } = useScope()
   return useQuery({
     queryKey: computed(() => [...keys.accounts(), 'bank']),
     queryFn: () => lapi.get<LinkableBankAccount[]>('/bank-accounts'),
@@ -1452,6 +1571,7 @@ export function useLinkableBankAccounts(enabled: MaybeRefOrGetter<boolean> = tru
 
 /** Switching an account between synced and manual. */
 export function useAccountBankMutations() {
+  const { lapi, keys } = useScope()
   const qc = useQueryClient()
   const refresh = () => Promise.all([qc.invalidateQueries({ queryKey: keys.accounts() }), qc.invalidateQueries({ queryKey: keys.bank })])
   return {

@@ -1,4 +1,4 @@
-import { statementBalance, type Account, type AccountTransaction, type MoveResult, type RoutedTransaction, type SharingChange, type Transaction, type TransactionListItem, type TransactionSplitShare } from '@chipmunk/shared'
+import { statementBalance, type Account, type AccountTransaction, type Category, type MoveResult, type RoutedTransaction, type SharingChange, type Transaction, type TransactionListItem, type TransactionSplitShare } from '@chipmunk/shared'
 import { money } from './format'
 import { acrossName } from './transfer'
 
@@ -226,8 +226,8 @@ export type ListRow = TransactionListItem & { across?: AccountTransaction }
 
 /**
  * A row of a shared account's All ledgers list as a row the transactions list reads. A row this
- * ledger holds is its record in full, with the account's total after it. Another ledger's says less:
- * what it leaves out is empty here (no category id, links or transfer, which it shows from `across`).
+ * list sends is its ledger's record in full, with the account's total after it. One whose record
+ * didn't come says less: what it leaves out is empty here (no category id, links or transfer, which it shows from `across`).
  */
 export function toListRow(row: AccountTransaction, accountId: number): ListRow {
   if (row.transaction) return { ...row.transaction, balanceAfterMinor: row.balanceAfterMinor, across: row }
@@ -286,8 +286,27 @@ export function transferAcross(row: AccountTransaction) {
   return { name: acrossName(row.transfer?.account?.name, ledger), ledger }
 }
 
-/** Another ledger's row in the All ledgers list: why it's read-only there. */
-export const heldElsewhere = (row: AccountTransaction) => `In ${row.ledger.name}. Move it here to edit it.`
+/**
+ * A row of the All ledgers list that can only be looked at: its ledger isn't one of `usable` (the
+ * slugs of the ledgers the caller can use that aren't archived), or its record didn't come.
+ */
+export const lookOnly = (row: AccountTransaction | undefined, usable: string[]) => !!row && (!row.transaction || !usable.includes(row.ledger.slug))
+
+/** A look-only row of the All ledgers list: why it can't be changed. */
+export const heldElsewhere = (row: AccountTransaction) => `In ${row.ledger.name}, which is archived. It can’t be changed.`
+
+/** A selection's ids by the ledger that holds each row, for one request to each. Undefined: the list's own ledger (not an All ledgers list). */
+export function idsByLedger(rows: Array<Pick<ListRow, 'id' | 'across'>>): Map<string | undefined, number[]> {
+  const out = new Map<string | undefined, number[]>()
+  for (const r of rows) out.set(r.across?.ledger.slug, [...(out.get(r.across?.ledger.slug) ?? []), r.id])
+  return out
+}
+
+/** The ids of the categories every one of these ledgers' lists has turned on: what rows of them all can be set to. None while a list hasn't come. */
+export function commonCategoryIds(lists: Array<Array<Pick<Category, 'id' | 'archived'>> | undefined>): Set<number> {
+  const [first, ...rest] = lists.map((l) => new Set((l ?? []).filter((c) => !c.archived).map((c) => c.id)))
+  return new Set([...(first ?? [])].filter((id) => rest.every((l) => l.has(id))))
+}
 
 /** A split payment's shares in the All ledgers list: each ledger's, and what the ledger that holds it keeps. */
 export function sharesAcross(row: AccountTransaction) {

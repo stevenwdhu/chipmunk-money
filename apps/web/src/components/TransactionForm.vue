@@ -45,7 +45,7 @@ import { useToday } from '@/composables/useToday'
 import { errorMessage } from '@/lib/api'
 import { money, shortDate } from '@/lib/format'
 import { checkLines, partLines, type PartLine } from '@/lib/parts'
-import { currentLedger, lapi } from '@/lib/ledger'
+import { currentLedger, ledgerApi, useLedger } from '@/lib/ledger'
 import { couldBePaidBack, couldBeRefund, linkedAcross } from '@/lib/links'
 import { titleOf } from '@/lib/payee'
 import { NOT_TRANSFER, TRANSFER_ONLY } from '@/lib/categories'
@@ -92,6 +92,9 @@ const m = useTransactionMutations()
 const invalidateAll = useInvalidateAll()
 const ui = useUiStore()
 const isDesktop = useIsDesktop()
+/** The ledger that holds it (the editor's LedgerScope), and its API. */
+const here = useLedger()
+const lapi = ledgerApi(here)
 
 const editing = computed(() => props.transaction)
 /** A synced or imported one's payee is what the bank or file sent: matching and learning go by it. */
@@ -146,7 +149,7 @@ async function saveRename() {
       toast.success(`The payee is ${rule.name}`, { description: `On ${n === 1 ? 'its transaction' : `all ${n} of its transactions`}, and new ones. Custom rules are in App settings → Payees.` })
     } else toast.success('The payee goes by what the rules call it again')
     // The copy open here, named again (what you've typed stays).
-    ui.openEdit(await lapi.get<Transaction>(`/transactions/${tx.id}`))
+    ui.openEdit(await lapi.get<Transaction>(`/transactions/${tx.id}`), false, here())
   } catch (err) {
     toast.error(errorMessage(err))
   }
@@ -416,7 +419,7 @@ const sharedAccountNote = computed(() =>
     [accountId.value, editing.value?.accountId, kind.value === 'transfer' ? transferAccountId.value : null, pair.data.value?.accountId].map((id) =>
       id ? accountsById.value.get(id) : undefined,
     ),
-    currentLedger.value,
+    here(),
   ),
 )
 
@@ -664,8 +667,8 @@ async function runSuggestion(again = false) {
   const query = { payee: payee.value, amountMinor: amountMinor.value ?? undefined, accountId: accountId.value ?? undefined }
   suggesting.value = true
   try {
-    let s = await suggestCategory({ ...query, useAi: false })
-    if (!s.categoryId && settings.data.value?.ai.enabled) s = await suggestCategory({ ...query, useAi: true })
+    let s = await suggestCategory({ ...query, useAi: false }, lapi)
+    if (!s.categoryId && settings.data.value?.ai.enabled) s = await suggestCategory({ ...query, useAi: true }, lapi)
     // You picked one while it was asking.
     if (!again && categoryTouched.value) return
     suggestion.value = s.categoryId ? s : null
@@ -838,7 +841,7 @@ async function save(addAnother = false): Promise<boolean> {
       if (before.transferLedger || saved.transferLedger) void invalidateAll()
       toast.success('Transaction saved', { description: said.length ? said.join(' ') : undefined })
       // Nothing is learned from a split into categories.
-      if (kind.value !== 'transfer' && saved.categorySource !== 'linked' && !saved.parts && (saved.categoryId !== before.categoryId || before.needsReview)) ui.askAboutPayee(saved)
+      if (kind.value !== 'transfer' && saved.categorySource !== 'linked' && !saved.parts && (saved.categoryId !== before.categoryId || before.needsReview)) ui.askAboutPayee(saved, undefined, false, here() === currentLedger.value ? null : here())
       emit('done')
       return true
     }

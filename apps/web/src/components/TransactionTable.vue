@@ -15,6 +15,7 @@ import {
   TRANSACTION_COLUMNS,
   type Account,
   type AccountTransaction,
+  type AiJobStatus,
   type Transaction,
   type TransactionColumn,
 } from '@chipmunk/shared'
@@ -23,6 +24,7 @@ import CategoryPicker from '@/components/CategoryPicker.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import FilterOutOfReport from '@/components/FilterOutOfReport.vue'
 import LedgerMark from '@/components/ledger/LedgerMark.vue'
+import LedgerScope from '@/components/ledger/LedgerScope.vue'
 import LinkBadge from '@/components/LinkBadge.vue'
 import MoneyText from '@/components/MoneyText.vue'
 import CategoryBadge from '@/components/CategoryBadge.vue'
@@ -41,8 +43,10 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
   useAccounts,
+  useAiJobsIn,
   useAiJobStatus,
   useCategories,
+  useCategoriesIn,
   useShownCategory,
   useInvalidateLedger,
   useLedgers,
@@ -61,17 +65,21 @@ import { useToday } from '@/composables/useToday'
 import { errorMessage } from '@/lib/api'
 import { kindsFor, NOT_TRANSFER } from '@/lib/categories'
 import { shortDate } from '@/lib/format'
-import { currentLedger } from '@/lib/ledger'
+import { currentLedger, ledgerApi } from '@/lib/ledger'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { feeLines, feeNote, foldTransfers, namesAccount, NOT_SELECTABLE, selectable, transferAmount, transferWith } from '@/lib/transfer'
+import { feeLines, feeNote, foldTransfers, hintCategory, namesAccount, NOT_SELECTABLE, selectable, transferAmount, transferWith } from '@/lib/transfer'
 import TransferSum from '@/components/TransferSum.vue'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
 import {
   categoryAcross,
+  commonCategoryIds,
   commonLedgers,
   foldGiven,
   heldElsewhere,
+  idsByLedger,
+  listOf,
+  lookOnly,
   MOVE_SPLIT,
   MOVE_SPLIT_SELECTED,
   sharedNote,
@@ -92,8 +100,8 @@ import { useUiStore } from '@/stores/ui'
  *
  * With `allLedgersOf` it's a shared account's All ledgers list, like the bank's statement: every
  * ledger's rows, each with the ledger that holds it (the Ledger column) and the whole account's
- * balance after it. A row this ledger holds works as in the ledger's own list. Another ledger's is
- * read-only, and can be moved (here, to edit it). The rows a split adds aren't listed: a split payment shows its shares.
+ * balance after it. Each row works as in its own ledger's list, and is changed there: it sits in a
+ * LedgerScope of the ledger that holds it. One an archived ledger holds is only looked at.
  */
 const props = defineProps<{
   /** The rows, a page at a time: what useTransactions gives, or useAccountTransactions for All ledgers. */
@@ -304,7 +312,13 @@ const days = computed(() => {
 
 // Selection & bulk actions (desktop). What's no longer listed (say, after a filter) drops out.
 const selected = ref(new Set<number>())
-const selectableItems = computed(() => items.value.filter(selectable))
+const ledgers = useLedgers()
+/** All ledgers: a row is only looked at when its ledger isn't one the caller can use that's open (an archived one holds it). */
+const usable = computed(() => ledgers.active.value.map((l) => l.slug))
+const look = (tx: Pick<Item, 'across'>) => lookOnly(tx.across, usable.value)
+/** Why a row has no checkbox to tick, when it hasn't. */
+const notSelectable = (tx: Item) => (look(tx) ? heldElsewhere(tx.across!) : selectable(tx) ? null : NOT_SELECTABLE)
+const selectableItems = computed(() => items.value.filter((t) => !notSelectable(t)))
 watch(selectableItems, (list) => {
   if (!selected.value.size) return
   const shown = new Set(list.map((t) => t.id))
@@ -358,27 +372,45 @@ watch(
 )
 const bulkCategory = ref<number | null>(null)
 const bulkTag = ref('')
-async function bulk(action: 'category' | 'tag' | 'accept' | 'delete') {
-  const ids = [...selected.value]
-  if (!ids.length) return
-  try {
-    const input =
-      action === 'category'
-        ? { ids, categoryId: bulkCategory.value }
-        : action === 'tag'
-          ? { ids, addTags: [bulkTag.value] }
-          : action === 'accept'
-            ? { ids, acceptSuggestions: true }
-            : { ids, delete: true }
-    // Deleting from a shared account whose balances another ledger carries changes that ledger's balance.
-    const note = action === 'delete' ? sharedNote(selectedItems.value.map((t) => accounts.value.get(t.accountId)), currentLedger.value) : null
-    const { updated } = await m.bulk.mutateAsync(input)
-    toast.success(`${action === 'delete' ? 'Deleted' : 'Updated'} ${updated} transaction${updated === 1 ? '' : 's'}`, { description: note ?? undefined })
-    selected.value = new Set()
-    bulkTag.value = ''
-  } catch (err) {
-    toast.error(errorMessage(err))
+/**
+ * One request per ledger that holds selected rows, sent together. What failed is said, with what was
+ * done beside it, and stays selected.
+ * shortcut: not one change across ledgers, so one ledger's part can fail while another's is saved, one cross-ledger request if that ever bites.
+ */
+async function perLedger<T>(send: (ids: number[], ledger: string | undefined) => Promise<T>) {
+  const groups = [...byHolder.value].map(([ledger, ids]) => ({ ledger, ids }))
+  const results = await Promise.allSettled(groups.map((g) => send(g.ids, g.ledger)))
+  const done = groups.flatMap((g, i) => (results[i]!.status === 'fulfilled' ? [{ ...g, value: (results[i] as PromiseFulfilledResult<T>).value }] : []))
+  const failed = groups.filter((_, i) => results[i]!.status === 'rejected')
+  if (failed.length) {
+    const why = [...new Set(results.flatMap((r) => (r.status === 'rejected' ? [errorMessage(r.reason)] : [])))].join(' ')
+    if (groups.length === 1) toast.error(why)
+    else toast.error(`Not done in ${listOf(failed.map((g) => nameOf(g.ledger)))}`, { description: done.length ? `${why} Done in ${listOf(done.map((g) => nameOf(g.ledger)))}.` : why })
   }
+  selected.value = new Set(failed.flatMap((g) => g.ids))
+  return { done, failed: failed.length > 0 }
+}
+async function bulk(action: 'category' | 'tag' | 'accept' | 'delete') {
+  if (!selected.value.size) return
+  // A stale pick (the selection changed ledgers under it) is never sent.
+  if (action === 'category' && bulkCategory.value !== null && commonIds.value && !commonIds.value.has(bulkCategory.value))
+    return void toast.error('Pick a category that every selected row’s ledger has.')
+  const input = (ids: number[]) =>
+    action === 'category'
+      ? { ids, categoryId: bulkCategory.value }
+      : action === 'tag'
+        ? { ids, addTags: [bulkTag.value] }
+        : action === 'accept'
+          ? { ids, acceptSuggestions: true }
+          : { ids, delete: true }
+  // Deleting from a shared account whose balances another ledger carries changes that ledger's balance.
+  const on = selectedItems.value.map((t) => accounts.value.get(t.accountId))
+  const note = action === 'delete' ? holders.value.map((l) => sharedNote(on, l ?? currentLedger.value)).find(Boolean) : null
+  const { done, failed } = await perLedger((ids, ledger) => m.bulk.mutateAsync({ ledger, ...input(ids) }))
+  if (failed) return
+  const updated = done.reduce((n, g) => n + g.value.updated, 0)
+  toast.success(`${action === 'delete' ? 'Deleted' : 'Updated'} ${updated} transaction${updated === 1 ? '' : 's'}`, { description: note ?? undefined })
+  bulkTag.value = ''
 }
 
 // AI looks at the selection's categories again, in the background. When it's done, what it changed
@@ -388,18 +420,30 @@ const aiJob = useAiJobStatus(aiEnabled)
 const aiRunning = computed(() => !!aiJob.data.value?.running)
 const askedAi = ref(false)
 const refresh = useInvalidateLedger()
+/** All ledgers: the other ledgers AI was asked in from here, each watched until its run is done. */
+const askedIn = ref<string[]>([])
+const jobsIn = useAiJobsIn(askedIn)
 async function askAiAgain() {
-  const ids = [...selected.value]
-  if (!ids.length) return
-  try {
-    await m.askAiAgain.mutateAsync(ids)
-    askedAi.value = true
-    selected.value = new Set()
-    toast(`Asking AI about ${ids.length} transaction${ids.length === 1 ? '' : 's'}…`)
-  } catch (err) {
-    toast.error(errorMessage(err))
-  }
+  if (!selected.value.size) return
+  // One run per ledger: each ledger learns for itself.
+  const { done, failed } = await perLedger((ids, ledger) =>
+    isHere(ledger) ? m.askAiAgain.mutateAsync(ids) : ledgerApi(() => ledger!).post<AiJobStatus>('/categorize/again', { ids }),
+  )
+  if (done.some((g) => isHere(g.ledger))) askedAi.value = true
+  askedIn.value = [...new Set([...askedIn.value, ...done.flatMap((g) => (isHere(g.ledger) ? [] : [g.ledger!]))])]
+  if (failed) return
+  const n = done.reduce((sum, g) => sum + g.ids.length, 0)
+  toast(`Asking AI about ${n} transaction${n === 1 ? '' : 's'}…`)
 }
+watch(jobsIn, (jobs) => {
+  // The runs come a tick after the ledgers asked for change: not read against another ledger's.
+  if (jobs.length !== askedIn.value.length) return
+  const over = askedIn.value.filter((_, i) => jobs[i]!.isFetchedAfterMount && !jobs[i]!.data?.running)
+  if (!over.length) return
+  askedIn.value = askedIn.value.filter((l) => !over.includes(l))
+  refresh()
+  toast(`AI is done in ${listOf(over.map(nameOf))}`, { description: 'A category it changed is marked to review.' })
+})
 watch(aiRunning, (running, was) => {
   if (running || !was || !askedAi.value) return
   askedAi.value = false
@@ -424,7 +468,6 @@ const splitByCategory = computed(() => {
 })
 /** The ledgers the selection can move to: the ones every selected row's account is shared with. */
 const moveLedgers = computed(() => commonLedgers(selectedItems.value.map((t) => accounts.value.get(t.accountId))))
-const ledgers = useLedgers()
 /**
  * Why a selection with a shared account's transactions in it has no ledger they can all move to,
  * when it hasn't: said where Move to… would be. Nothing unless one of their shared accounts has an
@@ -439,11 +482,25 @@ const moveRefused = computed(() => {
   const several = new Set(of.map((a) => a!.id)).size > 1
   return several && !moveLedgers.value.some((l) => l.slug !== currentLedger.value) ? 'Their accounts aren’t shared with the same ledger, so they can’t move together.' : null
 })
-/** In the All ledgers list, the ledgers that hold the selected rows: a move takes rows out of one ledger. */
-const holders = computed(() => [...new Set(selectedItems.value.map((t) => t.across?.ledger.slug))])
+/** The ledgers that hold the selected rows, in an All ledgers list (elsewhere just the list's own, undefined), with each one's rows. */
+const byHolder = computed(() => idsByLedger(selectedItems.value))
+const holders = computed(() => [...byHolder.value.keys()])
+const isHere = (ledger: string | undefined) => !ledger || ledger === currentLedger.value
+const nameOf = (ledger: string | undefined) => ledgerOf(ledger ?? currentLedger.value)?.name ?? ledger ?? ''
+/** All ledgers: each listed ledger's categories, for what a selection in several can be set to and a row's suggested transfer category. */
+const categoriesIn = useCategoriesIn(() => (props.allLedgersOf?.sharing?.ledgers ?? []).map((l) => l.slug).filter((s) => usable.value.includes(s)))
+/** All ledgers: the categories every holder of the selection has. A category id only goes to a ledger that has it. */
+const commonIds = computed(() => (props.allLedgersOf ? commonCategoryIds(holders.value.map((l) => categoriesIn.value.get(l!))) : null))
+/** The bulk picker lists the first holder's categories: these of them aren't every holder's. */
+const notCommon = computed(() => (categoriesIn.value.get(holders.value[0] ?? '') ?? []).map((c) => c.id).filter((id) => !commonIds.value?.has(id)))
+// A category picked for rows of other ledgers isn't kept for these.
+watch(
+  () => holders.value.join(' '),
+  () => (bulkCategory.value = null),
+)
 /** A split payment, and the rows of its split, stay where they are until the split is undone. */
 const moveBlocked = computed(() => (selectedItems.value.some((t) => t.split) ? (selectedItems.value.length === 1 ? MOVE_SPLIT : MOVE_SPLIT_SELECTED) : null))
-const payback = ref<{ tx: Transaction; together: Transaction[]; preselect: Transaction[] } | null>(null)
+const payback = ref<{ tx: Transaction; together: Transaction[]; preselect: Transaction[]; ledger?: string } | null>(null)
 const paybackOpen = ref(false)
 function markPayback() {
   const ins = selectedItems.value.filter((t) => t.amountMinor > 0)
@@ -455,42 +512,56 @@ function markPayback() {
   if (ins.length) {
     // From the latest: the bills it finds are from before it.
     const [tx, ...together] = [...ins].sort((a, b) => b.date.localeCompare(a.date))
-    payback.value = { tx: tx!, together, preselect: outs }
-  } else if (outs.length === 1) payback.value = { tx: outs[0]!, together: [], preselect: [] }
+    payback.value = { tx: tx!, together, preselect: outs, ledger: holders.value[0] }
+  } else if (outs.length === 1) payback.value = { tx: outs[0]!, together: [], preselect: [], ledger: holders.value[0] }
   else return void toast.error('Also select the money in that pays them back.')
   paybackOpen.value = true
 }
 
-// The All ledgers list: another ledger's row says less than this ledger's, and is only looked at.
+// The All ledgers list: each row is changed in the ledger that holds it. One an archived ledger holds is only looked at.
 const isDesktop = useIsDesktop()
 const ledgerOf = (slug: string) => ledgers.all.value.find((l) => l.slug === slug)
+/** The ledger that holds a row of an All ledgers list. */
+const heldIn = (tx: Pick<Item, 'across'>) => tx.across?.ledger.slug
+/** The same, for the store: null for the ledger the app shows. */
+const heldElse = (tx: Pick<Item, 'across'>) => (isHere(heldIn(tx)) ? null : heldIn(tx)!)
 /** A transfer's other account, with its ledger when another ledger holds the other side. */
 const otherName = useTransferAccountName(() => items.value.some((t) => t.transferLedger))
-const elsewhere = (tx: Item) => !!tx.across && !tx.across.here
-/** Another ledger's row, opened to look at. */
+/** A transfer row's category and other side. Another ledger's row says them itself: its categories and accounts aren't this ledger's. */
+const transferOf = (tx: Item) =>
+  tx.across && !tx.across.here
+    ? { category: tx.across.category, ...transferAcross(tx.across) }
+    : { category: categories.value.get(tx.categoryId ?? -1)?.name, name: otherName(tx), ledger: tx.transferLedger }
+/** The category a row shows: for another ledger's that looks like a transfer, that ledger's transfer category. */
+const shownIn = (tx: Item) =>
+  tx.across && !tx.across.here && tx.transferHint
+    ? hintCategory(tx, categoriesIn.value.get(tx.across.ledger.slug) ?? [], accounts.value.get(tx.accountId)?.type)
+    : shownCategory(tx)
+/** A look-only row, opened to look at. */
 const viewing = ref<AccountTransaction | null>(null)
 const viewOpen = computed({ get: () => !!viewing.value, set: (v) => !v && (viewing.value = null) })
 function open(tx: Transaction & Pick<Item, 'across'>) {
-  if (tx.across && !tx.across.here) return void (viewing.value = tx.across)
-  ui.openView(tx.across?.transaction ?? tx)
+  if (look(tx)) return void (viewing.value = tx.across!)
+  ui.openView(tx.across?.transaction ?? tx, heldIn(tx))
 }
 
-async function setCategory(tx: Transaction, id: number | null) {
+async function setCategory(tx: Transaction & Pick<Item, 'across'>, id: number | null) {
   try {
-    const saved = await m.update.mutateAsync({ id: tx.id, categoryId: id })
+    const saved = await m.update.mutateAsync({ id: tx.id, ledger: heldIn(tx), categoryId: id })
     // A recurring item's payments share one category, except its transfers, which keep their own.
     if (tx.recurringItemId && !namesAccount(saved) && id !== tx.categoryId) toast.success(`Changed for all of ${itemLabels.value.get(tx.recurringItemId) ?? 'its recurring item'}’s payments`)
-    ui.askAboutPayee(saved)
+    ui.askAboutPayee(saved, saved.categoryId, false, heldElse(tx))
   } catch (err) {
     toast.error(errorMessage(err))
   }
 }
-async function accept(tx: Transaction) {
+async function accept(tx: Transaction & Pick<Item, 'across'>) {
+  if (look(tx)) return
   // A transfer needs its other account: the form asks for it.
-  if (tx.transferHint) return ui.openEdit(tx, true)
+  if (tx.transferHint) return ui.openEdit(tx, true, heldIn(tx))
   try {
-    const saved = await m.accept.mutateAsync(tx.id)
-    ui.askAboutPayee(saved, saved.categoryId, true)
+    const saved = await m.accept.mutateAsync({ id: tx.id, ledger: heldIn(tx) })
+    ui.askAboutPayee(saved, saved.categoryId, true, heldElse(tx))
   } catch (err) {
     toast.error(errorMessage(err))
   }
@@ -511,24 +582,10 @@ async function accept(tx: Transaction) {
         )
       "
     >
-      <span class="px-2 text-sm font-medium max-md:hidden">{{ selected.size }} selected</span>
-      <!-- All ledgers: rows move out of the one ledger that holds them. -->
-      <template v-if="allLedgersOf">
-        <MoveToMenu
-          v-if="holders.length === 1"
-          v-slot="{ busy }"
-          :ids="[...selected]"
-          :ledgers="allLedgersOf.sharing?.ledgers ?? []"
-          :from="holders[0]"
-          :blocked="moveBlocked"
-          @moved="selected = new Set()"
-        >
-          <Button size="sm" variant="outline" :disabled="busy"><ArrowRightFromLine />Move to…</Button>
-        </MoveToMenu>
-        <span v-else class="text-sm text-muted-foreground">Select rows from one ledger to move them.</span>
-      </template>
-      <template v-else>
-        <CategoryPicker v-model="bulkCategory" :kinds="NOT_TRANSFER" size="sm" class="w-48" placeholder="Set category…" />
+      <!-- All ledgers: the pickers and dialogs of the bar work in the ledger that holds the selected rows (the first, for rows of several). -->
+      <LedgerScope :key="holders[0] ?? ''" :slug="holders[0]">
+        <span class="px-2 text-sm font-medium max-md:hidden">{{ selected.size }} selected</span>
+        <CategoryPicker v-model="bulkCategory" :kinds="NOT_TRANSFER" :exclude="notCommon" size="sm" class="w-48" placeholder="Set category…" />
         <Button size="sm" variant="outline" :disabled="m.bulk.isPending.value" @click="bulk('category')">Apply</Button>
         <span v-if="splitByCategory" class="text-sm text-muted-foreground">{{ splitByCategory }}</span>
         <Popover>
@@ -545,22 +602,38 @@ async function accept(tx: Transaction) {
           v-if="aiEnabled"
           size="sm"
           variant="outline"
-          :disabled="aiRunning || m.askAiAgain.isPending.value"
+          :disabled="aiRunning || askedIn.length > 0 || m.askAiAgain.isPending.value"
           title="AI picks each one’s category again. A different pick is marked to review."
           @click="askAiAgain"
         >
           <Sparkles class="text-ai" />Ask AI again
         </Button>
-        <Button size="sm" variant="outline" @click="markPayback"><HandCoins />Mark as payback</Button>
-        <FilterOutOfReport :transactions="items.filter((t) => selected.has(t.id))" variant="button" @done="selected = new Set()" />
-        <!-- On a shared account: to another ledger that has it. -->
-        <span v-if="moveRefused" class="text-sm text-muted-foreground">{{ moveRefused }}</span>
-        <MoveToMenu v-else v-slot="{ busy }" :ids="[...selected]" :ledgers="moveLedgers" :blocked="moveBlocked" @moved="selected = new Set()">
-          <Button size="sm" variant="outline" :disabled="busy"><ArrowRightFromLine />Move to…</Button>
-        </MoveToMenu>
+        <!-- A payback, a custom report and a move are one ledger's. -->
+        <span v-if="holders.length > 1" class="text-sm text-muted-foreground">Select rows of one ledger to mark a payback, filter them out of a report or move them.</span>
+        <template v-else>
+          <Button size="sm" variant="outline" @click="markPayback"><HandCoins />Mark as payback</Button>
+          <FilterOutOfReport :transactions="items.filter((t) => selected.has(t.id))" variant="button" @done="selected = new Set()" />
+          <!-- All ledgers: out of the ledger that holds them, to another that has the account. -->
+          <MoveToMenu
+            v-if="allLedgersOf"
+            v-slot="{ busy }"
+            :ids="[...selected]"
+            :ledgers="allLedgersOf.sharing?.ledgers ?? []"
+            :from="holders[0]"
+            :blocked="moveBlocked"
+            @moved="selected = new Set()"
+          >
+            <Button size="sm" variant="outline" :disabled="busy"><ArrowRightFromLine />Move to…</Button>
+          </MoveToMenu>
+          <!-- On a shared account: to another ledger that has it. -->
+          <span v-else-if="moveRefused" class="text-sm text-muted-foreground">{{ moveRefused }}</span>
+          <MoveToMenu v-else v-slot="{ busy }" :ids="[...selected]" :ledgers="moveLedgers" :blocked="moveBlocked" @moved="selected = new Set()">
+            <Button size="sm" variant="outline" :disabled="busy"><ArrowRightFromLine />Move to…</Button>
+          </MoveToMenu>
+        </template>
         <Button size="sm" variant="ghost" class="text-destructive hover:text-destructive" @click="bulk('delete')"><Trash2 />Delete</Button>
-      </template>
-      <Button size="sm" variant="ghost" class="ml-auto max-md:hidden" @click="selected = new Set()">Cancel</Button>
+        <Button size="sm" variant="ghost" class="ml-auto max-md:hidden" @click="selected = new Set()">Cancel</Button>
+      </LedgerScope>
     </div>
 
     <p v-if="askedAi && aiRunning" class="hidden items-center gap-2 px-1 text-sm text-muted-foreground md:flex">
@@ -605,23 +678,23 @@ async function accept(tx: Transaction) {
           </TableRow>
         </TableHeader>
         <TableBody>
+          <!-- All ledgers: what's in a row reads and saves in the ledger that holds it. -->
+          <LedgerScope v-for="tx in table.items" :key="tx.id" :slug="heldIn(tx)">
           <TableRow
-            v-for="tx in table.items"
-            :key="tx.id"
             :data-tx-id="tx.id"
             :class="
               cn(
                 'cursor-pointer scroll-mt-32 scroll-mb-4',
                 kept.has(tx.id) && 'opacity-60',
-                isOpen(tx) && !elsewhere(tx) && 'bg-muted shadow-[inset_3px_0_0_var(--primary)]',
+                isOpen(tx) && !look(tx) && 'bg-muted shadow-[inset_3px_0_0_var(--primary)]',
               )
             "
-            :title="elsewhere(tx) ? heldElsewhere(tx.across!) : kept.has(tx.id) ? KEPT_TITLE : undefined"
+            :title="look(tx) ? heldElsewhere(tx.across!) : kept.has(tx.id) ? KEPT_TITLE : undefined"
             :data-state="selected.has(tx.id) ? 'selected' : undefined"
             @click="open(tx)"
           >
             <TableCell class="pl-4" @click.stop @click.capture="noteShift" @mousedown="keepTextUnselected">
-              <Checkbox v-if="!selectable(tx)" disabled :model-value="false" :title="NOT_SELECTABLE" :aria-label="NOT_SELECTABLE" />
+              <Checkbox v-if="notSelectable(tx)" disabled :model-value="false" :title="notSelectable(tx)!" :aria-label="notSelectable(tx)!" />
               <Checkbox v-else :model-value="selected.has(tx.id)" :aria-label="`Select ${titleOf(tx)}`" @update:model-value="(v) => toggle(tx.id, !!v)" />
             </TableCell>
             <template v-for="col in visibleColumns" :key="col">
@@ -636,8 +709,8 @@ async function accept(tx: Transaction) {
                   <LinkBadge :tx="tx" />
                   <Repeat v-if="tx.recurringItemId" class="size-3.5 shrink-0 text-muted-foreground" aria-label="Recurring" />
                 </div>
-                <!-- All ledgers: a split payment's shares, each ledger's. -->
-                <div v-if="elsewhere(tx) && tx.across!.split" class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                <!-- All ledgers, a row only looked at: a split payment's shares, each ledger's. -->
+                <div v-if="look(tx) && tx.across!.split" class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
                   <span v-for="s in sharesAcross(tx.across!)" :key="s.name" class="whitespace-nowrap">{{ s.name }} <MoneyText :amount="s.minor" :colored="false" /></span>
                   <span v-if="tx.across!.split!.keptMinor < 0" class="text-amber-700 dark:text-amber-400">{{ SHARES_OVER }}</span>
                 </div>
@@ -667,8 +740,8 @@ async function accept(tx: Transaction) {
                   <span class="truncate">{{ tx.across.ledger.name }}</span>
                 </span>
               </TableCell>
-              <!-- All ledgers, another ledger's row: its category or transfer there, shown as this ledger's are, not changed here. -->
-              <TableCell v-else-if="col === 'category' && elsewhere(tx)" :style="columns.cellStyle(col)" class="max-w-0">
+              <!-- All ledgers, a row only looked at: its category or transfer there, not changed here. -->
+              <TableCell v-else-if="col === 'category' && look(tx)" :style="columns.cellStyle(col)" class="max-w-0">
                 <span v-if="tx.across!.transfer" class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, transferAcross(tx.across!).name)">
                   <ArrowLeftRight class="size-3.5 shrink-0" /><span class="truncate">{{ tx.across!.category ?? 'Transfer' }}</span>
                   <LedgerMark v-if="transferAcross(tx.across!).ledger" :ledger="ledgerOf(transferAcross(tx.across!).ledger!.slug)" size="sm" />
@@ -680,10 +753,10 @@ async function accept(tx: Transaction) {
                 <CategoryParts :parts="tx.parts" />
               </TableCell>
               <TableCell v-else-if="col === 'category'" :style="columns.cellStyle(col)" class="max-w-0" @click.stop>
-                <span v-if="namesAccount(tx)" class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, otherName(tx))">
-                  <ArrowLeftRight class="size-3.5 shrink-0" /><span class="truncate">{{ categories.get(tx.categoryId ?? -1)?.name ?? 'Transfer' }}</span>
+                <span v-if="namesAccount(tx)" class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, transferOf(tx).name)">
+                  <ArrowLeftRight class="size-3.5 shrink-0" /><span class="truncate">{{ transferOf(tx).category ?? 'Transfer' }}</span>
                   <!-- Its other side is a record another ledger holds. -->
-                  <LedgerMark v-if="tx.transferLedger" :ledger="ledgerOf(tx.transferLedger.slug)" size="sm" />
+                  <LedgerMark v-if="transferOf(tx).ledger" :ledger="ledgerOf(transferOf(tx).ledger!.slug)" size="sm" />
                 </span>
                 <!-- A refund's or payback's is what it pays back's: shown, not changed here. -->
                 <CategoryBadge
@@ -697,7 +770,7 @@ async function accept(tx: Transaction) {
                   @accept="accept(tx)"
                 />
                 <div v-else class="flex items-center gap-1">
-                  <CategoryPicker variant="badge" :model-value="shownCategory(tx)" :kinds="kindsFor(tx)" :needs-review="tx.needsReview" :hint="tx.transferHint" @update:model-value="(id) => setCategory(tx, id)" />
+                  <CategoryPicker variant="badge" :model-value="shownIn(tx)" :kinds="kindsFor(tx)" :needs-review="tx.needsReview" :hint="tx.transferHint" @update:model-value="(id) => setCategory(tx, id)" />
                   <!-- One that looks like a transfer shows the transfer category suggested for it: accepting links it to an account. -->
                   <Button v-if="tx.needsReview" variant="ghost" size="icon-xs" :aria-label="tx.transferHint ? 'Link to an account' : 'Accept suggested category'" :title="tx.transferHint ? 'Link to an account' : 'Accept suggestion'" @click="accept(tx)">
                     <Check />
@@ -733,6 +806,7 @@ async function accept(tx: Transaction) {
             </template>
             <TableCell class="p-0" />
           </TableRow>
+          </LedgerScope>
         </TableBody>
       </Table>
       <EmptyState v-else-if="list.isSuccess.value" :icon="Receipt" :title="emptyTitle" :description="emptyDescription"><slot name="empty" /></EmptyState>
@@ -784,9 +858,11 @@ async function accept(tx: Transaction) {
       <Loader2 v-if="list.isFetchingNextPage.value || ((list.isPending.value || stale) && !items.length)" class="size-5 animate-spin text-muted-foreground" />
       <Button v-else-if="list.hasNextPage.value" variant="ghost" size="sm" @click="list.fetchNextPage()">Load more</Button>
     </div>
-    <PaybackDialog v-if="payback" v-model:open="paybackOpen" :tx="payback.tx" :together="payback.together" :preselect="payback.preselect" @linked="selected = new Set()" />
+    <LedgerScope v-if="payback" :key="payback.ledger ?? ''" :slug="payback.ledger">
+      <PaybackDialog v-model:open="paybackOpen" :tx="payback.tx" :together="payback.together" :preselect="payback.preselect" @linked="selected = new Set()" />
+    </LedgerScope>
 
-    <!-- All ledgers, another ledger's row: a dialog on a computer, a sheet from the bottom on a phone. -->
+    <!-- All ledgers, a row only looked at: a dialog on a computer, a sheet from the bottom on a phone. -->
     <template v-if="allLedgersOf">
       <Dialog v-if="isDesktop" v-model:open="viewOpen">
         <DialogContent v-if="viewing" class="sm:max-w-sm">
@@ -794,7 +870,7 @@ async function accept(tx: Transaction) {
             <DialogTitle>{{ viewing.name ?? viewing.payeeName }}</DialogTitle>
             <DialogDescription>{{ heldElsewhere(viewing) }}</DialogDescription>
           </DialogHeader>
-          <AccountRowDetails :account="allLedgersOf" :row="viewing" @moved="viewing = null" />
+          <AccountRowDetails :row="viewing" />
         </DialogContent>
       </Dialog>
       <Drawer v-else v-model:open="viewOpen">
@@ -805,7 +881,7 @@ async function accept(tx: Transaction) {
               <DrawerDescription>{{ heldElsewhere(viewing) }}</DrawerDescription>
             </DrawerHeader>
             <div class="overflow-y-auto px-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
-              <AccountRowDetails :account="allLedgersOf" :row="viewing" @moved="viewing = null" />
+              <AccountRowDetails :row="viewing" />
             </div>
           </template>
         </DrawerContent>

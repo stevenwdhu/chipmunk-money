@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useIsDesktop } from '@/composables/useBreakpoint'
 import { foldTransfers } from '@/lib/transfer'
 import type { Transaction } from '@chipmunk/shared'
+import LedgerScope from '@/components/ledger/LedgerScope.vue'
 import TransactionListItem from '@/components/TransactionListItem.vue'
 import { foldGiven, type ListRow } from '@/lib/sharing'
 import { cn } from '@/lib/utils'
@@ -14,7 +15,7 @@ import { cn } from '@/lib/utils'
  * category under the payee, and on a phone the account under the amount, and a transfer with both
  * sides listed on one day is one row. On a computer only a transfer you entered is, as in the table. What a split payment gave the other ledgers shows
  * under the payment when both are listed, not as a row of its own. A row of a shared account's All
- * ledgers list says the ledger that holds it before its category.
+ * ledgers list says the ledger that holds it before its category, and reads and saves in that ledger.
  */
 const props = withDefaults(
   defineProps<{
@@ -57,9 +58,8 @@ const columns = computed(() => WIDE[[props.showDate && 'date', props.showAccount
   <div class="@container">
     <!-- Narrow, each row sizes itself (a long category shouldn't squeeze every payee); wide, they share columns. -->
     <ul :class="cn('grid grid-cols-1 gap-x-3 [&>li:first-child>div]:border-t-0', columns)">
+      <LedgerScope v-for="tx in shown" :key="tx.id" :slug="tx.across?.ledger.slug">
       <TransactionListItem
-        v-for="tx in shown"
-        :key="tx.id"
         :tx="tx"
         :today="today"
         :show-date="showDate"
@@ -75,6 +75,7 @@ const columns = computed(() => WIDE[[props.showDate && 'date', props.showAccount
         @toggle="emit('toggle', $event)"
         @accept="emit('accept', $event)"
       />
+      </LedgerScope>
     </ul>
   </div>
 </template>

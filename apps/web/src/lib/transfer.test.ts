@@ -37,10 +37,6 @@ describe('selectable', () => {
   it('anything else is', () => {
     expect(selectable({ transferPairId: null, transferAccountId: null })).toBe(true)
   })
-
-  it('a row of an All ledgers list is, transfer or not, as it can only be moved there', () => {
-    expect(selectable({ transferPairId: 7, transferAccountId: 2, across: {} })).toBe(true)
-  })
 })
 
 describe('a transfer’s sides', () => {

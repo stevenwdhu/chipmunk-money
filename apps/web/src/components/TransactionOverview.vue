@@ -14,6 +14,7 @@ import TransferSum from '@/components/TransferSum.vue'
 import { Button } from '@/components/ui/button'
 import { useAccounts, useInvalidateAll, useLedgers, useShownCategory, useTransaction, useTransactionMutations, useTransferAccountName } from '@/composables/queries'
 import { errorMessage } from '@/lib/api'
+import { currentLedger, useLedger } from '@/lib/ledger'
 import { billCount, couldBePaidBack, couldBeRefund, linkedAcross } from '@/lib/links'
 import { payeeOf, titleOf } from '@/lib/payee'
 import { MOVE_SPLIT, SHARES_OVER, splitHeading, splitLock, splitTitle } from '@/lib/sharing'
@@ -28,6 +29,8 @@ const props = defineProps<{ transaction: Transaction }>()
 const emit = defineEmits<{ done: [] }>()
 
 const ui = useUiStore()
+// The ledger of this copy, which a late callback keeps when the drawer has moved on to another.
+const here = useLedger()
 const m = useTransactionMutations()
 const invalidateAll = useInvalidateAll()
 const { byId: accounts } = useAccounts()
@@ -90,8 +93,8 @@ const paybackOpen = ref(false)
 async function accept() {
   if (tx.value.transferHint) return ui.openEdit(tx.value, true)
   try {
-    const saved = await m.accept.mutateAsync(tx.value.id)
-    ui.askAboutPayee(saved, saved.categoryId, true)
+    const saved = await m.accept.mutateAsync({ id: tx.value.id })
+    ui.askAboutPayee(saved, saved.categoryId, true, here() === currentLedger.value ? null : here())
   } catch (err) {
     toast.error(errorMessage(err))
   }
