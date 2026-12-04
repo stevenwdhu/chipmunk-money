@@ -1084,7 +1084,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'read',
     title: 'List accounts',
     description:
-      'Accounts with current balances. Credit cards and loans are liabilities (their balance is negative when you owe). An account shared with other ledgers shows its home, the ledgers that have it, this ledger’s part as its balance, and the account’s total.',
+      'Accounts with current balances. Credit cards and loans are liabilities (their balance is negative when you owe). An account shared with other ledgers shows its home, the ledgers that have it, this ledger’s part as its balance, and the account’s total. For a key limited to some ledgers, the total counts only the ledgers it can use.',
     input: z.object({ ledger, includeArchived: z.boolean().default(false) }),
     output: z.object({ ledger: z.string(), accounts: z.array(accountView) }),
     annotations: READ,
@@ -1102,7 +1102,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'read',
     title: 'List a shared account’s transactions in every ledger',
     description:
-      'A shared account’s transactions in whichever ledger holds them, pending ones first, then newest first, each with the account’s total balance after it, like the bank’s statement. A split payment is listed once, with its shares. Each has its tags and, for a side of a transfer, the other account and the ledger that holds the other side. Only for a shared account, and a key that can use every ledger that has it. For one ledger’s own, use search_transactions with `account`. Pass `cursor` from the previous result for more.',
+      'A shared account’s transactions in whichever ledger holds them, pending ones first, then newest first, each with the account’s total balance after it, like the bank’s statement. A split payment is listed once, with its shares. Each has its tags and, for a side of a transfer, the other account and the ledger that holds the other side. Only for a shared account. A key limited to some ledgers gets only the transactions of the ledgers it can use, and each balance counts only those ledgers. It must be able to use at least two of the ledgers that have the account. For one ledger’s own, use search_transactions with `account`. Pass `cursor` from the previous result for more.',
     input: z.object({
       ledger,
       account: nameOrId,
@@ -1140,7 +1140,7 @@ export const TOOLS: ToolDef[] = [
             .object({ keptMinor: z.number(), kept: z.string(), shares: z.array(shareView) })
             .nullable()
             .describe('For a split payment: what the ledger that holds it keeps, and each other ledger’s share.'),
-          balanceAfterMinor: z.number().describe('The account’s total balance after it, every ledger’s transactions counted, in cents.'),
+          balanceAfterMinor: z.number().describe('The account’s total balance after it, every ledger’s transactions counted, in cents. For a key limited to some ledgers, only the ledgers it can use are counted.'),
           balanceAfter: z.string(),
         }),
       ),
@@ -1191,7 +1191,7 @@ export const TOOLS: ToolDef[] = [
           .filter(Boolean)
           .join(' · ')
       const text = transactions.length
-        ? [`${plural(transactions.length, 'transaction')} on ${account.name} in every ledger${page.nextCursor ? ` (more: cursor "${page.nextCursor}")` : ''}:`, ...transactions.map(line)].join('\n')
+        ? [`${plural(transactions.length, 'transaction')} on ${account.name} in every ledger this key can use${page.nextCursor ? ` (more: cursor "${page.nextCursor}")` : ''}:`, ...transactions.map(line)].join('\n')
         : `No transactions on ${account.name} match.`
       return { text, data: { ledger: l.slug, account: account.name, accountId: account.id, transactions, nextCursor: page.nextCursor } }
     },
@@ -2236,7 +2236,7 @@ export const TOOLS: ToolDef[] = [
           z.object({ ledger: z.string(), name: z.string(), transactionCount: z.number().nullable(), balanceMinor: z.number().nullable(), balance: z.string().nullable() }),
         )
         .describe('Every ledger that has it afterwards, the home first, each with what it holds of the account. The count and balance are null for a ledger the key can’t use.'),
-      totalBalanceMinor: z.number(),
+      totalBalanceMinor: z.number().describe('The account’s total balance afterwards. For a key limited to some ledgers, of the ledgers it can use only.'),
       totalBalance: z.string(),
       added: z.array(z.string()).describe('The ledgers it’s now shared with too.'),
       homeChange: z.object({ from: z.string(), to: z.string() }).nullable(),

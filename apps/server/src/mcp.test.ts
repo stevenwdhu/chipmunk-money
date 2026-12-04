@@ -456,6 +456,32 @@ describe('MCP server', () => {
     expect(listed.text).toContain('· transfer from TD Chequing in personal ·')
   })
 
+  it('lists a shared account’s transactions to a key for some of its ledgers with only those ledgers’ rows and balances', async () => {
+    const { key, connect, call, api } = await setup()
+    await api('POST', '/ledgers', { name: 'Family' })
+    await api('POST', '/ledgers', { name: 'Cottage' })
+    const admin = await connect(await key('Admin', ['admin']))
+    const visa = ((await call(admin, 'list_accounts')).data.accounts as Json[]).find((a) => a.type === 'credit')
+    await call(admin, 'share_account', { account: visa.id, ledgers: ['personal', 'family', 'cottage'] })
+    await call(admin, 'add_transactions', { ledger: 'family', transactions: [{ account: visa.id, date: '2026-10-05', amount: -40, payee: 'Zoo' }] })
+    await call(admin, 'add_transactions', { ledger: 'cottage', transactions: [{ account: visa.id, date: '2026-10-05', amount: -30, payee: 'Hidden' }] })
+    const day = { account: visa.id, from: '2026-10-05', to: '2026-10-05' }
+    expect(((await call(admin, 'list_account_transactions', day)).data.transactions as Json[]).map((t) => t.payee).sort()).toEqual(['Hidden', 'Zoo'])
+
+    const two = await connect(await key('Two ledgers', ['read'], ['personal', 'family']))
+    const listed = await call(two, 'list_account_transactions', day)
+    expect(listed.isError).toBe(false)
+    expect((listed.data.transactions as Json[]).map((t) => [t.payee, t.ledger])).toEqual([['Zoo', 'family']])
+    expect(listed.text).not.toContain('Hidden')
+    // Its balances and the account's total count Personal and Family only.
+    const part = async (ledger: string) => ((await call(two, 'list_accounts', { ledger })).data.accounts as Json[]).find((a) => a.id === visa.id)
+    const [personal, family] = [await part('personal'), await part('family')]
+    expect(personal.sharing.totalBalanceMinor).toBe(personal.balanceMinor + family.balanceMinor)
+    expect(family.sharing.totalBalanceMinor).toBe(personal.sharing.totalBalanceMinor)
+    const newest = ((await call(two, 'list_account_transactions', { account: visa.id, limit: 1 })).data.transactions as Json[])[0]
+    expect(newest.balanceAfterMinor).toBe(personal.sharing.totalBalanceMinor)
+  })
+
   it('archives a shared account’s home only once its question is answered, and refuses what a key for one ledger can’t reach', async () => {
     const { storage, key, connect, call, api } = await setup()
     await api('POST', '/ledgers', { name: 'Family' })

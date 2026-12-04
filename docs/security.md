@@ -25,12 +25,13 @@ Anyone who can open the web page is treated as you. The header check stops other
 - **Both ledgers** to move a transaction from one to the other.
 - **The ledger that holds the payment and every ledger with a share** to split a card payment.
 - **The home and every ledger added or made the home** to share an account or change its home.
-- **Every ledger that has the account** to take a ledger out of it, to link or switch the bank account it syncs from, and to list its transactions in all ledgers.
+- **Every ledger that has the account** to take a ledger out of it, and to link or switch the bank account it syncs from.
+- **Two or more of the ledgers that have the account** to list its transactions in all ledgers. It gets the transactions of the ledgers it can use only, and each balance after one counts those ledgers only.
 - **Every ledger that has the account and the one it goes to** to move an account to another ledger, whatever its type.
 
 Deleting, erasing or archiving a ledger that has the account also needs every ledger that has it. Without them it's refused with a 409 "Answer the questions first", and `GET /ledgers/{ledger}/questions` says why under `blockers`.
 
-A key limited to one of the ledgers still sees that ledger's own transactions and balance on the account, the whole account's total, and the names of the other ledgers that have it. It never sees their transactions, how many they hold or their balances, and an id another ledger holds is answered like one that doesn't exist. With two ledgers on the account, the total less its own balance is the other one's. In a ledger that isn't the home, nobody gets the account's bank link, starting balance or recorded balances.
+A key limited to some of the ledgers sees their own transactions and balances on the account, the account's total across those ledgers only, and the names of the other ledgers that have it. It never sees their transactions, how many they hold or their balances, and an id another ledger holds is answered like one that doesn't exist. A split payment it can see names every share, with its ledger and amount. In a ledger that isn't the home, nobody gets the account's bank link, starting balance or recorded balances. In the home, the bank's balance and the recorded balances are the whole account's, so a key that can use the home can still tell the other ledgers' part from them.
 
 Sync is the exception. A key that can use the home can run **Sync now** and **Fetch all history**, and the sync updates the account's transactions in whichever ledger holds them, the ones the key can't see included. It only writes what the bank says: dates, amounts, pending status, the bank's own payee wording and category, and removals. It also brings back a pending charge the bank dropped and sent again.
 

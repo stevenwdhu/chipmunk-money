@@ -346,7 +346,7 @@ export const accountView = z.object({
       home: z.string().describe('The ledger new transactions from sync and CSV go to, and where the account’s settings and sharing are changed, by slug.'),
       isHome: z.boolean().describe('Whether this ledger is the home.'),
       ledgers: z.array(z.string()).describe('Every ledger that has the account, by slug, the home first.'),
-      totalBalanceMinor: z.number().describe('The account’s balance across every ledger that has it, in cents: for a synced account, the bank’s.'),
+      totalBalanceMinor: z.number().describe('The account’s balance across every ledger that has it, in cents: for a synced account, the bank’s. For a key limited to some ledgers, across the ledgers it can use only.'),
       totalBalance: z.string(),
     })
     .nullable()
