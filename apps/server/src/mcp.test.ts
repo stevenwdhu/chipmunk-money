@@ -261,7 +261,7 @@ describe('MCP server', () => {
     expect(upcoming.text).toContain('To TFSA (Saving) -$250.00 (transfer, not in the total)')
   })
 
-  it('speaks of a category’s kind, the Not counted switch, “not a transfer any more” and the review rules', async () => {
+  it('speaks of a category’s kind, the Exclude from totals switch, “not a transfer any more” and the review rules', async () => {
     const { key, connect, call } = await setup()
     const agent = await connect(await key('Agent', ['write']))
     // Kinds, on the tools that list, add and change categories.
@@ -272,12 +272,21 @@ describe('MCP server', () => {
     expect(made).toMatchObject({ kind: 'transfer', excludeFromTotals: true })
     expect((await call(agent, 'update_category', { category: made.id, kind: 'expense' })).data.category).toMatchObject({ kind: 'expense', excludeFromTotals: false, isIncome: false })
 
-    // Not counted, when adding and changing. A transfer category on a record with no other account is refused.
+    // The switch is its own: it doesn't set the kind, and a record in an excluded category follows it.
+    const work = (await call(agent, 'create_category', { name: 'Work trips', kind: 'expense', excludeFromTotals: true })).data.category
+    expect(work).toMatchObject({ kind: 'expense', excludeFromTotals: true })
+    const trip = await call(agent, 'add_transactions', { transactions: [{ account: 'TD Chequing', date: '2026-10-02', amount: -120, payee: 'Hotel', category: 'Work trips' }] })
+    expect(trip.data.added[0]).toMatchObject({ counting: 'category', counted: false, notCounted: false })
+    expect(trip.text).toContain('excluded from totals')
+    expect((await call(agent, 'update_transaction', { id: trip.data.added[0].id, counting: 'include' })).data.transaction).toMatchObject({ counting: 'include', counted: true })
+    expect((await call(agent, 'update_category', { category: work.id, excludeFromTotals: false })).data.category).toMatchObject({ kind: 'expense', excludeFromTotals: false })
+
+    // Excluded by hand, the older `notCounted` way, when adding and changing. A transfer category on a record with no other account is refused.
     const added = await call(agent, 'add_transactions', { transactions: [{ account: 'TD Chequing', date: '2026-10-02', amount: -900, payee: 'Sofa for mum', notCounted: true }] })
     const gift = added.data.added[0]
-    expect(gift).toMatchObject({ notCounted: true, transferHint: false })
-    expect(added.text).toContain('not counted')
-    expect((await call(agent, 'update_transaction', { id: gift.id, notCounted: false })).data.transaction).toMatchObject({ notCounted: false })
+    expect(gift).toMatchObject({ notCounted: true, counting: 'exclude', counted: false, transferHint: false })
+    expect(added.text).toContain('excluded from totals')
+    expect((await call(agent, 'update_transaction', { id: gift.id, notCounted: false })).data.transaction).toMatchObject({ notCounted: false, counting: 'category', counted: true })
     const refused = await call(agent, 'update_transaction', { id: gift.id, category: 'Transfer' })
     expect(refused.isError).toBe(true)
     expect(refused.text).toContain('A transfer category is for a transfer between two of your accounts.')

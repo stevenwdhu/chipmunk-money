@@ -4,6 +4,7 @@ import {
   addRule,
   CADENCE_VALUES,
   CATEGORY_KINDS,
+  COUNTING,
   comparePeriods,
   comparisonRange,
   completeMonthAverage,
@@ -118,8 +119,14 @@ const categoryRef = z
   .union([z.string(), z.number().int(), z.null()])
   .describe('Category name (e.g. "Groceries") or id. null or "none" leaves it uncategorized.')
 const fee = z.number().min(0).optional()
+const counting = z
+  .enum(COUNTING)
+  .optional()
+  .describe(
+    'Whether it counts in spending and income. `category`: it follows its category’s Exclude from totals switch. `exclude`: left out, whatever its category says. `include`: counted, whatever its category says. Wins over `notCounted`. Left aside on a transfer inside the ledger, which never counts. On a transfer with a record in another ledger it is this ledger’s side only, money out then counting as spending and money in as income. `include` on a share of a split payment is refused.',
+  )
 const transferFields = {
-  transferFee: fee.describe('In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer. Not counted in reports. The two sides must balance: what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount.'),
+  transferFee: fee.describe('In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer. Reports have no line for it: a side that counts counts it in its amount. The two sides must balance: what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount.'),
   transferDiscount: fee.describe('In dollars: this side’s discount. See `transferFee`.'),
   pairFee: fee.describe('In dollars: the other side’s fee, when `transferAccount` or `transferPair` names it. Also for a record another ledger holds.'),
   pairDiscount: fee.describe('In dollars: the other side’s discount.'),
@@ -506,7 +513,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'read',
     title: 'List the review queue',
     description:
-      'Transactions waiting for a decision: those with a suggested category to accept or change, those that look like a transfer (`transferHint`: no category, not counted until decided), and uncategorized ones. Also lists the expense and income categories you can choose from. Work through it with set_categories and accept_suggestions. One that looks like a transfer is decided with update_transaction: `transferAccount` links it to the other account, `category` makes it an expense or income, and `transferHint: false` says it isn’t a transfer.',
+      'Transactions waiting for a decision: those with a suggested category to accept or change, those that look like a transfer (`transferHint`: no category, left out of totals until decided), and uncategorized ones. Also lists the expense and income categories you can choose from. Work through it with set_categories and accept_suggestions. One that looks like a transfer is decided with update_transaction: `transferAccount` links it to the other account, `category` makes it an expense or income, and `transferHint: false` says it isn’t a transfer.',
     input: z.object({ ledger, limit: z.number().int().min(1).max(200).default(50) }),
     output: z.object({
       ledger: z.string(),
@@ -563,7 +570,8 @@ export const TOOLS: ToolDef[] = [
             tags: z.array(z.string()).max(20).optional(),
             externalId: z.string().min(1).max(200).optional(),
             pending: z.boolean().optional(),
-            notCounted: z.boolean().optional().describe('true: an expense or income kept out of spending and income. Left aside on a transfer, which never counts.'),
+            notCounted: z.boolean().optional().describe('The older way to say `counting: "exclude"` (true). Left aside when `counting` is given, and on any transfer.'),
+            counting,
             transferAccount: nameOrId
               .optional()
               .describe(
@@ -604,6 +612,7 @@ export const TOOLS: ToolDef[] = [
             externalId: t.externalId,
             status: t.pending ? 'pending' : 'cleared',
             notCounted: t.notCounted,
+            counting: t.counting,
             transferAccountId: t.transferAccount === undefined ? undefined : lk.account(t.transferAccount).id,
             ...transferBody(t),
           }
@@ -630,7 +639,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Update a transaction',
     description:
-      'Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused. A transfer linked with a record in another ledger: changing its amount, fee or category, or ending the link, needs a key that can use both ledgers, and never changes that record’s amount, date or payee. So does changing the amount, date or `notCounted` of money in linked as a refund or payback with a purchase or bill in another ledger, which counts it.',
+      'Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused. A transfer linked with a record in another ledger: changing its amount, fee or category, or ending the link, needs a key that can use both ledgers, and never changes that record’s amount, date or payee. So does changing the amount, date or whether it is excluded (`counting` or `notCounted`) of money in linked as a refund or payback with a purchase or bill in another ledger, which counts it.',
     input: z.object({
       ledger,
       id: z.number().int(),
@@ -644,7 +653,13 @@ export const TOOLS: ToolDef[] = [
       notes: z.string().max(1000).nullable().optional(),
       tags: z.array(z.string()).max(20).optional(),
       pending: z.boolean().optional(),
-      notCounted: z.boolean().optional().describe('true: keep this expense or income out of spending and income. false: count it again. Left aside on a transfer.'),
+      notCounted: z
+        .boolean()
+        .optional()
+        .describe('The older way to set `counting`: true is `exclude`, false takes an `exclude` off (it then follows its category, and an `include` stays). Left aside when `counting` is given, and on any transfer.'),
+      counting: counting.describe(
+        '`exclude`: left out of spending and income, whatever its category says. `include`: counted, whatever its category says. `category`: it follows its category’s Exclude from totals switch again. Changing its category never changes this. Wins over `notCounted`. Left aside on a transfer inside the ledger, which never counts. On a transfer with a record in another ledger it is this ledger’s side only, money out then counting as spending and money in as income. Becoming a transfer, or no longer being one, sets it back to `category` unless this is given. `include` on a share of a split payment is refused.',
+      ),
       transferHint: z
         .literal(false)
         .optional()
@@ -675,6 +690,7 @@ export const TOOLS: ToolDef[] = [
         tags: args.tags,
         status: args.pending === undefined ? undefined : args.pending ? 'pending' : 'cleared',
         notCounted: args.notCounted,
+        counting: args.counting,
         transferHint: args.transferHint,
         transferAccountId: args.transferAccount == null ? args.transferAccount : lk.account(args.transferAccount).id,
         ...transferBody(args),
@@ -1294,7 +1310,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'read',
     title: 'List categories',
     description:
-      'Categories by group, with your labels on them (such as Need or Want), each with its `kind`: `expense`, `income` or `transfer`. A transfer category is for a transfer between two of your accounts: it never counts as spending or income, and is refused on a transaction with no other account.',
+      'Categories by group, with your labels on them (such as Need or Want), each with its `kind`: `expense`, `income` or `transfer`. A transfer category is for a transfer between two of your accounts, and is refused on a transaction with no other account. Each category has an Exclude from totals switch (`excludeFromTotals`), on by default for a transfer category and off for the others: its records are left out of spending and income unless one is set to count.',
     input: z.object({ ledger, includeArchived: z.boolean().default(false) }),
     output: z.object({ ledger: z.string(), groups: z.array(z.object({ group: z.string(), categories: z.array(categoryView) })) }),
     annotations: READ,
@@ -1331,8 +1347,12 @@ export const TOOLS: ToolDef[] = [
       ledger,
       name: z.string().min(1).max(40),
       group: z.string().min(1).max(40).optional(),
-      kind: z.enum(CATEGORY_KINDS).optional().describe('`expense` (the default), `income`, or `transfer` (for transfers between two of your accounts, never counted).'),
+      kind: z.enum(CATEGORY_KINDS).optional().describe('`expense` (the default), `income`, or `transfer` (for transfers between two of your accounts).'),
       isIncome: z.boolean().default(false).describe('The older way to say `kind: "income"`. Left aside when `kind` is given.'),
+      excludeFromTotals: z
+        .boolean()
+        .optional()
+        .describe('The Exclude from totals switch: its records are left out of spending and income, unless one is set to count. Left out: on for a transfer category, off for the others. It doesn’t set the kind.'),
       labels: z.array(z.string().min(1).max(40)).optional().describe('Labels to put on it (created if new), such as "Need".'),
     }),
     output: z.object({ ledger: z.string(), category: categoryView }),
@@ -1352,6 +1372,7 @@ export const TOOLS: ToolDef[] = [
         groupId,
         kind: args.kind,
         isIncome: args.isIncome,
+        excludeFromTotals: args.excludeFromTotals,
         labelIds: args.labels ? await labelIds(ctx, l, lk, args.labels) : undefined,
       })
       const where = lk.shared ? ' in the shared list (every ledger that shares has it)' : ''
@@ -1371,6 +1392,10 @@ export const TOOLS: ToolDef[] = [
       group: z.string().nullable().optional().describe('Group name; null to remove it from its group.'),
       kind: z.enum(CATEGORY_KINDS).optional().describe('`expense`, `income` or `transfer`.'),
       isIncome: z.boolean().optional().describe('The older way to change `kind`. Left aside when `kind` is given.'),
+      excludeFromTotals: z
+        .boolean()
+        .optional()
+        .describe('The Exclude from totals switch. It doesn’t change the kind. A switch never set differently from its kind’s default follows a new `kind`. Turning it off on a category that shares of a split payment use is refused. In the shared list it applies in every ledger that shares.'),
       labels: z.array(z.string().min(1).max(40)).optional().describe('Its labels, replacing the ones it has (new ones are created). [] removes them all.'),
       archived: z.boolean().optional(),
       moveTo: nameOrId.nullable().optional().describe('Shared list, turning a category off: where its transactions go (null: uncategorized).'),
@@ -1387,6 +1412,7 @@ export const TOOLS: ToolDef[] = [
         groupId: args.group === undefined ? undefined : args.group === null ? null : lk.group(args.group).id,
         kind: args.kind,
         isIncome: args.isIncome,
+        excludeFromTotals: args.excludeFromTotals,
         labelIds: args.labels ? await labelIds(ctx, l, lk, args.labels) : undefined,
       }
       let c: Category
@@ -1500,7 +1526,7 @@ export const TOOLS: ToolDef[] = [
           category: z.string().nullable(),
           account: z.string().nullable(),
           lastSeenDate: z.string().nullable(),
-          transfer: z.boolean().describe('A transfer item: its newest payment is a side of a transfer, like money put in savings every month. Its transfers keep their transfer category and count in no total.'),
+          transfer: z.boolean().describe('A transfer item: its newest payment is a side of a transfer, like money put in savings every month. Its transfers keep their transfer category, and count only as a transfer does (`counted`).'),
           alerts: z.array(z.string()),
           instalments: z
             .object({
@@ -1665,7 +1691,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Add a payment to a recurring payment',
     description:
-      'Adds a transaction to a recurring item at its own amount: an instalment plan’s down payment, a first payment that covers part of a period, its last one (the remainder), or one the app didn’t link. It’s counted and takes the item’s category, but the item’s usual amount stays (it’s no price change). A side of a transfer can be added too: it stays a transfer, keeps its transfer category and counts in no total. Find one with recurring_payment_candidates. The item must be active or ended, the payment from its account, and a plan takes no more payments than it has. Ask the user before adding one they didn’t name.',
+      'Adds a transaction to a recurring item at its own amount: an instalment plan’s down payment, a first payment that covers part of a period, its last one (the remainder), or one the app didn’t link. It’s counted and takes the item’s category, but the item’s usual amount stays (it’s no price change). A side of a transfer can be added too: it stays a transfer, keeps its transfer category and counts only as a transfer does (`counted`). Find one with recurring_payment_candidates. The item must be active or ended, the payment from its account, and a plan takes no more payments than it has. Ask the user before adding one they didn’t name.',
     input: z.object({ ledger, id: z.number().int().describe('The recurring item’s id.'), transactionId: z.number().int() }),
     output: z.object({
       ledger: z.string(),

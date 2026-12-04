@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   CATEGORY_KINDS,
+  COUNTING,
   formatMoney,
   type Account,
   type Category,
@@ -209,11 +210,17 @@ export const transactionView = z.object({
     .nullable()
     .describe('The ledger that holds the other side, by slug, when it isn’t this one: two records, one in each ledger, linked as a transfer. `transferAccount` is an account of that ledger. Null otherwise, and for a key that can’t use that ledger.'),
   transferWaiting: z.boolean().describe('It names its other account, and the other side isn’t there yet: it bonds when the bank sends it.'),
-  transferFeeMinor: z.number().describe('This side’s fee in cents, 0 or more. `amountMinor` counts it. Not counted in reports.'),
+  transferFeeMinor: z.number().describe('This side’s fee in cents, 0 or more. `amountMinor` counts it. Reports have no line for it: a side that counts counts it in `amountMinor`.'),
   transferFee: z.string(),
-  transferDiscountMinor: z.number().describe('This side’s discount in cents, 0 or more. `amountMinor` counts it. Not counted in reports.'),
+  transferDiscountMinor: z.number().describe('This side’s discount in cents, 0 or more. `amountMinor` counts it. See `transferFeeMinor`.'),
   transferDiscount: z.string(),
-  notCounted: z.boolean().describe('Marked Not counted: an expense or income kept out of spending and income. Always false on a transfer.'),
+  notCounted: z.boolean().describe('`counting` is `exclude`: the older way to read it.'),
+  counting: z
+    .enum(COUNTING)
+    .describe('`category`: it follows its category’s Exclude from totals switch. `exclude`: set by hand to be left out of spending and income. `include`: set by hand to count. Always `category` on a transfer inside the ledger.'),
+  counted: z
+    .boolean()
+    .describe('It counts in this ledger’s spending or income (any part of it). A transfer inside the ledger, a share of a split payment and one that looks like a transfer never count. A transfer with another ledger counts when its category’s switch is off or it is set to `include`: money out as spending, money in as income.'),
   transferHint: z
     .boolean()
     .describe('The app thinks it is one half of a transfer whose other side isn’t there. It has no category and isn’t counted until it is linked to the other account (`transferAccount`), given a category, or said not to be one (`transferHint: false` in update_transaction).'),
@@ -290,6 +297,8 @@ export function viewTransaction(t: Transaction, lk: Lookups): TransactionView {
     transferDiscountMinor: t.transferDiscountMinor,
     transferDiscount: money(t.transferDiscountMinor, t.currency),
     notCounted: t.notCounted,
+    counting: t.counting,
+    counted: t.counted,
     transferHint: t.transferHint,
     links: t.links.map((l) => ({ kind: l.kind, transactionId: l.transactionId, ledger: l.ledger?.slug ?? null, amount: money(l.amountMinor, t.currency) })),
     externalId: t.externalId,
@@ -323,7 +332,12 @@ export function transactionLine(t: TransactionView): string {
     t.transferFeeMinor ? `including fee ${t.transferFee}` : '',
     t.transferDiscountMinor ? `including discount ${t.transferDiscount}` : '',
     t.transferHint ? 'looks like a transfer' : '',
-    t.notCounted ? 'not counted' : '',
+    // By hand, or by its category. Not said of linked money in: it can count in its bill's ledger and not in this one.
+    t.counting === 'exclude' || (!t.counted && !t.isTransfer && !t.transferHint && !t.split && !(t.amountMinor > 0 && t.links.length))
+      ? 'excluded from totals'
+      : t.counted && t.isTransfer
+        ? 'counts in totals'
+        : '',
     splitWords(t),
   ]
     .filter(Boolean)
@@ -389,9 +403,11 @@ export const categoryView = z.object({
   group: z.string().nullable(),
   kind: z
     .enum(CATEGORY_KINDS)
-    .describe('`expense`, `income`, or `transfer`: for a transfer between two of your accounts, never counted as spending or income, and refused on a transaction with no other account.'),
+    .describe('`expense`, `income`, or `transfer`: for a transfer between two of your accounts, refused on a transaction with no other account.'),
   isIncome: z.boolean().describe('`kind` is `income`.'),
-  excludeFromTotals: z.boolean().describe('`kind` is `transfer`.'),
+  excludeFromTotals: z
+    .boolean()
+    .describe('Exclude from totals is on: its records are left out of spending and income, unless one is set to count (`counting: include`). On by default for a transfer category, off for the others. It doesn’t say the kind: read `kind`.'),
   labels: z.array(z.string()).describe('Your labels on it, such as Need or Want.'),
   archived: z.boolean(),
 })

@@ -65,7 +65,7 @@ describe('a transfer with a record in another ledger', () => {
       },
     } as unknown as ApiClient
     const ctx = new ToolContext(api, {} as Me)
-    const t = { id: 5, date: '2026-11-30', datetime: null, payee: 'Transfer', name: null, amountMinor: -10000, currency: 'CAD', accountId: 1, categoryId: null, needsReview: false, categorySource: null, notes: null, tags: [], status: 'cleared', transferPairId: 9, transferLedger: { slug: 'family', name: 'Family' }, transferAccountId: 7, transferWaiting: false, transferFeeMinor: 0, transferDiscountMinor: 0, notCounted: false, transferHint: false, links: [], externalId: null, split: null, parts: null } as unknown as Transaction
+    const t = { id: 5, date: '2026-11-30', datetime: null, payee: 'Transfer', name: null, amountMinor: -10000, currency: 'CAD', accountId: 1, categoryId: null, needsReview: false, categorySource: null, notes: null, tags: [], status: 'cleared', transferPairId: 9, transferLedger: { slug: 'family', name: 'Family' }, transferAccountId: 7, transferWaiting: false, transferFeeMinor: 0, transferDiscountMinor: 0, notCounted: false, counting: 'category', counted: true, transferHint: false, links: [], externalId: null, split: null, parts: null } as unknown as Transaction
     const v = viewTransaction(t, await ctx.withOtherSides(lk, [t]))
     expect(v).toMatchObject({ transferAccount: 'Joint', transferLedger: 'family', isTransfer: true })
     expect(transactionLine(v)).toContain('transfer to Joint in family')
@@ -76,7 +76,7 @@ describe('a transfer with a record in another ledger', () => {
 
 describe('a refund or payback link with a record in another ledger', () => {
   it('names the other ledger, or only that a link exists for a ledger the key can’t use', () => {
-    const t = { id: 6, date: '2026-11-30', datetime: null, payee: 'Shop', name: null, amountMinor: 2500, currency: 'CAD', accountId: 1, categoryId: null, needsReview: false, categorySource: null, notes: null, tags: [], status: 'cleared', transferPairId: null, transferLedger: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 0, transferDiscountMinor: 0, notCounted: false, transferHint: false, externalId: null, split: null, parts: null }
+    const t = { id: 6, date: '2026-11-30', datetime: null, payee: 'Shop', name: null, amountMinor: 2500, currency: 'CAD', accountId: 1, categoryId: null, needsReview: false, categorySource: null, notes: null, tags: [], status: 'cleared', transferPairId: null, transferLedger: null, transferAccountId: null, transferWaiting: false, transferFeeMinor: 0, transferDiscountMinor: 0, notCounted: false, counting: 'category', counted: true, transferHint: false, externalId: null, split: null, parts: null }
     const links = [
       { id: 1, kind: 'refund', transactionId: 9, amountMinor: 1500, ledger: { slug: 'family', name: 'Family' } },
       { id: 2, kind: 'payback', transactionId: null, amountMinor: 1000, ledger: null },
@@ -88,5 +88,9 @@ describe('a refund or payback link with a record in another ledger', () => {
     expect(line).toContain('refund $15.00 for #9 in family')
     expect(line).toContain('payback $10.00 for a record in another ledger')
     expect(line).toMatch(/for #4( ·|$)/)
+    // Linked in full to a bill in another ledger, it counts there: not counted here says nothing about it being excluded.
+    const full = viewTransaction({ ...t, counted: false, links: [links[0]] } as unknown as Transaction, lk)
+    expect(transactionLine(full)).not.toContain('excluded')
+    expect(transactionLine({ ...full, counting: 'exclude' })).toContain('excluded from totals')
   })
 })

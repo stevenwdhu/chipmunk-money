@@ -2,6 +2,22 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
+## Unreleased
+
+The database gets migration 0011, which adds two columns and changes nothing for existing data: every total stays as it was until you flip a switch. One input of the API changes (the entry marked Breaking).
+
+### Added
+
+- **Exclude from totals, on every category and every transaction.** Every category has an **Exclude from totals** switch, on by default for transfer categories and off for expense and income ones. Turned on for an expense or income category, its records are left out of spending and income. A record follows its category unless you set it by hand, to exclude it or to count it, and changing its category keeps what you set. It replaces Not counted, which was a switch on one expense or income only. In the shared list the switch applies in every ledger that uses it. Turning it off on a category that shares of a split payment use is refused.
+- **A transfer with another ledger can count.** Turn its transfer category's switch off, or set that one record to count, and money out counts as spending and money in as income, in that ledger only, fee and discount included. Each ledger decides for its own side. A transfer inside one ledger never counts, as its two sides cancel, and neither does a transfer waiting for its other side or a share of a split payment. Linking or ending a transfer sets its record back to follow its category. Turning a transfer category's switch off also counts the records with no other side that were filed in it before transfers needed one, money out as spending and money in as income.
+- The lists and the overview tag a record "Excluded", and a side of a transfer that counts "Counted". The **Excluded** button beside Needs review lists what is excluded by hand or by its expense or income category. The period summary's "Transfers and what's excluded" gives a new reason, an excluded category.
+- In the API, a transaction has `counting` (`category`, `exclude` or `include`) and `counted`, whether it counts in this ledger, the same for every key. `POST /transactions`, `PATCH /transactions/{id}` and `POST /transactions/bulk` take `counting`, which wins over `notCounted`, is left aside on a transfer inside the ledger, and is refused (409) as `include` on a share of a split payment. `notCounted` keeps working both ways: on output it is true when `counting` is `exclude`, and on input `true` excludes and `false` takes an exclude off. A period summary's left-out reason can be `category`. `GET /transactions?notCounted=1` and the CSV's `notCounted` column also take in records an excluded expense or income category leaves out.
+- The MCP tools `add_transactions` and `update_transaction` take `counting` and show `counting` and `counted`, and `create_category` and `update_category` take `excludeFromTotals`. A transaction's line says "excluded from totals" in place of "not counted", and "counts in totals" on a transfer that counts.
+
+### Changed
+
+- **Breaking (API): `excludeFromTotals` on a category is the Exclude from totals switch.** Sent without `kind` when a category is created or changed, in a ledger's own list or in the shared one, it used to make a transfer category, or make one an expense or income again. Sent with `kind` it used to be left aside, and now it sets the switch too. It now only sets the switch, and `kind` says what the category is for. Left out on create, the switch is the kind's default. On output it is the switch, the same as before until one is flipped.
+
 ## v0.6.2 (2026-12-04)
 
 Editing every row of a shared account's All ledgers list is new here, though the number goes up by a patch only. The database isn't changed.

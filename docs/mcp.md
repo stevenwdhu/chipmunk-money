@@ -57,8 +57,8 @@ How the tools work:
 - Bulk tools accept `dryRun: true` to preview. `import_transactions` previews until you pass `confirm: true`.
 - Give each transaction for `add_transactions` an `externalId` (a bank's id, a receipt number), and retrying never adds it twice.
 - A transfer is between two accounts of the ledger (`transferAccount`), and `transferAccount: null` in `update_transaction` means it isn't a transfer any more. It can also link a record with one another ledger holds already: find that record with `list_transactions` in its ledger and give its id as `transferPair`. The record's `transferLedger` then names that ledger. The tools never add a record to another ledger, and nothing links across ledgers by itself. Money to or from anyone else is an expense or an income. Categories have a `kind` (`expense`, `income`, `transfer`), and a transfer category is refused on a transaction with no other account.
-- Spending and income leave out transfers, what's marked `notCounted`, and what looks like a transfer (`transferHint`: the app's mark on a bank's record that is probably half of a transfer, with no category until it's linked, given a category, or said not to be one with `transferHint: false`).
-- A side of a transfer can be a recurring item's payment, like money put in savings every month: `add_recurring_payment` takes one, and the app links one that fits by itself. It stays a transfer with its transfer category. `list_recurring` and `upcoming_payments` mark such an item with `transfer`, and `upcoming_payments` leaves it out of its total.
+- Every category has an Exclude from totals switch (`excludeFromTotals`), on by default for a transfer category and off for the others, and `create_category` and `update_category` set it apart from `kind`. A transaction follows it unless `counting` is set by hand to `exclude` or `include`, and `counted` says whether it counts. The older `notCounted` still works both ways. Spending and income leave out transfers inside the ledger, what's excluded, and what looks like a transfer (`transferHint`: the app's mark on a bank's record that is probably half of a transfer, with no category until it's linked, given a category, or said not to be one with `transferHint: false`).
+- A side of a transfer can be a recurring item's payment, like money put in savings every month: `add_recurring_payment` takes one, and the app links one that fits by itself. It stays a transfer with its transfer category. `list_recurring` and `upcoming_payments` mark such an item with `transfer`, and `upcoming_payments` leaves it out of its total. A side of a transfer with another ledger counts in spending or income when its category's switch is off or it is set to `include`, money out as spending and money in as income.
 - A ledger's review rules (`list_review_rules`, `add_review_rule`, `delete_review_rule`) are texts, like "e-transfer", that keep a bank's or a file's new record uncategorized for the user.
 - A credit card can be shared between ledgers (see [Shared accounts](features.md#shared-accounts)). `list_accounts` gives a shared account's balance in the ledger, the whole account's total (for a key limited to some ledgers, the total of those it can use), its home and the ledgers that have it. `list_account_transactions` lists its transactions in every ledger, with each one's tags and a transfer's other account and ledger, `move_transactions` moves some to another ledger that has it, and `split_transaction` splits a card payment between them. `share_account` (*Full access*) sets which ledgers have it and which is its home, and what happens to a ledger's transactions when it's taken out. It also moves an account of any type to another ledger: that ledger alone in `ledgers`, and `rows` "home" for the one it leaves. A move keeps transfers and refund and payback links, across ledgers when the other record stays, and those of the account's deleted transactions, which go along still deleted. A recurring item that a move leaves in two ledgers is active in the one that holds its newest payment and ended in the other. An archived account stays archived. A transaction's `links` then name the other record's `ledger`. `import_transactions` says "already in another ledger" for a row another ledger has.
 - A key limited to some ledgers needs every ledger one of these calls touches: both for a move, and the ledger holding the other side of a moved record's transfer or link, every ledger with a share for a split, two or more of the ledgers that have the account for the list (which then has their transactions and balances only), both to link a transfer across ledgers or to change, unlink or delete a record linked that way, and both to delete either record of a refund or payback link across ledgers or to change the amount, date or `notCounted` of its money in. `delete_transactions` deletes all of them or none. It sees a link with a record in a ledger it can't use as its kind and amount only. [Security](security.md) has the rules.
@@ -130,7 +130,7 @@ No arguments.
 
 #### `list_review_queue`
 
-**List the review queue.** Transactions waiting for a decision: those with a suggested category to accept or change, those that look like a transfer (`transferHint`: no category, not counted until decided), and uncategorized ones. Also lists the expense and income categories you can choose from. Work through it with set_categories and accept_suggestions. One that looks like a transfer is decided with update_transaction: `transferAccount` links it to the other account, `category` makes it an expense or income, and `transferHint: false` says it isn’t a transfer.
+**List the review queue.** Transactions waiting for a decision: those with a suggested category to accept or change, those that look like a transfer (`transferHint`: no category, left out of totals until decided), and uncategorized ones. Also lists the expense and income categories you can choose from. Work through it with set_categories and accept_suggestions. One that looks like a transfer is decided with update_transaction: `transferAccount` links it to the other account, `category` makes it an expense or income, and `transferHint: false` says it isn’t a transfer.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -169,7 +169,7 @@ No arguments.
 
 #### `list_categories`
 
-**List categories.** Categories by group, with your labels on them (such as Need or Want), each with its `kind`: `expense`, `income` or `transfer`. A transfer category is for a transfer between two of your accounts: it never counts as spending or income, and is refused on a transaction with no other account.
+**List categories.** Categories by group, with your labels on them (such as Need or Want), each with its `kind`: `expense`, `income` or `transfer`. A transfer category is for a transfer between two of your accounts, and is refused on a transaction with no other account. Each category has an Exclude from totals switch (`excludeFromTotals`), on by default for a transfer category and off for the others: its records are left out of spending and income unless one is set to count.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -301,7 +301,7 @@ No arguments.
 
 #### `update_transaction`
 
-**Update a transaction.** Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused. A transfer linked with a record in another ledger: changing its amount, fee or category, or ending the link, needs a key that can use both ledgers, and never changes that record’s amount, date or payee. So does changing the amount, date or `notCounted` of money in linked as a refund or payback with a purchase or bill in another ledger, which counts it.
+**Update a transaction.** Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused. A transfer linked with a record in another ledger: changing its amount, fee or category, or ending the link, needs a key that can use both ledgers, and never changes that record’s amount, date or payee. So does changing the amount, date or whether it is excluded (`counting` or `notCounted`) of money in linked as a refund or payback with a purchase or bill in another ledger, which counts it.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
@@ -317,10 +317,11 @@ No arguments.
 | `notes` | string or null | optional |  |
 | `tags` | string[] | optional |  |
 | `pending` | boolean | optional |  |
-| `notCounted` | boolean | optional | true: keep this expense or income out of spending and income. false: count it again. Left aside on a transfer. |
+| `notCounted` | boolean | optional | The older way to set `counting`: true is `exclude`, false takes an `exclude` off (it then follows its category, and an `include` stays). Left aside when `counting` is given, and on any transfer. |
+| `counting` | "category" \\| "exclude" \\| "include" | optional | `exclude`: left out of spending and income, whatever its category says. `include`: counted, whatever its category says. `category`: it follows its category’s Exclude from totals switch again. Changing its category never changes this. Wins over `notCounted`. Left aside on a transfer inside the ledger, which never counts. On a transfer with a record in another ledger it is this ledger’s side only, money out then counting as spending and money in as income. Becoming a transfer, or no longer being one, sets it back to `category` unless this is given. `include` on a share of a split payment is refused. |
 | `transferHint` | false | optional | false: “It’s not a transfer”, for one the app marked as looking like a transfer (`transferHint`). The mark goes for good, it counts again, and a category is suggested from your history. |
 | `transferAccount` | string or number or null | optional | Makes it a transfer with that account (name or id), or changes the account, as add_transactions does. null: not a transfer any more. It is an expense or income again, with no category, and so is its other side. The other side is deleted only when the app added it for this transfer, and a record that was there on its own stays, as one in another ledger always does. An expense or income `category` on a transfer ends it the same way, in that category. A payment of a recurring item stays its payment either way, and takes the item’s category when it stops being a transfer. A `category` given then is the item’s, and goes on all its other payments too. |
-| `transferFee` | number | optional | In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer. Not counted in reports. The two sides must balance: what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount. |
+| `transferFee` | number | optional | In dollars: this side’s fee. Money out is the transfer’s amount plus the fee less the discount, money in the amount less the fee plus the discount. Only for a transfer. Reports have no line for it: a side that counts counts it in its amount. The two sides must balance: what leaves, less its fee, plus its discount, is what arrives, plus its fee, less its discount. |
 | `transferDiscount` | number | optional | In dollars: this side’s discount. See `transferFee`. |
 | `pairFee` | number | optional | In dollars: the other side’s fee, when `transferAccount` or `transferPair` names it. Also for a record another ledger holds. |
 | `pairDiscount` | number | optional | In dollars: the other side’s discount. |
@@ -487,8 +488,9 @@ No arguments.
 | `ledger` | string | optional | Ledger slug or name, e.g. "personal". Leave out to use your default ledger. |
 | `name` | string | required |  |
 | `group` | string | optional |  |
-| `kind` | "expense" \\| "income" \\| "transfer" | optional | `expense` (the default), `income`, or `transfer` (for transfers between two of your accounts, never counted). |
+| `kind` | "expense" \\| "income" \\| "transfer" | optional | `expense` (the default), `income`, or `transfer` (for transfers between two of your accounts). |
 | `isIncome` | boolean | optional | The older way to say `kind: "income"`. Left aside when `kind` is given. Default: `false`. |
+| `excludeFromTotals` | boolean | optional | The Exclude from totals switch: its records are left out of spending and income, unless one is set to count. Left out: on for a transfer category, off for the others. It doesn’t set the kind. |
 | `labels` | string[] | optional | Labels to put on it (created if new), such as "Need". |
 
 #### `update_category`
@@ -503,6 +505,7 @@ No arguments.
 | `group` | string or null | optional | Group name; null to remove it from its group. |
 | `kind` | "expense" \\| "income" \\| "transfer" | optional | `expense`, `income` or `transfer`. |
 | `isIncome` | boolean | optional | The older way to change `kind`. Left aside when `kind` is given. |
+| `excludeFromTotals` | boolean | optional | The Exclude from totals switch. It doesn’t change the kind. A switch never set differently from its kind’s default follows a new `kind`. Turning it off on a category that shares of a split payment use is refused. In the shared list it applies in every ledger that shares. |
 | `labels` | string[] | optional | Its labels, replacing the ones it has (new ones are created). [] removes them all. |
 | `archived` | boolean | optional |  |
 | `moveTo` | string or number or null | optional | Shared list, turning a category off: where its transactions go (null: uncategorized). |
@@ -558,7 +561,7 @@ No arguments.
 
 #### `add_recurring_payment`
 
-**Add a payment to a recurring payment.** Adds a transaction to a recurring item at its own amount: an instalment plan’s down payment, a first payment that covers part of a period, its last one (the remainder), or one the app didn’t link. It’s counted and takes the item’s category, but the item’s usual amount stays (it’s no price change). A side of a transfer can be added too: it stays a transfer, keeps its transfer category and counts in no total. Find one with recurring_payment_candidates. The item must be active or ended, the payment from its account, and a plan takes no more payments than it has. Ask the user before adding one they didn’t name.
+**Add a payment to a recurring payment.** Adds a transaction to a recurring item at its own amount: an instalment plan’s down payment, a first payment that covers part of a period, its last one (the remainder), or one the app didn’t link. It’s counted and takes the item’s category, but the item’s usual amount stays (it’s no price change). A side of a transfer can be added too: it stays a transfer, keeps its transfer category and counts only as a transfer does (`counted`). Find one with recurring_payment_candidates. The item must be active or ended, the payment from its account, and a plan takes no more payments than it has. Ask the user before adding one they didn’t name.
 
 | Argument | Type | | What it is |
 |---|---|---|---|
