@@ -15,14 +15,16 @@ import type { AppContext } from './context'
  * holder), and a switch pairs them the same way (switchRows), its review showing them only to a
  * caller allowed in every ledger that has the account. A CSV import's duplicate check
  * (importedRows), whose preview names no other ledger's row. And the all-ledgers list
- * (accountTransactions), for a caller allowed in every ledger that has the account, which shows
- * names and amounts: a row's category by name and colour, its tags by name, and a transfer's other
- * account by id and name with the ledger of its other side. No other ledger's category, tag, link
- * or recurring item ids. Other than that list and the
+ * (accountTransactions, sumAfter), which reads only the rows of the ledgers its caller may use
+ * (`usable`), so no row and no sum of another ledger reaches it: beside each row it shows its
+ * category by name and colour, its tags by name, and a transfer's other account by id and name with
+ * the ledger of its other side, and the record in full comes from the row's own ledger's context
+ * (transactions.ts). Other than that list and the
  * switch's review, those never reach a response. Deleting a split-off account (splitOffHistory,
  * for accounts.ts), which leaves the account it was split off from the bank ids it must keep knowing.
  * And a split payment's rows in every ledger (splitRows, for splits.ts), which it writes each through
- * its holder's context: a split's shares reach a response only as ledger names and amounts (splitShares).
+ * its holder's context: a split's shares reach a response only as ledger names and amounts (splitShares),
+ * to any caller that may use the ledger that holds the payment, whichever ledgers have the shares.
  *
  * The reads a bank or a CSV matches against also cover the rows a ledger kept when it stopped
  * sharing the account: the rows of the accounts split off from it, at any depth (each names the one
@@ -323,6 +325,17 @@ const FROZEN = '(t.account_id <> @accountId)'
  */
 const SORT_KEY = `(CASE WHEN t.status = 'pending' THEN 'p' ELSE '' END || t.date || '|' || CASE WHEN t.datetime IS NOT NULL THEN 1 WHEN (CASE WHEN a.type = 'credit' THEN t.amount_minor > 0 ELSE t.amount_minor < 0 END) THEN 2 ELSE 0 END
   || '|' || coalesce(t.datetime, '') || '|' || printf('%012d', t.id))`
+
+/** `x` is a row of a ledger the caller may use (@usable: their ids as a JSON array, or NULL for every ledger). */
+const USABLE = (x: string) => `(@usable IS NULL OR ${x}.ledger_id IN (SELECT value FROM json_each(@usable)))`
+
+/**
+ * `t` is listed in the all-ledgers list: a row of a ledger the caller may use (USABLE) that isn't a
+ * split row. A caller limited to some ledgers also gets a split row whose payment is in a ledger it
+ * can't use: with no payment to stand beside, it is listed as the row its ledger holds.
+ */
+const LISTED = `(${USABLE('t')} AND (t.split_of IS NULL
+  OR (@usable IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions p WHERE p.id = t.split_of AND ${USABLE('p')}))))`
 
 /** The module's one unscoped call: every read in READS runs through it. */
 function everyLedger<T>(sqlite: SQLite, fn: (db: UnscopedQuery) => T): T {
@@ -652,17 +665,17 @@ const READS = {
   },
 
   /**
-   * One page of a shared account's rows in every ledger, live ones only (not the frozen ones), newest
-   * first as a register lists them (SORT_KEY), from `from` to `to` and after `cursor` (a row's sort
-   * key): `limit` of them. Each with the ledger that holds it, its category by name and colour, its
-   * tags by name, its transfer's other side and the account it waits on, and nothing else of that
-   * ledger's. No split row (NOT_SPLIT): a split payment is listed as the bank has it, with its
-   * shares beside it (splitShares). For listAccountTransactions only.
+   * One page of a shared account's rows in the ledgers the caller may use (`usable`, null for every
+   * ledger), live ones only (not the frozen ones), newest first as a register lists them (SORT_KEY),
+   * from `from` to `to` and after `cursor` (a row's sort key): `limit` of them. Each with the ledger
+   * that holds it, its category by name and colour, its tags by name, its transfer's other side and
+   * the account it waits on. No split row of a listed payment (LISTED): a split payment is listed as
+   * the bank has it, with its shares beside it (splitShares). For listAccountTransactions only.
    */
   accountTransactions(
     db: UnscopedQuery,
     accountId: number,
-    opts: { from?: ISODate; to?: ISODate; cursor?: string; limit: number },
+    opts: { from?: ISODate; to?: ISODate; cursor?: string; limit: number; usable: readonly string[] | null },
   ): AccountTransactionRow[] {
     return db.all<AccountTransactionRow>(
       `SELECT t.id, t.ledger_id AS ledgerId, l.slug AS ledgerSlug, l.name AS ledgerName, t.date, t.datetime, t.amount_minor AS amountMinor,
@@ -675,10 +688,10 @@ const READS = {
          t.transfer_pair_id AS transferPairId, t.transfer_account_id AS transferAccountId, (SELECT n.name FROM accounts n WHERE n.id = t.transfer_account_id) AS transferAccountName,
          EXISTS (SELECT 1 FROM transaction_parts sp WHERE sp.transaction_id = t.id) AS splitByCategory, t.notes, t.status, t.origin, ${SORT_KEY} AS sortKey
        FROM transactions t JOIN accounts a ON a.id = t.account_id JOIN ledgers l ON l.id = t.ledger_id
-       WHERE t.account_id = @accountId AND t.deleted_at IS NULL AND ${NOT_SPLIT}
+       WHERE t.account_id = @accountId AND t.deleted_at IS NULL AND ${LISTED}
          AND (@from IS NULL OR t.date >= @from) AND (@to IS NULL OR t.date <= @to) AND (@cursor IS NULL OR ${SORT_KEY} < @cursor)
        ORDER BY ${SORT_KEY} DESC LIMIT @limit`,
-      { accountId, from: opts.from ?? null, to: opts.to ?? null, cursor: opts.cursor ?? null, limit: opts.limit },
+      { accountId, from: opts.from ?? null, to: opts.to ?? null, cursor: opts.cursor ?? null, limit: opts.limit, usable: opts.usable && JSON.stringify(opts.usable) },
     )
   },
 
@@ -745,16 +758,28 @@ const READS = {
   },
 
   /**
-   * The sum of a shared account's live rows in every ledger listed above `sortKey` in its all-ledgers
-   * list (SORT_KEY): newer, later the same day, or pending. Split rows aren't listed, and they sum to zero, so
-   * they're left out here too (NOT_SPLIT).
+   * The sum of a shared account's live rows listed above `sortKey` in its all-ledgers list
+   * (SORT_KEY), in the ledgers the caller may use (`usable`, null for every ledger): newer, later
+   * the same day, or pending. The split rows of a listed payment aren't listed. In every ledger they
+   * sum to zero, so they're left out. Of some ledgers they don't, so those ledgers' are counted where
+   * their payment is.
    */
-  sumAfter(db: UnscopedQuery, accountId: number, sortKey: string): number {
-    return db.pluck<number>(
+  sumAfter(db: UnscopedQuery, accountId: number, sortKey: string, usable: readonly string[] | null): number {
+    const params = { accountId, sortKey, usable: usable && JSON.stringify(usable) }
+    const rows = db.pluck<number>(
       `SELECT coalesce(sum(t.amount_minor), 0) FROM transactions t JOIN accounts a ON a.id = t.account_id
-       WHERE t.account_id = @accountId AND t.deleted_at IS NULL AND ${NOT_SPLIT} AND ${SORT_KEY} > @sortKey`,
-      { accountId, sortKey },
+       WHERE t.account_id = @accountId AND t.deleted_at IS NULL AND ${LISTED} AND ${SORT_KEY} > @sortKey`,
+      params,
     )!
+    if (!usable) return rows
+    return (
+      rows +
+      db.pluck<number>(
+        `SELECT coalesce(sum(s.amount_minor), 0) FROM transactions s JOIN transactions t ON t.id = s.split_of JOIN accounts a ON a.id = t.account_id
+         WHERE s.account_id = @accountId AND ${USABLE('s')} AND t.deleted_at IS NULL AND ${USABLE('t')} AND ${SORT_KEY} > @sortKey`,
+        params,
+      )!
+    )
   },
 }
 

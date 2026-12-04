@@ -90,7 +90,7 @@ describe('pending transactions on top', () => {
       ['Alpha', 'cleared', -1000],
     ]
     for (const limit of [1, 2, 3, 50]) {
-      const { all } = paged((cursor) => listAccountTransactions(w.personal, w.visa, { limit, cursor }, null))
+      const { all } = paged((cursor) => listAccountTransactions(w.personal, w.ctxOf, w.visa, { limit, cursor }, null))
       expect(all.map((t) => [t.payee, t.status, t.balanceAfterMinor]), `${limit} at a time`).toEqual(expected)
     }
   })
@@ -132,7 +132,7 @@ describe('pending transactions on top', () => {
       ['Alpha', -1000],
     ]
     for (const limit of [1, 2, 50]) {
-      const { all } = paged((cursor) => listAccountTransactions(w.personal, w.visa, { from: '2026-09-28', to: '2026-09-30', limit, cursor }, null))
+      const { all } = paged((cursor) => listAccountTransactions(w.personal, w.ctxOf, w.visa, { from: '2026-09-28', to: '2026-09-30', limit, cursor }, null))
       expect(all.map((t) => [t.payee, t.balanceAfterMinor]), `${limit} at a time`).toEqual(expected)
     }
   })

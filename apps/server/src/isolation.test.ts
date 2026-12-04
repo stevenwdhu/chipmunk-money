@@ -843,7 +843,7 @@ for (const world of WORLDS) {
         const limited = await apiKey(t.app, ['admin'], [c.me.ctx.ledger.id])
         const before = [ledgerHash(t.storage, c.me.ctx.ledger.id), ledgerHash(t.storage, c.other.ctx.ledger.id)]
         const answers: unknown[] = []
-        // Every read that isn't for the whole account: its own rows, the account's total and the other ledger's name, and nothing else of the other's.
+        // Every read that isn't for the whole account: its own rows, its own part as the account's total and the other ledger's name, and nothing else of the other's.
         for (const k of READS) {
           if (k.across) continue
           const req = await request(c, k)
@@ -856,8 +856,8 @@ for (const world of WORLDS) {
           } while (cursor)
         }
         const mine = (await send(t.app, { method: 'GET', path: `${base}/accounts/${ids(c).card}` }, limited)).body
-        expect(mine.sharing).toMatchObject({ isHome: true, ledgers: [{ slug: c.me.slug }, { slug: c.other.slug }], totalBalanceMinor: whole.items[0].balanceAfterMinor })
-        expect(mine.balanceMinor).not.toBe(mine.sharing.totalBalanceMinor)
+        expect(mine.sharing).toMatchObject({ isHome: true, ledgers: [{ slug: c.me.slug }, { slug: c.other.slug }], totalBalanceMinor: mine.balanceMinor })
+        expect(mine.balanceMinor).not.toBe(whole.items[0].balanceAfterMinor)
         // Every route that may reach the other ledger.
         const across = [...READS, ...writeCases(world.own), ...ENDINGS].filter((k) => k.across)
         expect(across.length).toBeGreaterThan(8)

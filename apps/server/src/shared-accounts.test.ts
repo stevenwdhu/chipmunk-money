@@ -201,7 +201,7 @@ describe('sharing an account over HTTP', () => {
 })
 
 describe('GET /accounts/:id/sharing with a key limited to some ledgers', () => {
-  it('names a ledger the key can’t use without its count or its balance, and keeps the total', async () => {
+  it('names a ledger the key can’t use without its count or its balance, and totals the ledgers it can use', async () => {
     const w = await shared(setup(), ['personal', 'family', 'trip'])
     const url = `${w.base(w.personal)}/accounts/${w.visa}/sharing`
     const part = (slug: string, name: string, transactionCount: number | null, balanceMinor: number | null) => ({ slug, name, archived: false, transactionCount, balanceMinor })
@@ -219,7 +219,7 @@ describe('GET /accounts/:id/sharing with a key limited to some ledgers', () => {
     // A key for the home alone, and one for two of the three.
     const mine = await w.call('GET', url, undefined, await w.key('read', [w.personal]))
     expect(mine.status).toBe(200)
-    expect(mine.body).toEqual({ ...whole, members: [part('family', 'Family', null, null), part('trip', 'Trip', null, null)] })
+    expect(mine.body).toEqual({ ...whole, members: [part('family', 'Family', null, null), part('trip', 'Trip', null, null)], totalBalanceMinor: OPENING - 28_000 })
     const two = await w.call('GET', url, undefined, await w.key('read', [w.personal, w.family]))
     expect(two.body).toEqual({ ...whole, members: [whole.members[0], part('trip', 'Trip', null, null)] })
 
@@ -519,11 +519,11 @@ describe('GET /accounts/:id/transactions', () => {
       ])
       expect(items[0].split).toEqual({ keptMinor: 2_000, shares: [{ ledger: { slug: 'family', name: 'Family' }, amountMinor: 8_000 }] })
       expect(items[2]).toMatchObject({ payee: 'Daycare', category: 'Groceries' })
-      // Names only: no ids of the other ledger's categories or tags, and its record in full only where it's held.
+      // Names beside each row, and its record in full as its own ledger gives it.
       expect(Object.keys(items[2]).sort()).toEqual(
         ['amountMinor', 'balanceAfterMinor', 'category', 'categoryColor', 'currency', 'date', 'datetime', 'here', 'id', 'ledger', 'name', 'notes', 'origin', 'payee', 'payeeName', 'split', 'splitByCategory', 'status', 'tags', 'transaction', 'transfer', 'transferDiscountMinor', 'transferFeeMinor'].sort(),
       )
-      expect(items.map((t) => t.transaction?.id ?? null)).toEqual(items.map((t) => (t.here ? t.id : null)))
+      for (const t of items) expect(t.transaction).toEqual((await w.call('GET', `/ledgers/${t.ledger.slug}/transactions/${t.id}`, undefined, headers)).body)
       expect(res.body.nextCursor).toBeNull()
     }
     // In pages, and between dates.
@@ -539,30 +539,142 @@ describe('GET /accounts/:id/transactions', () => {
     expect(await w.call('GET', `${w.base(w.trip)}/accounts/${w.visa}/transactions`)).toMatchObject({ status: 404, message: 'Account not found' })
   })
 
-  it('is only for a key allowed in every ledger that has the account, which still sees the total and the names beside its part', async () => {
+  it('lists a key limited to some of the ledgers only their rows, with their total, and every account answer counts the same', async () => {
     const w = await shared(setup(), ['personal', 'family', 'trip'])
-    const cant = refused('This key can’t see every ledger that has Visa')
+    const hostel = await w.spend(w.trip, '2026-09-18', -5_000, 'Hostel')
+    const pay = await w.payment(w.personal, '2026-10-01', 10_000)
+    expect((await w.split(w.personal, pay, [{ ledger: 'family', amountMinor: 3_000 }, { ledger: 'trip', amountMinor: 1_000 }])).status).toBe(200)
+    const parts = w.parts() as Record<'personal' | 'family' | 'trip', number>
+    expect(parts).toEqual({ personal: OPENING - 28_000 + 6_000, family: -42_000 + 3_000, trip: -5_000 + 1_000 })
     const mine = await w.key('read', [w.personal])
     const two = await w.key('read', [w.personal, w.family])
-    expect(await w.call('GET', `${w.base(w.personal)}/accounts/${w.visa}/transactions`, undefined, mine)).toMatchObject(cant)
-    expect(await w.call('GET', `${w.base(w.family)}/accounts/${w.visa}/transactions`, undefined, two)).toMatchObject(cant)
-    expect((await w.call('GET', `${w.base(w.trip)}/accounts/${w.visa}/transactions`, undefined, await w.key('read', [w.personal, w.family, w.trip]))).status).toBe(200)
+    const rest = await w.key('read', [w.family, w.trip])
+    const list = (ctx: AppContext, headers: Headers, query = '') => w.call('GET', `${w.base(ctx)}/accounts/${w.visa}/transactions${query}`, undefined, headers)
+    const shareOf = async (ctx: AppContext) => ((await w.call('GET', `${w.base(ctx)}/transactions?accountId=${w.visa}&from=2026-10-01`)).body.items as Json[])[0].id as number
 
-    // Its part, the account's total and every ledger's name.
-    const a = await w.account(w.personal, mine)
-    expect(a).toMatchObject({
-      balanceMinor: OPENING - 28_000,
-      sharing: { isHome: true, totalBalanceMinor: OPENING - 70_000, ledgers: [{ slug: 'personal', name: 'Personal' }, { slug: 'family', name: 'Family' }, { slug: 'trip', name: 'Trip' }] },
-    })
+    // Fewer than two of the ledgers that have it: there's no list.
+    expect(await list(w.personal, mine)).toMatchObject(refused('This key can’t see every ledger that has Visa'))
+
+    // Personal and Family: nothing of Trip's row, and the balance is the two ledgers' parts.
+    for (const ctx of [w.personal, w.family]) {
+      const res = await list(ctx, two)
+      expect(res.status, res.message).toBe(200)
+      const items = res.body.items as Json[]
+      const total = parts.personal + parts.family
+      // The payment counts as what the two ledgers have of it: all of it less Trip's share.
+      expect(items.map((t) => [t.id, t.ledger.slug, t.here, t.amountMinor, t.balanceAfterMinor])).toEqual([
+        [pay, 'personal', ctx === w.personal, 10_000, total],
+        [w.p2, 'personal', ctx === w.personal, -8_000, total - 9_000],
+        [w.f2, 'family', ctx === w.family, -12_000, total - 1_000],
+        [w.f1, 'family', ctx === w.family, -30_000, total + 11_000],
+        [w.p1, 'personal', ctx === w.personal, -20_000, total + 41_000],
+      ])
+      expect(JSON.stringify(res.body)).not.toMatch(/Hostel/)
+      // A share is a ledger's name and an amount, as the payment's own record has it for this key.
+      expect(items[0].split).toEqual({ keptMinor: 6_000, shares: [{ ledger: { slug: 'family', name: 'Family' }, amountMinor: 3_000 }, { ledger: { slug: 'trip', name: 'Trip' }, amountMinor: 1_000 }] })
+      expect(items[0].transaction.split).toMatchObject({ part: 'payment', keptMinor: 6_000, shares: items[0].split.shares })
+      // Every row's record in full, as its own ledger gives it to this key.
+      for (const t of items) expect(t.transaction).toEqual((await w.call('GET', `/ledgers/${t.ledger.slug}/transactions/${t.id}`, undefined, two)).body)
+      // A page at a time: every listed row once, with the same balances.
+      const paged: Json[] = []
+      for (let cursor: string | null = null; ; ) {
+        const page: Json = (await list(ctx, two, `?limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`)).body
+        paged.push(...page.items)
+        cursor = page.nextCursor
+        if (!cursor) break
+      }
+      expect(paged).toEqual(items)
+      const september = (await list(ctx, two, '?from=2026-09-01&to=2026-09-30')).body.items as Json[]
+      expect(september).toEqual(items.filter((t) => t.date >= '2026-09-01' && t.date <= '2026-09-30'))
+    }
+
+    // Family and Trip: the payment is Personal's, so each one's share is listed as the row it holds.
+    const shares = { family: await shareOf(w.family), trip: await shareOf(w.trip) }
+    const theirs = (await list(w.family, rest)).body.items as Json[]
+    expect(theirs.map((t) => t.id).sort((a, b) => a - b)).toEqual([w.f1, w.f2, hostel, shares.family, shares.trip].sort((a, b) => a - b))
+    expect(theirs.map((t) => t.ledger.slug).sort()).toEqual(['family', 'family', 'family', 'trip', 'trip'])
+    expect(theirs[0].balanceAfterMinor).toBe(parts.family + parts.trip)
+    theirs.slice(1).forEach((t, i) => expect(t.balanceAfterMinor).toBe(theirs[i].balanceAfterMinor - theirs[i].amountMinor))
+    expect(theirs.every((t) => t.split === null && t.transaction.id === t.id)).toBe(true)
+    // Nothing of the payment itself, or of what Personal keeps of it.
+    expect(JSON.stringify(theirs)).not.toMatch(/10000|6000|"part":"(payment|given)"/)
+
+    // A key for every ledger that has it, and the app: every row, ending at the account's total.
+    const whole = parts.personal + parts.family + parts.trip
+    for (const headers of [await w.key('read', [w.personal, w.family, w.trip]), await w.key('read'), undefined]) {
+      const all = (await w.call('GET', `${w.base(w.trip)}/accounts/${w.visa}/transactions`, undefined, headers)).body.items as Json[]
+      expect(all.map((t) => [t.id, t.balanceAfterMinor])).toEqual([
+        [pay, whole],
+        [w.p2, whole - 10_000],
+        [hostel, whole - 2_000],
+        [w.f2, whole + 3_000],
+        [w.f1, whole + 15_000],
+        [w.p1, whole + 45_000],
+      ])
+      expect((await w.account(w.trip, headers)).sharing.totalBalanceMinor).toBe(whole)
+      expect((await w.call('GET', `${w.base(w.personal)}/accounts/${w.visa}/sharing`, undefined, headers)).body.totalBalanceMinor).toBe(whole)
+    }
+
+    // The account: its part, the total of the ledgers the key may use, and every ledger's name.
+    const names = [{ slug: 'personal', name: 'Personal' }, { slug: 'family', name: 'Family' }, { slug: 'trip', name: 'Trip' }]
+    for (const [headers, total] of [[two, parts.personal + parts.family], [mine, parts.personal]] as const) {
+      const one = await w.account(w.personal, headers)
+      expect(one).toMatchObject({ balanceMinor: parts.personal, sharing: { isHome: true, totalBalanceMinor: total, ledgers: names } })
+      const listed = ((await w.call('GET', `${w.base(w.personal)}/accounts`, undefined, headers)).body as Json[]).find((x) => x.id === w.visa)
+      expect(listed).toEqual(one)
+      const sharing = (await w.call('GET', `${w.base(w.personal)}/accounts/${w.visa}/sharing`, undefined, headers)).body
+      expect(sharing).toMatchObject({ home: { slug: 'personal', balanceMinor: parts.personal }, totalBalanceMinor: total })
+      expect(sharing.members).toEqual([
+        { slug: 'family', name: 'Family', archived: false, transactionCount: headers === two ? 3 : null, balanceMinor: headers === two ? parts.family : null },
+        { slug: 'trip', name: 'Trip', archived: false, transactionCount: null, balanceMinor: null },
+      ])
+    }
+    expect((await w.account(w.family, two)).sharing.totalBalanceMinor).toBe(parts.personal + parts.family)
+    expect((await w.account(w.family, rest)).sharing.totalBalanceMinor).toBe(parts.family + parts.trip)
+
     // Never another ledger's row: not in its lists, not by id, not in its reports or its export.
-    expect(await w.held(w.personal, mine)).toEqual([w.p1, w.p2])
-    for (const id of [w.f1, w.f2]) expect((await w.call('GET', `${w.base(w.personal)}/transactions/${id}`, undefined, mine)).status).toBe(404)
+    // Its own four: the two it spent, the payment and what the payment gives.
+    const own = await w.held(w.personal, mine)
+    expect(own.slice(0, 3)).toEqual([w.p1, w.p2, pay])
+    expect(own).toHaveLength(4)
+    for (const id of [w.f1, w.f2, hostel]) expect((await w.call('GET', `${w.base(w.personal)}/transactions/${id}`, undefined, mine)).status).toBe(404)
     const csv = (await w.call('GET', `${w.base(w.personal)}/export/transactions.csv`, undefined, mine)).body as string
     expect(csv).toContain('Shop')
     expect(csv).not.toMatch(/Daycare|,Grocer,/)
     const everywhere = await w.call('GET', `${w.base(w.personal)}/transactions?q=Daycare`, undefined, mine)
     expect(everywhere.body.items).toEqual([])
     expect((await w.call('GET', `${w.base(w.family)}/transactions`, undefined, mine)).status).toBe(403)
+  })
+})
+
+describe('changing a row of the all-ledgers list', () => {
+  it('refuses a key limited to one ledger every change of the other ledger’s row', async () => {
+    const w = await shared()
+    const mine = await w.key('write', [w.personal])
+    const there = `${w.base(w.family)}/transactions`
+    const here = `${w.base(w.personal)}/transactions`
+    const id = w.f2
+    expect((await w.call('DELETE', `${there}/${w.f1}`)).status).toBe(204)
+    const tries: Array<[string, string, unknown?]> = [
+      ['PATCH', `/${id}`, { notes: 'Mine now' }],
+      ['DELETE', `/${id}`],
+      ['POST', `/${w.f1}/restore`],
+      ['POST', `/${id}/accept-suggestion`],
+      ['POST', '/bulk', { ids: [id], delete: true }],
+      ['POST', '/bulk', { ids: [id], categoryId: null }],
+      ['POST', '/bulk', { ids: [id], addTags: ['mine'] }],
+      ['POST', '/bulk', { ids: [id], acceptSuggestions: true }],
+    ]
+    for (const [method, path, body] of tries) {
+      // Through Family, which the key can't use, and through Personal, which doesn't hold the row.
+      expect(await w.unchanged(() => w.call(method, `${there}${path}`, body, mine)), `${method} ${path} in Family`).toMatchObject({ status: 403 })
+      const res = await w.unchanged(() => w.call(method, `${here}${path}`, body, mine))
+      expect([404, 200], `${method} ${path} in Personal`).toContain(res.status)
+      if (res.status === 200) expect(res.body.updated).toBe(0)
+    }
+    expect(await w.unchanged(() => w.move(w.family, [id], 'personal', { headers: mine }))).toMatchObject({ status: 403 })
+    expect((await w.unchanged(() => w.move(w.personal, [id], 'family', { headers: mine }))).status).toBeGreaterThanOrEqual(400)
+    expect((await w.unchanged(() => w.move(w.personal, [w.p1], 'family', { headers: mine }))).status).toBe(403)
   })
 })
 
@@ -806,7 +918,9 @@ describe('the bank and a shared account over HTTP', () => {
       [ids[1], -5_500, 'cleared'],
     ])
     expect(w.parts()).toEqual({ personal: 0, family: -15_500 })
-    expect((await w.account(w.personal, mine)).sharing.totalBalanceMinor).toBe(-15_500)
+    // The key sees the total of the ledgers it may use: Personal's part.
+    expect((await w.account(w.personal, mine)).sharing.totalBalanceMinor).toBe(0)
+    expect((await w.account(w.personal)).sharing.totalBalanceMinor).toBe(-15_500)
     // Fetch history adds nothing twice, with the same key.
     expect((await sync(mine, true)).body).toMatchObject({ ok: true })
     expect((await w.held(w.family)).length + (await w.held(w.personal)).length).toBe(2)

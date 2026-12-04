@@ -428,7 +428,7 @@ describe('splitting a transaction into categories', () => {
     ])
     // The account's list of every ledger says it's split, and no more of it.
     add(w.family, w.visa, '2026-08-09', -500, 'Cafe', 'Dine out')
-    expect(listAccountTransactions(w.family, w.visa, {}, null).items.map((r) => [r.payee, r.category, r.splitByCategory])).toEqual([
+    expect(listAccountTransactions(w.family, w.ctxOf, w.visa, {}, null).items.map((r) => [r.payee, r.category, r.splitByCategory])).toEqual([
       ['Costco', 'Groceries', true],
       ['Cafe', 'Dine out', false],
     ])

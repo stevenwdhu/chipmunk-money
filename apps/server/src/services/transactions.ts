@@ -28,7 +28,7 @@ import type { bulkUpdateSchema, transactionCreateSchema, transactionDaysQuerySch
 import { HTTPException } from 'hono/http-exception'
 import { badRequest, notFound } from '../lib/http'
 import type { AccountTransactionRow, OtherSide, SplitShare } from './account-rows'
-import { currentParts, getAccount } from './accounts'
+import { currentParts, getAccount, usableTotal } from './accounts'
 import { diff, recordActivity, type ActivityActor } from './activity'
 import { COUNTABLE, IS_INCOME, IS_SPENDING } from './totals'
 import { listScope, positional, textLike } from './filters'
@@ -660,36 +660,45 @@ export function listTransactionDays(ctx: AppContext, q: z.output<typeof transact
 const CURSOR = /^p?\d{4}-\d{2}-\d{2}\|[012]\|[\d:T-]*\|\d{12}$/
 
 /**
- * A shared account's transactions in every ledger that has it, one page at a time, newest first as
+ * A shared account's transactions in the ledgers that have it, one page at a time, newest first as
  * the register lists them, from `from` to `to`: each with the ledger that holds it (`here` when it's
  * this one), its category by name and colour, its tags by name, a transfer's other account and the
- * ledger of its other side, this ledger's own rows in full (`transaction`), and the account's total
- * balance after it, so the list reads like the bank's statement and its newest row ends at the
- * account's total. A payment split between the ledgers is listed as the bank has it, with each other
- * ledger's share (`split`), and the rows its split adds aren't listed: they sum to zero, so the
- * running balance is the same. Nothing else of another ledger's: no ids of its categories, tags,
- * links or recurring items, and a transfer's other side only in a ledger the caller may use. Only
- * for a shared account (409 otherwise), and only for a caller allowed in every ledger that has it
- * (`allowed`, null for every ledger): 403 otherwise. Besides a bank switch's review, the one place
- * another ledger's rows reach a response.
+ * ledger of its other side, the record in full (`transaction`), and the account's balance after it,
+ * so the list reads like the bank's statement and its newest row ends at the account's total. A
+ * payment split between the ledgers is listed as the bank has it, with each other ledger's share
+ * (`split`), and the rows its split adds aren't listed: they sum to zero, so the running balance is
+ * the same. Only for a shared account (409 otherwise).
+ *
+ * Only the ledgers the caller may use (`allowed`, null for every ledger) reach the answer: their
+ * rows, and a balance that is their parts' total, with nothing listed or summed of another ledger's.
+ * Each record in full is read through its own ledger's context (ctxOf), so it is what that ledger's
+ * GET /transactions/{id} gives the caller, a transfer's other side only in a ledger it may use. A
+ * split payment's shares are named with their amounts whichever ledgers have them, as the payment's
+ * own record names them. Of a payment a ledger the caller can't use holds, the shares of the
+ * ledgers it may use are listed as rows of their own, and a listed payment counts in the balance
+ * for what those ledgers have of it. 403 for a caller that may use fewer than two of the ledgers
+ * that have the account. Besides a bank switch's review, the one place another ledger's rows reach
+ * a response.
  */
 export function listAccountTransactions(
   ctx: AppContext,
+  ctxOf: CtxOf,
   accountId: number,
   q: { from?: string; to?: string; limit?: number; cursor?: string },
   allowed: UsableLedgers,
 ): AccountTransactionPage {
   const { name } = getAccount(ctx, accountId)
   if (!ctx.accountWide.isShared(accountId)) throw new HTTPException(409, { message: `${name} isn’t shared, so all its transactions are in this ledger.` })
-  if (allowed && !ctx.accountWide.ledgers(accountId).every((l) => allowed.includes(l.ledgerId))) {
-    throw new HTTPException(403, { message: `This key can’t see every ledger that has ${name}` })
-  }
+  const mayUse = ctx.accountWide.ledgers(accountId).map((l) => !allowed || allowed.includes(l.ledgerId))
+  if (mayUse.filter(Boolean).length < 2) throw new HTTPException(403, { message: `This key can’t see every ledger that has ${name}` })
+  // Null when the caller may use every ledger that has the account: then nothing is left out.
+  const usable = mayUse.every(Boolean) ? null : allowed
   const limit = q.limit ?? 100
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) badRequest('Ask for 1 to 500 transactions at a time')
   if (q.cursor && !CURSOR.test(q.cursor)) badRequest('Invalid cursor')
-  const rows = ctx.accountWide.accountTransactions(accountId, { from: q.from, to: q.to, cursor: q.cursor, limit: limit + 1 })
+  const rows = ctx.accountWide.accountTransactions(accountId, { from: q.from, to: q.to, cursor: q.cursor, limit: limit + 1, usable })
   const page = rows.slice(0, limit)
-  const total = page.length ? currentParts(ctx, accountId).totalMinor : 0
+  const total = page.length ? usableTotal(currentParts(ctx, accountId), usable) : 0
   let after = 0
   const named = payeeNamerFor(ctx)
   // A transfer of this ledger is called by its other account. Another ledger's accounts aren't this one's to name.
@@ -704,7 +713,15 @@ export function listAccountTransactions(
     const shares = list.filter((s) => s.ledgerId !== s.holder.ledgerId).map((s) => ({ ledger: { slug: s.slug, name: s.name }, amountMinor: s.amountMinor }))
     return { keptMinor: r.amountMinor + given, shares }
   }
-  const held = new Map(getTransactions(ctx, page.flatMap((r) => (r.ledgerId === ctx.ledger.id ? [r.id] : []))).map((t) => [t.id, t]))
+  // What the usable ledgers have of a listed payment: its amount, and their split rows of it (all of them sum to zero).
+  const counted = (r: AccountTransactionRow) =>
+    r.amountMinor + (usable ? (splits.get(r.id) ?? []).reduce((sum, s) => (usable.includes(s.ledgerId) ? sum + s.amountMinor : sum), 0) : 0)
+  // Each record in full through its own ledger's context: one read per ledger, whatever the page holds.
+  const held = new Map<number, Transaction>()
+  for (const ledgerId of new Set(page.map((r) => r.ledgerId))) {
+    const there: AppContext = { ...(ledgerId === ctx.ledger.id ? ctx : ctxOf(ledgerId)), usable: allowed }
+    for (const t of getTransactions(there, page.flatMap((r) => (r.ledgerId === ledgerId ? [r.id] : [])))) held.set(t.id, t)
+  }
   const sides = new Map(ctx.accountWide.otherSides(page.flatMap((r) => (r.transferPairId ? [r.transferPairId] : []))).map((o) => [o.id, o]))
   // The other side's ledger and account, for a caller allowed in that ledger, which may not have this account.
   const transferOf = (r: AccountTransactionRow): AccountTransaction['transfer'] => {
@@ -717,11 +734,11 @@ export function listAccountTransactions(
     return null
   }
   const items = page.map((r, i) => {
-    // The account's total less everything listed above the row (newer, later the same day, or pending), in every ledger: for the
-    // first row, and for the first posted one under the pending ones, where a range of dates leaves rows out.
-    if (i === 0 || (page[i - 1]!.status === 'pending' && r.status !== 'pending')) after = total - ctx.accountWide.sumAfter(accountId, r.sortKey)
+    // The total less everything listed above the row (newer, later the same day, or pending), in the ledgers the caller may use:
+    // for the first row, and for the first posted one under the pending ones, where a range of dates leaves rows out.
+    if (i === 0 || (page[i - 1]!.status === 'pending' && r.status !== 'pending')) after = total - ctx.accountWide.sumAfter(accountId, r.sortKey, usable)
     const balanceAfterMinor = after
-    after -= r.amountMinor
+    after -= counted(r)
     return {
       id: r.id,
       ledger: { slug: r.ledgerSlug, name: r.ledgerName },
@@ -740,7 +757,7 @@ export function listAccountTransactions(
       splitByCategory: !!r.splitByCategory,
       tags: JSON.parse(r.tags) as string[],
       transfer: transferOf(r),
-      transaction: held.get(r.id) ?? null,
+      transaction: held.get(r.id)!,
       notes: r.notes,
       status: r.status,
       origin: r.origin,

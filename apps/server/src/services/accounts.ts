@@ -14,6 +14,7 @@ import {
 } from '@chipmunk/shared'
 import type { AccountFacts, Held } from './account-rows'
 import type { ActivityActor } from './activity'
+import type { UsableLedgers } from './bank/service'
 import type { AppContext, CtxOf } from './context'
 import { resolveInstitution } from './institutions'
 import { today } from './settings'
@@ -161,13 +162,22 @@ export function partsOf(
   return { totalMinor, parts: new Map(held.map((h) => [h.ledgerId, h.ledgerId === facts.openingLedgerId ? totalMinor - others : h.totalMinor])) }
 }
 
+/**
+ * A shared account's total as a caller is told it: of the ledgers it may use only (`usable`, null or
+ * left out for every ledger), their parts added up. What a response says of the account beyond this
+ * ledger's part goes through here.
+ */
+export function usableTotal(of: { totalMinor: number; parts: Map<string, number> }, usable: UsableLedgers | undefined): number {
+  return usable ? [...of.parts].reduce((sum, [ledgerId, part]) => (usable.includes(ledgerId) ? sum + part : sum), 0) : of.totalMinor
+}
+
 interface Shared {
   sharing: NonNullable<Account['sharing']>
   /** This ledger's part. */
   balanceMinor: number
 }
 
-/** This ledger's shared accounts among `ids`: how each is shared, and this ledger's part of it. */
+/** This ledger's shared accounts among `ids`: how each is shared, with its total in the ledgers the caller may use (ctx.usable), and this ledger's part of it. */
 function sharedAccounts(ctx: AppContext, ids: number[]): Map<number, Shared> {
   const wanted = new Set(ids)
   const out = new Map<number, Shared>()
@@ -176,16 +186,16 @@ function sharedAccounts(ctx: AppContext, ids: number[]): Map<number, Shared> {
     const ledgers = ctx.accountWide.ledgers(id)
     const home = ledgers.find((l) => l.isHome)!
     const opening = ledgers.find((l) => l.isOpening) ?? home
-    const { totalMinor, parts } = currentParts(ctx, id)
+    const now = currentParts(ctx, id)
     out.set(id, {
       sharing: {
         home: { slug: home.slug, name: home.name },
         isHome: home.ledgerId === ctx.ledger.id,
         opening: { slug: opening.slug, name: opening.name },
         ledgers: ledgers.map((l) => ({ slug: l.slug, name: l.name })),
-        totalBalanceMinor: totalMinor,
+        totalBalanceMinor: usableTotal(now, ctx.usable),
       },
-      balanceMinor: parts.get(ctx.ledger.id) ?? 0,
+      balanceMinor: now.parts.get(ctx.ledger.id) ?? 0,
     })
   }
   return out

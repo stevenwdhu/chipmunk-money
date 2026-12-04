@@ -53,7 +53,7 @@ function world(shareWith: Array<'family' | 'trip'>) {
     const items: AccountTransaction[] = []
     let count = 0
     for (let cursor: string | undefined; ; count++) {
-      const page = listAccountTransactions(ctx, w.visa, { ...q, cursor }, allowed)
+      const page = listAccountTransactions(ctx, w.ctxOf, w.visa, { ...q, cursor }, allowed)
       expect(accountTransactionPageSchema.parse(page)).toEqual(page)
       items.push(...page.items)
       if (!page.nextCursor) break
@@ -94,38 +94,54 @@ describe('the all-ledgers list of a shared account', () => {
         origin: 'manual',
       })
 
-      // The same list in Family, `here` the other way, and only Family's rows in full.
+      // Every row's record in full, as its own ledger gives it.
+      for (const t of items) expect(t.transaction).toEqual(getTransaction({ personal, family, trip: w.trip }[t.ledger.slug as 'personal'], t.id))
+      // The same list in Family, `here` the other way.
       const fromFamily = w.pages(family, { limit: 4 })
       expect(fromFamily.pages).toBe(2)
-      const besides = ({ transaction: _, ...t }: AccountTransaction) => t
-      expect(fromFamily.items.map(besides)).toEqual(items.map((t) => ({ ...besides(t), here: t.ledger.slug === 'family' })))
-      expect(fromFamily.items.filter((t) => t.transaction).map((t) => t.id)).toEqual(items.filter((t) => t.ledger.slug === 'family').map((t) => t.id))
+      expect(fromFamily.items).toEqual(items.map((t) => ({ ...t, here: t.ledger.slug === 'family' })))
 
       // Between dates, still the account's running balance: the rows after them taken off.
       const august = w.pages(personal, { from: '2026-08-01', to: '2026-08-31' }).items
       expect(august).toEqual(items.filter((t) => t.date >= '2026-08-01' && t.date <= '2026-08-31'))
 
-      expect(status(() => listAccountTransactions(personal, w.visa, { cursor: 'nope' }, null))).toEqual({ status: 400, message: 'Invalid cursor' })
+      expect(status(() => listAccountTransactions(personal, w.ctxOf, w.visa, { cursor: 'nope' }, null))).toEqual({ status: 400, message: 'Invalid cursor' })
       expectNoCrossLedgerReferences(w.storage)
     })
   }
 
-  it('is for a shared account, and for a caller allowed in every ledger that has it', () => {
+  it('is for a shared account, and for a caller allowed in two or more of the ledgers that have it', () => {
     const w = world(['family', 'trip'])
     const { personal, family, trip } = w
     const chequing = makeAccount(personal, 'Chequing')
-    expect(status(() => listAccountTransactions(personal, chequing, {}, null))).toEqual({
+    expect(status(() => listAccountTransactions(personal, w.ctxOf, chequing, {}, null))).toEqual({
       status: 409,
       message: 'Chequing isn’t shared, so all its transactions are in this ledger.',
     })
     const refused = { status: 403, message: 'This key can’t see every ledger that has Visa' }
-    expect(status(() => listAccountTransactions(personal, w.visa, {}, [personal.ledger.id]))).toEqual(refused)
-    expect(status(() => listAccountTransactions(family, w.visa, {}, [personal.ledger.id, family.ledger.id]))).toEqual(refused)
-    expect(listAccountTransactions(trip, w.visa, {}, [personal.ledger.id, family.ledger.id, trip.ledger.id]).items).toHaveLength(6)
+    expect(status(() => listAccountTransactions(personal, w.ctxOf, w.visa, {}, [personal.ledger.id]))).toEqual(refused)
+    expect(status(() => listAccountTransactions(personal, w.ctxOf, w.visa, {}, [personal.ledger.id, 'elsewhere']))).toEqual(refused)
+
+    // Two of the three: their rows only, a page at a time, each once, ending at the two ledgers' parts.
+    const some = [personal.ledger.id, family.ledger.id]
+    const { items, pages } = w.pages(family, { limit: 3 }, some)
+    expect(pages).toBe(2)
+    expect(items.map((t) => t.id)).toEqual([w.rows.books, w.rows.gas, w.rows.market, w.rows.cafe])
+    expect(items.map((t) => t.ledger.slug)).toEqual(['personal', 'family', 'family', 'personal'])
+    expect(JSON.stringify(items)).not.toMatch(/Shoes|[Tt]rip/)
+    expect(items[0]!.balanceAfterMinor).toBe(w.parts.parts.personal! + w.parts.parts.family!)
+    items.slice(1).forEach((t, i) => expect(t.balanceAfterMinor, `after ${t.payee}`).toBe(items[i]!.balanceAfterMinor - items[i]!.amountMinor))
+    for (const t of items) expect(t.transaction).toEqual(getTransaction(t.here ? family : personal, t.id))
+    // Between dates: Trip's rows after them aren't taken off either.
+    expect(w.pages(family, { to: '2026-08-05' }, some).items).toEqual(items.slice(1))
+    // The account's total goes by the same ledgers.
+    expect(getAccount({ ...family, usable: some }, w.visa).sharing!.totalBalanceMinor).toBe(items[0]!.balanceAfterMinor)
+    expect(getAccount(family, w.visa).sharing!.totalBalanceMinor).toBe(w.parts.totalMinor)
+    expect(listAccountTransactions(trip, w.ctxOf, w.visa, {}, [personal.ledger.id, family.ledger.id, trip.ledger.id]).items).toHaveLength(6)
 
     // A ledger that doesn't have the account doesn't find it.
     const two = world(['family'])
-    expect(status(() => listAccountTransactions(two.trip, two.visa, {}, null))).toEqual({ status: 404, message: 'Account not found' })
+    expect(status(() => listAccountTransactions(two.trip, two.ctxOf, two.visa, {}, null))).toEqual({ status: 404, message: 'Account not found' })
   })
 
   it('has this ledger’s rows in full, and every row’s category colour, tags and transfer', () => {
@@ -144,7 +160,7 @@ describe('the all-ledgers list of a shared account', () => {
 
     const items = w.pages(personal).items
     const of = (id: number) => items.find((t) => t.id === id)!
-    for (const t of items) expect(t.transaction).toEqual(t.here ? getTransaction(personal, t.id) : null)
+    for (const t of items) expect(t.transaction).toEqual(getTransaction(t.here ? personal : family, t.id))
     const { groups, categories } = listCategories(family)
     const groceries = categories.find((c) => c.name === 'Groceries')!
     expect(of(rows.market)).toMatchObject({ category: 'Groceries', categoryColor: groups.find((g) => g.id === groceries.groupId)!.color, tags: ['food', 'weekly'], transfer: null })

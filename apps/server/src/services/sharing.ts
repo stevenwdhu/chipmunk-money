@@ -6,7 +6,7 @@ import { ledgers as ledgersTable } from '../db/schema'
 import { badRequest } from '../lib/http'
 import type { AccountLedger } from './account-rows'
 import type { UsableLedgers } from './bank/service'
-import { balancesAt, currentParts, getAccount, requireHome, setBalance } from './accounts'
+import { balancesAt, currentParts, getAccount, requireHome, setBalance, usableTotal } from './accounts'
 import { recordActivity, type ActivityActor } from './activity'
 import type { AppContext, CtxOf } from './context'
 import { remapAccountRefs } from './custom-reports'
@@ -93,7 +93,7 @@ export function refuseWhileSharing(ctx: AppContext, then: string): void {
  * other ledger it's shared with, each with how many transactions it holds on it and its part of
  * the balance. An account that isn't shared, of any type, has no members. A caller limited to some
  * ledgers (`usable`, by id, or null for every ledger) gets a ledger it can't use by name only: its
- * count and its part are null. The total stays.
+ * count and its part are null, and the total is of the ledgers it may use.
  */
 export function getSharing(ctx: AppContext, accountId: number, usable: UsableLedgers = null): AccountSharing {
   const { ledgers, home } = inHome(ctx, accountId)
@@ -115,7 +115,7 @@ export function getSharing(ctx: AppContext, accountId: number, usable: UsableLed
     home: part(home),
     opening: { slug: opening.slug, name: opening.name },
     members: ledgers.filter((l) => !l.isHome).map(part),
-    totalBalanceMinor: totalMinor,
+    totalBalanceMinor: usableTotal({ totalMinor, parts }, usable),
   }
 }
 

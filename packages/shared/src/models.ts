@@ -64,7 +64,9 @@ export const accountSharingBlockSchema = z
     isHome: z.boolean().describe('Whether this ledger is the home.'),
     opening: ledgerRef.describe('The ledger whose balance on the account carries its opening balance and recorded balances.'),
     ledgers: z.array(ledgerRef).describe('Every ledger that has the account, the home first.'),
-    totalBalanceMinor: minor.describe('The account’s balance across every ledger that has it: for a synced account, the bank’s.'),
+    totalBalanceMinor: minor.describe(
+      'The account’s balance across every ledger that has it: for a synced account, the bank’s. For an API key limited to some ledgers, across the ledgers it can use only.',
+    ),
   })
   .describe('How the account is shared between ledgers, or null when only this ledger has it. Each ledger’s `balanceMinor` is what it holds of the account.')
 
@@ -113,7 +115,7 @@ export const accountSharingSchema = z
     home: ledgerPart,
     opening: ledgerRef,
     members: z.array(ledgerPart).describe('The other ledgers the account is shared with. Empty when it isn’t shared.'),
-    totalBalanceMinor: minor.describe('The sum of every ledger’s balance on the account.'),
+    totalBalanceMinor: minor.describe('The sum of every ledger’s balance on the account. For an API key limited to some ledgers, of the ledgers it can use only.'),
   })
   .meta({ id: 'AccountSharing' })
 export type AccountSharing = z.output<typeof accountSharingSchema>
@@ -649,7 +651,7 @@ export type AccountTransactionSplit = z.output<typeof accountTransactionSplitSch
 export const accountTransactionSchema = z
   .object({
     id,
-    ledger: ledgerRef.describe('The ledger that holds it. Only that ledger can edit it or move it.'),
+    ledger: ledgerRef.describe('The ledger that holds it: change it through that ledger’s routes.'),
     here: z.boolean().describe('This ledger holds it.'),
     date,
     datetime: z.string().nullable().describe('When it happened, when known: local time like `date`, on the same day (YYYY-MM-DDTHH:MM:SS).'),
@@ -676,19 +678,23 @@ export const accountTransactionSchema = z
       .describe(
         'For a side of a transfer, linked or waiting on an account you named: where the other side is. Both null for a key that can’t use the ledger the other side is in. Null when it isn’t a transfer.',
       ),
-    transaction: transactionSchema
-      .nullable()
-      .describe('The transaction in full, as GET /transactions/{id} gives it, when this ledger holds it (`here`). Null for another ledger’s.'),
+    transaction: transactionSchema.describe(
+      'The transaction in full, as GET /transactions/{id} gives it in the ledger that holds it (`ledger`): its ids are that ledger’s.',
+    ),
     notes: z.string().nullable(),
     status: z.enum(['cleared', 'pending']),
     origin: z.enum(['manual', 'import', 'sync']),
     split: accountTransactionSplitSchema
       .nullable()
-      .describe('How the payment is split between the ledgers, or null when it isn’t. The rows a split adds aren’t listed, since they sum to zero.'),
-    balanceAfterMinor: minor.describe('The account’s total balance after this transaction, every ledger’s rows counted, like a bank statement’s running balance.'),
+      .describe(
+        'How the payment is split between the ledgers, or null when it isn’t. The rows a split adds aren’t listed, since they sum to zero. An API key that can’t use the ledger that holds a payment gets the shares it can use as rows of their own.',
+      ),
+    balanceAfterMinor: minor.describe(
+      'The account’s total balance after this transaction, every ledger’s rows counted, like a bank statement’s running balance. For an API key limited to some ledgers, the balance of the ledgers it can use.',
+    ),
   })
   .meta({ id: 'AccountTransaction' })
-  .describe('A transaction of a shared account, in whichever ledger holds it.')
+  .describe('A transaction of a shared account, in whichever ledger holds it, of the ledgers the caller can use.')
 export type AccountTransaction = z.output<typeof accountTransactionSchema>
 
 export const accountTransactionPageSchema = z

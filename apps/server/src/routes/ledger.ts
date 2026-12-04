@@ -721,7 +721,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'read',
       summary: 'List accounts',
       description:
-        'Includes current balances. Archived accounts come last. An account shared between ledgers has `sharing`: its home, every ledger that has it and its total balance, and `balanceMinor` is what this ledger holds of it. In a ledger it’s shared with it has no opening balance, recorded balance, import mapping or bank link: those are its home’s.',
+        'Includes current balances. Archived accounts come last. An account shared between ledgers has `sharing`: its home, every ledger that has it and its total balance (for a key limited to some ledgers, the total of the ledgers it can use), and `balanceMinor` is what this ledger holds of it. In a ledger it’s shared with it has no opening balance, recorded balance, import mapping or bank link: those are its home’s.',
       response: z.array(accountSchema),
     },
     (c) => accounts.listAccounts(c.var.ctx),
@@ -1015,11 +1015,11 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'read',
       summary: 'List a shared account’s transactions in every ledger',
       description:
-        'Pending ones first, then newest first, from `from` to `to`, each with the ledger that holds it (`here`: this one), its category by name, and the account’s total balance after it, so the list reads like the bank’s statement. A payment split between the ledgers is listed once, with its shares. Only for a shared account (409 otherwise), from any ledger that has it. A key limited to some ledgers must be allowed in every ledger that has the account (403 otherwise). To change one another ledger holds, use that ledger’s routes, or move it here first.',
+        'Pending ones first, then newest first, from `from` to `to`, each with the ledger that holds it (`here`: this one), its category by name, the transaction in full as its own ledger gives it, and the account’s total balance after it, so the list reads like the bank’s statement. A payment split between the ledgers is listed once, with its shares. Only for a shared account (409 otherwise), from any ledger that has it. A key limited to some ledgers gets the transactions of the ledgers it can use, and balances that count those ledgers only. It must be allowed in at least two of the ledgers that have the account (403 otherwise). To change a transaction, use the routes of the ledger that holds it.',
       query: accountTransactionsQuerySchema,
       response: accountTransactionPageSchema,
     },
-    (c, { params, query }) => txs.listAccountTransactions(c.var.ctx, params.id, query, usableLedgers(c)),
+    (c, { params, query }) => txs.listAccountTransactions(c.var.ctx, storage.ctxOf, params.id, query, usableLedgers(c)),
   )
 
   // Categories & tags ----------------------------------------------------

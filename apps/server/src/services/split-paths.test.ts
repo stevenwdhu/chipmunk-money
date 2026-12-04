@@ -905,7 +905,7 @@ describe('the all-ledgers list', () => {
     const split = new Set(w.splitRows().map((r) => r.id))
     const items = []
     for (let cursor: string | undefined; ;) {
-      const page = listAccountTransactions(w.trip, w.visa, { limit: 2, cursor }, null)
+      const page = listAccountTransactions(w.trip, w.ctxOf, w.visa, { limit: 2, cursor }, null)
       items.push(...page.items)
       if (!page.nextCursor) break
       cursor = page.nextCursor
@@ -952,7 +952,7 @@ describe('the all-ledgers list', () => {
     ])
     expect(items[0]!.balanceAfterMinor).toBe(expectPartsSumToAccount(w.storage, w.visa).totalMinor)
     // From a page that starts after a payment's split rows were listed, the same balances.
-    const later = listAccountTransactions(w.trip, w.visa, { to: '2026-09-04' }, null)
+    const later = listAccountTransactions(w.trip, w.ctxOf, w.visa, { to: '2026-09-04' }, null)
     expect(later.items.map((t) => t.balanceAfterMinor)).toEqual([-40_000, -50_000, -40_000, -20_000])
     w.check()
   })

@@ -33,8 +33,9 @@ export interface AppContext {
    * the account's rows for a few users only: the bank code (bankRows, bankIds, holder, switchRows),
    * whose rows reach a response only in a switch's review, a CSV import's duplicate check
    * (importedRows), the all-ledgers list (accountTransactions), and a split payment's rows
-   * (splitRows), which splits.ts writes each through its holder's context. The review and the list
-   * show them only to a caller allowed in every ledger that has the account. Where a transfer's other
+   * (splitRows), which splits.ts writes each through its holder's context. The review shows them
+   * only to a caller allowed in every ledger that has the account, and the list reads only the rows
+   * of the ledgers its caller may use. Where a transfer's other
    * side in another ledger is (otherSides, pairedElsewhere), shown to a caller allowed there. And the two writes that
    * span two ledgers, bound to this ledger: a move's UPDATE of this ledger's rows (moveRows), and a
    * home change of an account this ledger is the home of (changeHome), the other ledger a context
