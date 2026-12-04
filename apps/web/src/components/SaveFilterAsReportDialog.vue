@@ -47,7 +47,7 @@ const label = computed(() => (props.range ? resolveRange(props.range, today.valu
 const keepInfo = computed(() => `Turn this on to always open the report with ${label.value}. Off, it opens with any range`)
 const LEFT_OUT = {
   needsReview: 'Needs review isn’t saved, as a report can’t filter by it',
-  notCounted: 'Not counted isn’t saved, as a report has only what’s counted',
+  notCounted: 'Excluded isn’t saved, as a report has only what counts',
   q: 'The search isn’t saved, as it’s too long',
   tooMany: 'The bar’s filters aren’t saved, as the report has as many conditions as it can hold',
 }

@@ -14,6 +14,7 @@ import {
   handEntered,
   isLegacy,
   saveFields,
+  totalsTag,
   selectable,
   sideTotal,
   sidesApart,
@@ -372,12 +373,13 @@ describe('what a save sends', () => {
   const CARD = 9
   const GROCERIES = 1
   const noFees = { transferFeeMinor: 0, transferDiscountMinor: 0 }
-  const form = { kind: 'expense' as const, categoryId: null, legacy: false, transferCategoryId: null, transferAccountId: null, notCounted: false, fees: {}, side: {} }
-  const expense = { categoryId: GROCERIES, transferPairId: null, transferAccountId: null, transferWaiting: false, notCounted: false }
-  const transfer = { categoryId: TRANSFER, transferPairId: 12, transferAccountId: 2, transferWaiting: false, notCounted: false }
+  const form = { kind: 'expense' as const, categoryId: null, legacy: false, transferCategoryId: null, transferAccountId: null, counting: undefined, fees: {}, side: {} }
+  const expense = { categoryId: GROCERIES, transferPairId: null, transferAccountId: null, transferWaiting: false, counting: 'category' as const }
+  const transfer = { categoryId: TRANSFER, transferPairId: 12, transferAccountId: 2, transferWaiting: false, counting: 'category' as const }
 
-  it('a new transfer: its other account, the category picked or none for the server’s own, its fees, and never Not counted', () => {
-    expect(saveFields({ ...form, kind: 'transfer', before: null, transferAccountId: 2, notCounted: true, fees: noFees })).toEqual({ transferAccountId: 2, categoryId: null, ...noFees })
+  it('a new transfer: its other account, the category picked or none for the server’s own, its fees, and Exclude from totals only across ledgers', () => {
+    expect(saveFields({ ...form, kind: 'transfer', before: null, transferAccountId: 2, fees: noFees })).toEqual({ transferAccountId: 2, categoryId: null, ...noFees })
+    expect(saveFields({ ...form, kind: 'transfer', before: null, transferAccountId: 2, counting: 'include', fees: noFees })).toEqual({ transferAccountId: 2, categoryId: null, ...noFees, counting: 'include' })
     expect(saveFields({ ...form, kind: 'transfer', before: null, transferAccountId: 2, transferCategoryId: CARD, fees: noFees, side: { transferPairId: 30 } })).toEqual({
       transferAccountId: 2,
       categoryId: CARD,
@@ -386,9 +388,9 @@ describe('what a save sends', () => {
     })
   })
 
-  it('a new expense or income: its category, no other account, and Not counted', () => {
-    expect(saveFields({ ...form, before: null, categoryId: GROCERIES, notCounted: true })).toEqual({ categoryId: GROCERIES, transferAccountId: null, notCounted: true })
-    expect(saveFields({ ...form, kind: 'income', before: null })).toEqual({ categoryId: null, transferAccountId: null, notCounted: false })
+  it('a new expense or income: its category, no other account, and how it counts', () => {
+    expect(saveFields({ ...form, before: null, categoryId: GROCERIES, counting: 'exclude' })).toEqual({ categoryId: GROCERIES, transferAccountId: null, counting: 'exclude' })
+    expect(saveFields({ ...form, kind: 'income', before: null, counting: 'category' })).toEqual({ categoryId: null, transferAccountId: null, counting: 'category' })
   })
 
   it('an entered transfer edited: only its fees, as its account and category are the ones it has', () => {
@@ -431,7 +433,7 @@ describe('what a save sends', () => {
   it('a legacy record untouched sends no category, so it keeps the transfer category it has', () => {
     const legacy = { ...expense, categoryId: TRANSFER }
     expect(saveFields({ ...form, before: legacy, legacy: true, categoryId: TRANSFER })).toEqual({})
-    expect(saveFields({ ...form, before: legacy, legacy: true, categoryId: TRANSFER, notCounted: true })).toEqual({ notCounted: true })
+    expect(saveFields({ ...form, before: legacy, legacy: true, categoryId: TRANSFER, counting: 'exclude' })).toEqual({ counting: 'exclude' })
     // Refiled, or linked to an account.
     expect(saveFields({ ...form, before: legacy, legacy: true, categoryId: GROCERIES })).toEqual({ categoryId: GROCERIES })
     expect(saveFields({ ...form, kind: 'transfer', before: legacy, legacy: true, transferAccountId: 2 })).toEqual({ transferAccountId: 2 })
@@ -445,11 +447,17 @@ describe('what a save sends', () => {
     expect(saveFields({ ...form, before: marked })).toEqual({ categoryId: null })
   })
 
-  it('Not counted goes only for an expense or income, and only when it changed', () => {
-    expect(saveFields({ ...form, before: expense, categoryId: GROCERIES, notCounted: true })).toEqual({ categoryId: GROCERIES, notCounted: true })
-    expect(saveFields({ ...form, before: { ...expense, notCounted: true }, categoryId: GROCERIES, notCounted: true })).toEqual({ categoryId: GROCERIES })
-    expect(saveFields({ ...form, before: { ...expense, notCounted: true }, categoryId: GROCERIES })).toEqual({ categoryId: GROCERIES, notCounted: false })
-    expect(saveFields({ ...form, kind: 'transfer', before: transfer, transferAccountId: 2, notCounted: true })).toEqual({})
+  it('Exclude from totals goes when it changed, or the record becomes or stops being a transfer, and never with no switch', () => {
+    expect(saveFields({ ...form, before: expense, categoryId: GROCERIES, counting: 'exclude' })).toEqual({ categoryId: GROCERIES, counting: 'exclude' })
+    expect(saveFields({ ...form, before: { ...expense, counting: 'exclude' }, categoryId: GROCERIES, counting: 'exclude' })).toEqual({ categoryId: GROCERIES })
+    expect(saveFields({ ...form, before: { ...expense, counting: 'include' }, categoryId: GROCERIES, counting: 'category' })).toEqual({ categoryId: GROCERIES, counting: 'category' })
+    // A transfer across ledgers: this side's own.
+    expect(saveFields({ ...form, kind: 'transfer', before: transfer, transferAccountId: 2, counting: 'include' })).toEqual({ counting: 'include' })
+    expect(saveFields({ ...form, kind: 'transfer', before: transfer, transferAccountId: 2, counting: 'category' })).toEqual({})
+    // A transfer inside the ledger has no switch.
+    expect(saveFields({ ...form, kind: 'transfer', before: { ...expense, counting: 'exclude' }, transferAccountId: 2 })).toEqual({ transferAccountId: 2 })
+    // Ended, the form's switch follows its category again (a hand choice on a transfer side doesn't carry over), and says so.
+    expect(saveFields({ ...form, before: { ...transfer, counting: 'include' }, categoryId: GROCERIES, counting: 'category' })).toEqual({ categoryId: GROCERIES, transferPairId: null, counting: 'category' })
   })
 
   it('one split into categories leaves its category to its parts', () => {
@@ -526,5 +534,44 @@ describe('a transfer whose other side another ledger holds', () => {
       done: 'No longer a transfer. The record in Joint · Family stays there and counts again.',
     })
     expect(deleteWords(linked)).toEqual({ button: 'Delete this record', done: 'Record deleted. Its other side stays in Family and counts again there.' })
+  })
+})
+
+describe('the totals tag of a row', () => {
+  const cats = new Map([
+    [1, { kind: 'expense' as const, excludeFromTotals: false }],
+    [2, { kind: 'expense' as const, excludeFromTotals: true }],
+    [3, { kind: 'income' as const, excludeFromTotals: true }],
+    [7, { kind: 'transfer' as const, excludeFromTotals: true }],
+    [8, { kind: 'transfer' as const, excludeFromTotals: false }],
+  ])
+  const of = (id: number) => cats.get(id)
+  const tx = { counting: 'category' as const, counted: true, categoryId: 1, parts: null, transferPairId: null, transferAccountId: null }
+  const part = (categoryId: number | null) => ({ categoryId, amountMinor: -100, note: null })
+
+  it('is Excluded when set by hand, or by an expense or income category with the switch on', () => {
+    expect(totalsTag(tx, of)).toBe(null)
+    expect(totalsTag({ ...tx, counting: 'exclude', counted: false }, of)).toBe('Excluded')
+    expect(totalsTag({ ...tx, categoryId: 2, counted: false }, of)).toBe('Excluded')
+    expect(totalsTag({ ...tx, categoryId: 3, counted: false }, of)).toBe('Excluded')
+    // Set to count, it has none.
+    expect(totalsTag({ ...tx, categoryId: 2, counting: 'include' }, of)).toBe(null)
+    expect(totalsTag({ ...tx, categoryId: null }, of)).toBe(null)
+  })
+
+  it('a split into categories is Excluded only when every part is', () => {
+    expect(totalsTag({ ...tx, categoryId: 2, parts: [part(2), part(3)], counted: false }, of)).toBe('Excluded')
+    expect(totalsTag({ ...tx, categoryId: 2, parts: [part(2), part(1)] }, of)).toBe(null)
+    expect(totalsTag({ ...tx, categoryId: 2, parts: [part(2), part(null)] }, of)).toBe(null)
+  })
+
+  it('is Counted on a transfer side that counts, and none on one that doesn’t', () => {
+    const side = { ...tx, categoryId: 8, transferPairId: 12, transferAccountId: 2 }
+    expect(totalsTag(side, of)).toBe('Counted')
+    expect(totalsTag({ ...side, categoryId: 7, counted: false }, of)).toBe(null)
+    expect(totalsTag({ ...side, categoryId: null, counting: 'include' }, of)).toBe('Counted')
+    expect(totalsTag({ ...side, counting: 'exclude', counted: false }, of)).toBe('Excluded')
+    // One with no other side in a transfer category whose switch is off.
+    expect(totalsTag({ ...tx, categoryId: 8 }, of)).toBe('Counted')
   })
 })

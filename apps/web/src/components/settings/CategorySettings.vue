@@ -394,6 +394,13 @@ function labelSaved(l: Label) {
             <span v-for="l in labelsOf(c)" :key="l.id" class="inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 text-[11px] text-muted-foreground">
               <span class="size-1.5 rounded-full" :style="{ background: l.color }" />{{ l.name }}
             </span>
+            <!-- Exclude from totals set apart from its kind's default. -->
+            <span
+              v-if="c.excludeFromTotals !== (c.kind === 'transfer')"
+              class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground"
+              :title="c.excludeFromTotals ? 'Excluded from totals' : 'Counts in totals'"
+              >{{ c.excludeFromTotals ? 'Excluded' : 'Counts' }}</span
+            >
           </div>
           <Badge v-if="c.kind !== 'expense'" variant="secondary">{{ KIND_LABELS[c.kind] }}</Badge>
           <Badge v-if="!shared && c.archived" variant="outline">Archived</Badge>

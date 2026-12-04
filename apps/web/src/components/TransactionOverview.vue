@@ -12,13 +12,13 @@ import MoveToMenu from '@/components/sharing/MoveToMenu.vue'
 import TransactionLinks from '@/components/TransactionLinks.vue'
 import TransferSum from '@/components/TransferSum.vue'
 import { Button } from '@/components/ui/button'
-import { useAccounts, useInvalidateAll, useLedgers, useShownCategory, useTransaction, useTransactionMutations, useTransferAccountName } from '@/composables/queries'
+import { useAccounts, useCategories, useInvalidateAll, useLedgers, useShownCategory, useTransaction, useTransactionMutations, useTransferAccountName } from '@/composables/queries'
 import { errorMessage } from '@/lib/api'
 import { currentLedger, useLedger } from '@/lib/ledger'
 import { billCount, couldBePaidBack, couldBeRefund, linkedAcross } from '@/lib/links'
 import { payeeOf, titleOf } from '@/lib/payee'
 import { MOVE_SPLIT, SHARES_OVER, splitHeading, splitLock, splitTitle } from '@/lib/sharing'
-import { deleteWords, feeLines, namesAccount } from '@/lib/transfer'
+import { deleteWords, feeLines, namesAccount, totalsTag, TOTALS_TITLE } from '@/lib/transfer'
 import { useUiStore } from '@/stores/ui'
 
 /**
@@ -40,6 +40,8 @@ const { current: ledger } = useLedgers()
 // As it is now: the copy the list had, until it's read again after each change (an accept, a link, a save elsewhere).
 const live = useTransaction(() => props.transaction.id)
 const tx = computed(() => (live.data.value?.id === props.transaction.id ? live.data.value : props.transaction))
+const { byId: categories } = useCategories()
+const totals = computed(() => totalsTag(tx.value, (id) => categories.value.get(id)))
 
 const title = computed(() => splitTitle(tx.value) ?? titleOf(tx.value))
 /** Its payee as sent, when it shows as something else. */
@@ -136,13 +138,13 @@ async function remove() {
         <MoneyText :amount="tx.amountMinor" class="text-xl font-semibold" />
       </div>
       <p v-if="sent" class="text-sm break-words text-muted-foreground">{{ sent }}</p>
-      <div v-if="tx.status === 'pending' || tx.notCounted" class="flex flex-wrap gap-1.5">
+      <div v-if="tx.status === 'pending' || totals" class="flex flex-wrap gap-1.5">
         <span v-if="tx.status === 'pending'" class="rounded-full border px-1.5 text-[11px] text-muted-foreground">Pending</span>
-        <span v-if="tx.notCounted" class="rounded-full border px-1.5 text-[11px] text-muted-foreground">Not counted</span>
+        <span v-if="totals" class="rounded-full border px-1.5 text-[11px] text-muted-foreground" :title="TOTALS_TITLE[totals]">{{ totals }}</span>
       </div>
     </div>
 
-    <!-- The app marked it as half of a transfer: no category and not counted until it's decided, as in the form. -->
+    <!-- The app marked it as half of a transfer: no category and left out of totals until it's decided, as in the form. -->
     <div v-if="tx.transferHint" class="grid gap-2 rounded-md border bg-muted/30 px-3 py-2 text-sm">
       <p class="font-medium">Looks like a transfer</p>
       <p class="text-xs text-muted-foreground">It isn’t counted until you decide. Link it to the account on its other side, pick a category, or say it’s not a transfer.</p>

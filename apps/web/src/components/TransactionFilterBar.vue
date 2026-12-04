@@ -79,9 +79,10 @@ function toggleReview() {
       size="sm"
       class="h-9"
       :aria-pressed="f.notCounted.value"
+      title="Excluded from totals by hand or by category"
       @click="f.setQuery({ notCounted: f.notCounted.value ? undefined : '1' })"
     >
-      <EyeOff />Not counted
+      <EyeOff />Excluded
     </Button>
     <span v-if="tagName" class="inline-flex h-9 items-center gap-1 rounded-md border pl-2 text-sm">
       <Tag class="size-3.5" />#{{ tagName }}

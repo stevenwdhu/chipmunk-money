@@ -259,6 +259,8 @@ export function toListRow(row: AccountTransaction, accountId: number): ListRow {
     transferFeeMinor: row.transferFeeMinor,
     transferDiscountMinor: row.transferDiscountMinor,
     notCounted: false,
+    counting: 'category',
+    counted: false,
     transferHint: false,
     links: [],
     bankCategory: null,

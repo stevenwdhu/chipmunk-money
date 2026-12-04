@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowR
 import { watchDebounced } from '@vueuse/core'
 import { toast } from 'vue-sonner'
 import { ArrowDown, ArrowUpDown, Loader2, Sparkles, Trash2 } from '@lucide/vue'
-import { formatMoney, parseMoney, recurringLabel, TRANSFER_PAYEE, type CategorySuggestion, type Transaction } from '@chipmunk/shared'
+import { formatMoney, parseMoney, recurringLabel, TRANSFER_PAYEE, type CategorySuggestion, type Counting, type Transaction } from '@chipmunk/shared'
 import FilterOutOfReport from '@/components/FilterOutOfReport.vue'
 import AccountSelect from '@/components/AccountSelect.vue'
 import BankDataDialog from '@/components/BankDataDialog.vue'
@@ -206,8 +206,8 @@ const name = ref('')
 const categoryId = ref<number | null>(null)
 /** The transfer category you picked for a transfer. Null: the one it has, or the one the server gives it. */
 const transferCategory = ref<number | null>(null)
-/** Kept out of spending and income: an expense's or an income's switch. */
-const notCounted = ref(false)
+/** Exclude from totals as stored: `category` follows the category's switch, `exclude` and `include` are set by hand. */
+const counting = ref<Counting>('category')
 const accountId = ref<number | null>(null)
 /** A transfer's other account. */
 const transferAccountId = ref<number | null>(null)
@@ -270,7 +270,7 @@ function reset(keep = false) {
     name.value = tx.name ?? ''
     // A transfer's category is a transfer one, which an expense or income can't have: as one, it starts with none.
     categoryId.value = transfer ? null : tx.categoryId
-    notCounted.value = tx.notCounted
+    counting.value = tx.counting
     accountId.value = tx.accountId
     date.value = tx.date
     time.value = tx.datetime?.slice(11, 16) ?? ''
@@ -298,7 +298,7 @@ function reset(keep = false) {
     payee.value = d.payee ?? ''
     name.value = ''
     categoryId.value = d.categoryId ?? null
-    notCounted.value = false
+    counting.value = 'category'
     tags.value = []
     notes.value = ''
     parts.value = null
@@ -319,7 +319,7 @@ function reset(keep = false) {
 
 /** The fields, to tell whether you changed anything since it opened. */
 const fields = () =>
-  JSON.stringify([kind.value, amountText.value, payee.value, name.value, categoryId.value, accountId.value, transferAccountId.value, transferCategory.value, date.value, time.value, tags.value, notes.value, parts.value, kind.value === 'transfer' && direction.value, feeText, chosen.value, notCounted.value])
+  JSON.stringify([kind.value, amountText.value, payee.value, name.value, categoryId.value, accountId.value, transferAccountId.value, transferCategory.value, date.value, time.value, tags.value, notes.value, parts.value, kind.value === 'transfer' && direction.value, feeText, chosen.value, counting.value])
 const initial = ref('')
 /** A transfer's amount, fees, discounts and direction, to tell whether you changed one: only then must its two sides balance to save. */
 const moneyFields = () => JSON.stringify([amountText.value, feeText, direction.value])
@@ -631,6 +631,35 @@ const transferCategoryId = computed(() => {
   const kept = bondedCategory((id) => categoriesById.value.get(id ?? -1)?.kind, editing.value?.categoryId ?? null, other)
   return kept ?? defaultTransferCategory(categories.value, accountOf(ownIn.value ? accountId.value : transferAccountId.value)?.type)
 })
+// Exclude from totals: one switch that shows whether it's left out, and stores whether that's its category's say or yours.
+/** A transfer with a record in another ledger: its side can count in this ledger. */
+const acrossLedgers = computed(() => kind.value === 'transfer' && (!!otherLedger.value || (keeps.value && !!editing.value?.transferLedger)))
+/** It has the switch: an expense, an income, or a transfer across ledgers. Never a share of a split payment, which never counts. */
+const hasSwitch = computed(() => !splitRow.value && (kind.value !== 'transfer' || acrossLedgers.value))
+const categoryOf = (id: number | null) => (id === null ? undefined : categoriesById.value.get(id))
+/** A transfer's category as saving leaves it: a kept side with none picked keeps its own, which may not be a transfer one. */
+const sideCategory = computed(() => {
+  const c = categoryOf(keeps.value && transferCategory.value === null ? (editing.value?.categoryId ?? null) : transferCategoryId.value)
+  return c?.kind === 'transfer' ? c : undefined
+})
+/** What its category says: its switch, every part's for one split into categories. A transfer in no transfer category takes the transfer default, left out. */
+const categoryExcludes = computed(() => {
+  if (kind.value === 'transfer') return sideCategory.value?.excludeFromTotals ?? true
+  if (parts.value) return parts.value.every((p) => !!categoryOf(p.categoryId)?.excludeFromTotals)
+  return !!categoryOf(categoryId.value)?.excludeFromTotals
+})
+const excluded = computed(() => counting.value === 'exclude' || (counting.value === 'category' && categoryExcludes.value))
+/** Turned to differ from its category, it's set by hand. Turned back to match, it follows the category again. */
+const setExcluded = (on: boolean) => (counting.value = on === categoryExcludes.value ? 'category' : on ? 'exclude' : 'include')
+const countingNote = computed(() => {
+  if (counting.value !== 'category') return 'Set by hand'
+  if (kind.value !== 'transfer' && parts.value) return 'Each part follows its category'
+  if (kind.value === 'transfer' && !sideCategory.value) return 'Follows the transfer default, which is excluded'
+  const c = kind.value === 'transfer' ? sideCategory.value : categoryOf(categoryId.value)
+  return c ? `Follows its category, ${c.name}${categoryExcludes.value ? ', which is excluded' : ''}` : 'Follows its category'
+})
+const countsAs = computed(() => (acrossLedgers.value && !excluded.value ? `Counts as ${ownIn.value ? 'income' : 'spending'} in this ledger` : null))
+
 /** Filed under a transfer category with no other account, from before a transfer needed one. It can stay so. */
 const legacy = computed(() => !!editing.value && isLegacy(editing.value, categoriesById.value.get(editing.value.categoryId ?? -1)))
 const legacyKept = computed(() => legacy.value && kind.value !== 'transfer' && !parts.value && categoryId.value === editing.value?.categoryId)
@@ -649,6 +678,8 @@ function setKind(k: Kind) {
     amountText.value = asText(Math.abs(editing.value!.amountMinor))
     overwrite.value = false
   }
+  // A hand choice on a transfer side means something else on an expense or income: it follows its category again, as the server does (R18).
+  if ((k === 'transfer') !== (kind.value === 'transfer')) counting.value = 'category'
   kind.value = k
 }
 
@@ -798,7 +829,7 @@ async function save(addAnother = false): Promise<boolean> {
     } catch {
       // ignore
     }
-    // The type, the category, the other account and Not counted, as the server takes them (lib/transfer.ts).
+    // The type, the category, the other account and Exclude from totals, as the server takes them (lib/transfer.ts).
     const sent = (before: Transaction | null) =>
       saveFields({
         kind: kind.value,
@@ -808,7 +839,7 @@ async function save(addAnother = false): Promise<boolean> {
         legacy: legacy.value,
         transferCategoryId: transferCategory.value,
         transferAccountId: transferAccountId.value,
-        notCounted: notCounted.value,
+        counting: hasSwitch.value ? counting.value : undefined,
         // An update sends only the fees and discounts that changed (lib/transfer.ts).
         // Another record chosen takes the other side's as typed, not only what differs from the one it had.
         fees: before ? moneyChanged(feeFields(), before, side.transferPairId ? null : keptPair.value) : feeFields(),
@@ -927,7 +958,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
         <template v-if="splitRow">Its name, notes and tags are yours to change, and its category to another transfer category.</template>
       </p>
     </div>
-    <!-- The app marked it as half of a transfer: no category and not counted until it's decided, here or by a category. -->
+    <!-- The app marked it as half of a transfer: no category and left out of totals until it's decided, here or by a category. -->
     <div v-if="editing?.transferHint && kind !== 'transfer'" class="grid gap-2 rounded-md border bg-muted/30 px-3 py-2 text-sm">
       <p class="font-medium">Looks like a transfer</p>
       <p class="text-xs text-muted-foreground">It isn’t counted until you decide. Link it to the account on its other side, pick a category, or say it’s not a transfer.</p>
@@ -1083,13 +1114,18 @@ const kinds: Array<{ value: Kind; label: string }> = [
       <p v-if="legacyKept" class="text-xs text-amber-700 dark:text-amber-400">Filed under a transfer category with no other account. Link it to an account or pick another category.</p>
       <p v-if="editing?.bankCategory" class="text-xs text-muted-foreground">Your bank’s category: {{ editing.bankCategory }}</p>
     </div>
-    <div v-if="kind !== 'transfer' && !splitRow" class="grid gap-1">
+    <div v-if="hasSwitch" class="grid gap-1">
       <div class="flex items-center gap-2">
-        <Switch id="tx-not-counted" v-model="notCounted" />
-        <Label for="tx-not-counted">Not counted</Label>
+        <Switch id="tx-exclude" :model-value="excluded" @update:model-value="setExcluded" />
+        <Label for="tx-exclude">Exclude from totals</Label>
       </div>
-      <p class="text-xs text-muted-foreground">Keeps this record out of spending and income</p>
+      <p class="text-xs text-muted-foreground">
+        {{ countingNote }}
+        <button v-if="counting !== 'category'" type="button" class="ml-1 text-primary underline-offset-4 hover:underline" @click="counting = 'category'">Follow category</button>
+      </p>
+      <p v-if="countsAs" class="text-xs text-muted-foreground">{{ countsAs }}</p>
     </div>
+    <p v-else-if="kind === 'transfer' && otherAccount && !splitRow" class="text-xs text-muted-foreground">A transfer inside one ledger never counts, as its two sides cancel.</p>
 
     <div v-if="kind !== 'transfer'" class="grid min-w-0 gap-1.5">
       <Label for="tx-account">Account</Label>

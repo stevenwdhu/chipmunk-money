@@ -9,13 +9,13 @@ import LedgerMark from '@/components/ledger/LedgerMark.vue'
 import LinkBadge from '@/components/LinkBadge.vue'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
-import { feeLines, feeNote, namesAccount, NOT_SELECTABLE, selectable, transferAmount } from '@/lib/transfer'
+import { feeLines, feeNote, namesAccount, NOT_SELECTABLE, selectable, totalsTag, TOTALS_TITLE, transferAmount } from '@/lib/transfer'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import TransferSum from '@/components/TransferSum.vue'
 import { categoryAcross, heldElsewhere, lookOnly, sharesAcross, sharesFor, SHARES_OVER, splitTitle, transferAcross, type ListRow } from '@/lib/sharing'
 import MoneyText from '@/components/MoneyText.vue'
 import { Checkbox } from '@/components/ui/checkbox'
-import { useAccounts, useLedgers, useShownCategory, useTransferAccountName } from '@/composables/queries'
+import { useAccounts, useCategories, useLedgers, useShownCategory, useTransferAccountName } from '@/composables/queries'
 import { shortDate } from '@/lib/format'
 import { useUiStore } from '@/stores/ui'
 
@@ -47,6 +47,9 @@ const tap = () =>
   !props.selecting ? emit('open', props.tx) : canSelect.value ? emit('toggle', props.tx) : toast(notSelectable.value, { id: 'not-selectable' })
 
 const { byId: accounts } = useAccounts()
+/** The categories of the ledger that holds it (the LedgerScope it's in), for its totals tag. */
+const { byId: categories } = useCategories()
+const totals = computed(() => totalsTag(props.tx, (id) => categories.value.get(id)))
 const shownCategory = useShownCategory()
 const ledgers = useLedgers()
 /** All ledgers: the row as that list has it, and the ledger that holds it. */
@@ -122,7 +125,7 @@ const meta = computed(() => {
           <span :class="['truncate text-sm font-medium', tx.split?.part === 'given' && 'text-muted-foreground']">{{ title }}</span>
           <span v-if="tx.split?.part === 'payment'" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">Split between ledgers</span>
           <span v-if="tx.status === 'pending'" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">Pending</span>
-          <span v-if="tx.notCounted" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">Not counted</span>
+          <span v-if="totals" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground" :title="TOTALS_TITLE[totals]">{{ totals }}</span>
           <LinkBadge :tx="tx" />
           <Repeat v-if="tx.recurringItemId" class="size-3 shrink-0 text-muted-foreground" aria-label="Recurring" />
         </div>

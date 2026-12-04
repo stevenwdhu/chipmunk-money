@@ -76,8 +76,8 @@ const labelRows = computed(() => {
   return { ofIncome, rows }
 })
 const key = (c: CategoryAmount) => c.categoryId ?? 'none'
-/** Why an amount isn't counted, said small after its name. A transfer's category, and "Looks like a transfer", say it already. */
-const LEFT_OUT: Record<LeftOutReason, string | null> = { transfer: null, notCounted: 'Not counted', transferHint: null }
+/** Why an amount is left out, said small after its name. A transfer's category, and "Looks like a transfer", say it already. */
+const LEFT_OUT: Record<LeftOutReason, string | null> = { transfer: null, notCounted: 'Excluded', category: 'Excluded category', transferHint: null }
 const isActive = (c: CategoryAmount) => !!props.activeCategories?.includes(key(c))
 </script>
 
@@ -200,9 +200,9 @@ const isActive = (c: CategoryAmount) => !!props.activeCategories?.includes(key(c
           </div>
         </section>
 
-        <!-- What isn't counted: transfers, records marked Not counted, and ones that look like a transfer. The same category can be under more than one. -->
-        <section v-if="s.excluded.categories.length" class="border-t px-2 py-2" aria-label="Transfers and what’s not counted">
-          <div class="px-2 py-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">Transfers and what’s not counted</div>
+        <!-- What's left out: transfers, what's excluded from totals by hand or by its category, and what looks like a transfer. The same category can be under more than one. -->
+        <section v-if="s.excluded.categories.length" class="border-t px-2 py-2" aria-label="Transfers and what’s excluded">
+          <div class="px-2 py-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">Transfers and what’s excluded</div>
           <component
             :is="c.categoryId ? 'button' : 'div'"
             v-for="c in s.excluded.categories"

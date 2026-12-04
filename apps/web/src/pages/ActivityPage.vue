@@ -87,7 +87,9 @@ function toggle(id: number) {
   open.value = next
 }
 
-const HIDDEN = new Set(['id', 'createdAt', 'updatedAt', 'payeeKey', 'sort', 'importMapping', 'transactionCount', 'payloadsCleared'])
+const HIDDEN = new Set(['id', 'createdAt', 'updatedAt', 'payeeKey', 'sort', 'importMapping', 'transactionCount', 'payloadsCleared', 'counted'])
+/** Left out of the details. `notCounted` only where `counting` says the same: an entry from before has `notCounted` alone. */
+const hidden = (k: string, rec: Record<string, unknown> | undefined) => HIDDEN.has(k) || (k === 'notCounted' && !!rec && 'counting' in rec)
 const LABELS: Record<string, string> = {
   accountId: 'Account',
   categoryId: 'Category',
@@ -102,7 +104,9 @@ const LABELS: Record<string, string> = {
   recurringItemId: 'Recurring item',
   externalId: 'External id',
   isIncome: 'Income',
-  excludeFromTotals: 'Transfer category',
+  excludeFromTotals: 'Exclude from totals',
+  counting: 'Totals',
+  notCounted: 'Excluded by hand',
   transferHint: 'Looks like a transfer',
   pattern: 'Text',
 }
@@ -169,6 +173,7 @@ function show(key: string, v: unknown, a: Activity): string {
     if (key === 'splits' && Array.isArray(v)) return String(v.length)
   }
   if (key === 'tags' && Array.isArray(v)) return v.length ? v.map((t) => `#${(t as { name: string }).name ?? t}`).join(' ') : '—'
+  if (key === 'counting') return ({ category: 'Follows its category', exclude: 'Excluded by hand', include: 'Counted by hand' } as Record<string, string>)[String(v)] ?? String(v)
   if (key === 'categoryConfidence' && typeof v === 'number') return `${Math.round(v * 100)}%`
   if (typeof v === 'boolean') return v ? 'Yes' : 'No'
   if (typeof v === 'object') return JSON.stringify(v)
@@ -190,13 +195,13 @@ function details(a: Activity): Detail[] {
     return f.slice(0, 50).map((x, i) => ({
       heading: `Transaction #${x.id}`,
       rows: Object.keys(x)
-        .filter((k) => !HIDDEN.has(k))
+        .filter((k) => !hidden(k, x))
         .map((k) => ({ key: label(k, a), before: show(k, b[i]?.[k], a), after: show(k, x[k], a) })),
     }))
   }
   if (isRecord(before) && isRecord(after) && aboutSharing(a) && Object.keys(after).some((k) => !(k in before))) {
     // What was and what it led to are different fields here (the ledger it was shared with, then what moved): each on its own line.
-    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => !HIDDEN.has(k))
+    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => !hidden(k, after))
     const rows = keys.flatMap((k): Row[] => {
       if (k in before && k in after) return [{ key: label(k, a), before: show(k, before[k], a), after: show(k, after[k], a) }]
       const v = k in after ? after[k] : before[k]
@@ -206,13 +211,13 @@ function details(a: Activity): Detail[] {
     return [{ rows }]
   }
   if (isRecord(before) && isRecord(after)) {
-    return [{ rows: Object.keys(after).filter((k) => !HIDDEN.has(k)).map((k) => ({ key: label(k, a), before: show(k, before[k], a), after: show(k, after[k], a) })) }]
+    return [{ rows: Object.keys(after).filter((k) => !hidden(k, after)).map((k) => ({ key: label(k, a), before: show(k, before[k], a), after: show(k, after[k], a) })) }]
   }
   const only = isRecord(after) ? after : isRecord(before) ? before : null
   if (!only) return []
   // A count of nothing says nothing: an entry about a move or a sharing change lists many.
   const rows = Object.entries(only)
-    .filter(([k, v]) => !HIDDEN.has(k) && v !== null && v !== '' && !(Array.isArray(v) && !v.length) && !(v === 0 && aboutSharing(a) && COUNTS.has(k)))
+    .filter(([k, v]) => !hidden(k, only) && v !== null && v !== '' && !(Array.isArray(v) && !v.length) && !(v === 0 && aboutSharing(a) && COUNTS.has(k)))
     .map(([k, v]) => ({ key: label(k, a), [isRecord(after) ? 'after' : 'before']: show(k, v, a) }))
   return [{ rows }]
 }

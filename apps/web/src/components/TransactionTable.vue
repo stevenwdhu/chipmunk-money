@@ -67,7 +67,7 @@ import { kindsFor, NOT_TRANSFER } from '@/lib/categories'
 import { shortDate } from '@/lib/format'
 import { currentLedger, ledgerApi } from '@/lib/ledger'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { feeLines, feeNote, foldTransfers, hintCategory, namesAccount, NOT_SELECTABLE, selectable, transferAmount, transferWith } from '@/lib/transfer'
+import { feeLines, feeNote, foldTransfers, hintCategory, namesAccount, NOT_SELECTABLE, selectable, totalsTag, TOTALS_TITLE, transferAmount, transferWith } from '@/lib/transfer'
 import TransferSum from '@/components/TransferSum.vue'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
@@ -539,6 +539,9 @@ const shownIn = (tx: Item) =>
   tx.across && !tx.across.here && tx.transferHint
     ? hintCategory(tx, categoriesIn.value.get(tx.across.ledger.slug) ?? [], accounts.value.get(tx.accountId)?.type)
     : shownCategory(tx)
+/** A row's totals tag, read with the categories of the ledger that holds it. */
+const tagOf = (tx: Item) =>
+  totalsTag(tx, (id) => (tx.across && !tx.across.here ? categoriesIn.value.get(tx.across.ledger.slug)?.find((c) => c.id === id) : categories.value.get(id)))
 /** A look-only row, opened to look at. */
 const viewing = ref<AccountTransaction | null>(null)
 const viewOpen = computed({ get: () => !!viewing.value, set: (v) => !v && (viewing.value = null) })
@@ -708,7 +711,7 @@ async function accept(tx: Transaction & Pick<Item, 'across'>) {
                   <span :class="cn('truncate font-medium', tx.split?.part === 'given' && 'text-muted-foreground')">{{ titleIn(tx) }}</span>
                   <span v-if="tx.split?.part === 'payment'" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">Split between ledgers</span>
                   <span v-if="tx.status === 'pending'" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground">Pending</span>
-                  <span v-if="tx.notCounted" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground" title="Kept out of spending and income">Not counted</span>
+                  <span v-if="tagOf(tx)" class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground" :title="TOTALS_TITLE[tagOf(tx)!]">{{ tagOf(tx) }}</span>
                   <LinkBadge :tx="tx" />
                   <Repeat v-if="tx.recurringItemId" class="size-3.5 shrink-0 text-muted-foreground" aria-label="Recurring" />
                 </div>

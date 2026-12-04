@@ -7,7 +7,7 @@ import type { TransactionFilters } from '@/composables/queries'
 import { useQueryState } from '@/composables/useQueryState'
 
 /**
- * The transaction filters you set in a filter bar: search, categories, tag, "needs review", "not counted" and the
+ * The transaction filters you set in a filter bar: search, categories, tag, "needs review", "excluded" and the
  * account, plus a report's filter (from Reports, or built in the filter panel). They live in the URL,
  * so they survive reloads and can be linked to.
  */
@@ -30,7 +30,7 @@ export function useTransactionFilters() {
   })
   const tagId = computed(() => (q('tagId') ? Number(q('tagId')) : undefined))
   const needsReview = computed(() => q('needsReview') === '1')
-  /** Only records marked Not counted: a list parameter, as a report's filter judges only what counts. */
+  /** Only records excluded from totals, by hand or by their category: a list parameter, as a report's filter judges only what counts. */
   const notCounted = computed(() => q('notCounted') === '1')
   /** A category label's id, or 'none' for spending in categories without a label. */
   const labelId = computed<number | 'none' | undefined>(() => {

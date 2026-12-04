@@ -1,4 +1,4 @@
-import { formatMoney, type Category, type CategoryKind, type Transaction, type TransactionUpdate, type TransferCandidate } from '@chipmunk/shared'
+import { formatMoney, type Category, type CategoryKind, type Counting, type Transaction, type TransactionUpdate, type TransferCandidate } from '@chipmunk/shared'
 
 /**
  * A transfer has one amount and two sides. Each side has its own fee and discount, and a total:
@@ -237,32 +237,35 @@ export function deleteWords(tx: Pick<Transaction, 'transferPairId' | 'transferPa
 type Kind = 'expense' | 'income' | 'transfer'
 type SaveFields = Pick<
   TransactionUpdate,
-  'categoryId' | 'transferAccountId' | 'transferPairId' | 'transferNew' | 'notCounted' | 'transferFeeMinor' | 'transferDiscountMinor' | 'pairFeeMinor' | 'pairDiscountMinor'
+  'categoryId' | 'transferAccountId' | 'transferPairId' | 'transferNew' | 'counting' | 'transferFeeMinor' | 'transferDiscountMinor' | 'pairFeeMinor' | 'pairDiscountMinor'
 >
 
 /**
- * What saving the form sends for the type, the category, the other account and Not counted. The
- * amount, date and the rest are the form's own.
+ * What saving the form sends for the type, the category, the other account and Exclude from totals.
+ * The amount, date and the rest are the form's own.
  * - A transfer: its other account when that's new, changed or still waited for, a transfer category
  *   only when you picked one it doesn't have (`transferCategoryId`, null: not picked, so the server's
- *   own), its fees and the record chosen as its other side (`side`). Never Not counted.
+ *   own), its fees and the record chosen as its other side (`side`).
  * - An expense or income: its category (`categoryId`, undefined: leave it, as for one split into
- *   categories), that it's no transfer any more when it was one, and Not counted when that changed.
+ *   categories), and that it's no transfer any more when it was one.
  *   A legacy record with its category untouched sends none, so it stays as it is.
+ * - Both: `counting` when it changed, or it becomes or stops being a transfer (the server would set it
+ *   back to follow its category). Undefined: the form has no switch, as on a transfer inside the ledger.
  */
 export function saveFields(s: {
   kind: Kind
   /** The record as it was. Null: a new one. */
-  before: Pick<Transaction, 'categoryId' | 'transferPairId' | 'transferAccountId' | 'transferWaiting' | 'notCounted'> | null
+  before: Pick<Transaction, 'categoryId' | 'transferPairId' | 'transferAccountId' | 'transferWaiting' | 'counting'> | null
   categoryId: number | null | undefined
   legacy: boolean
   transferCategoryId: number | null
   transferAccountId: number | null
-  notCounted: boolean
+  counting: Counting | undefined
   fees: Pick<SaveFields, 'transferFeeMinor' | 'transferDiscountMinor' | 'pairFeeMinor' | 'pairDiscountMinor'>
   side: Pick<SaveFields, 'transferPairId' | 'transferNew'>
 }): SaveFields {
   const { before } = s
+  const counting = s.counting && (!before || s.counting !== before.counting || namesAccount(before) !== (s.kind === 'transfer')) ? { counting: s.counting } : {}
   if (s.kind === 'transfer') {
     const names = !before || s.transferAccountId !== before.transferAccountId || before.transferWaiting || !!s.side.transferNew
     const category = before ? s.transferCategoryId !== null && s.transferCategoryId !== before.categoryId : true
@@ -271,17 +274,39 @@ export function saveFields(s: {
       ...(category ? { categoryId: s.transferCategoryId } : {}),
       ...s.fees,
       ...s.side,
+      ...counting,
     }
   }
-  if (!before) return { categoryId: s.categoryId, transferAccountId: null, notCounted: s.notCounted }
+  if (!before) return { categoryId: s.categoryId, transferAccountId: null, ...counting }
   // A transfer ended with no category picked sends none: the server takes its transfer category off, and a recurring item's payment takes the item's.
   const keeps = s.categoryId === undefined || (s.legacy && s.categoryId === before.categoryId) || (namesAccount(before) && s.categoryId === null)
   return {
     ...(keeps ? {} : { categoryId: s.categoryId }),
     ...(namesAccount(before) ? { transferPairId: null } : {}),
-    ...(s.notCounted !== before.notCounted ? { notCounted: s.notCounted } : {}),
+    ...counting,
   }
 }
+
+/** A category's Exclude from totals switch leaves an expense or income out: a transfer category's is for transfers. */
+const excludes = (c: Pick<Category, 'kind' | 'excludeFromTotals'> | undefined) => !!c && c.kind !== 'transfer' && c.excludeFromTotals
+
+/**
+ * The small tag a row has for totals. `Excluded`: set to Exclude by hand, or it follows an expense or
+ * income category whose switch is on (every part, for one split into categories). `Counted`: a
+ * transfer side that counts. Else none, as for most records.
+ */
+export function totalsTag(
+  tx: Pick<Transaction, 'counting' | 'counted' | 'categoryId' | 'parts' | 'transferPairId' | 'transferAccountId'>,
+  categoryOf: (id: number) => Pick<Category, 'kind' | 'excludeFromTotals'> | undefined,
+): 'Excluded' | 'Counted' | null {
+  if (tx.counting === 'exclude') return 'Excluded'
+  const of = (id: number | null) => (id === null ? undefined : categoryOf(id))
+  if (namesAccount(tx) || of(tx.categoryId)?.kind === 'transfer') return tx.counted ? 'Counted' : null
+  const follows = tx.counting === 'category' && (tx.parts?.length ? tx.parts.every((p) => excludes(of(p.categoryId))) : excludes(of(tx.categoryId)))
+  return follows ? 'Excluded' : null
+}
+/** What a totals tag means, as its title. */
+export const TOTALS_TITLE = { Excluded: 'Excluded from totals', Counted: 'Counts in totals' } as const
 
 /** A line of the list of a transfer's other sides: a record's id, or the last line (a new record, or the bank's to wait for). */
 export type TransferChoice = number | 'new'

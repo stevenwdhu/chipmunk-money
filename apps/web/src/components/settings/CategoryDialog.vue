@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { useCategories, useCategoryMutations, useLabelMutations, type CategoryScope } from '@/composables/queries'
 import { errorMessage } from '@/lib/api'
 import { KIND_LABELS } from '@/lib/categories'
@@ -29,8 +30,25 @@ const KINDS = CATEGORY_KINDS.map((k) => ({ value: k, label: KIND_LABELS[k] }))
 const KIND_NOTES: Record<CategoryKind, string> = {
   expense: 'Spending, like groceries or rent.',
   income: 'Money in, like a paycheque or interest.',
-  transfer: 'For money moving between two of your accounts, like a card payment. Never counted as spending or income.',
+  transfer: 'For money moving between two of your accounts, like a card payment.',
 }
+/** Exclude from totals: on by default for a transfer category, off for the others. */
+const exclude = ref(false)
+/** Another kind starts with that kind's default. */
+function setKind(k: CategoryKind) {
+  if (k === kind.value) return
+  kind.value = k
+  exclude.value = k === 'transfer'
+}
+const excludeNote = computed(() =>
+  kind.value === 'transfer'
+    ? exclude.value
+      ? null
+      : 'A transfer with another ledger counts here, money out as spending and money in as income. A transfer inside one ledger never counts.'
+    : exclude.value
+      ? 'Its records are left out of spending and income. One record can still be set to count.'
+      : null,
+)
 const labelIds = ref(new Set<number>())
 const newLabel = ref('')
 const error = ref('')
@@ -42,6 +60,7 @@ watch(open, (v) => {
   name.value = c?.name ?? ''
   group.value = String(c?.groupId ?? props.groupId ?? 'none')
   kind.value = c?.kind ?? 'expense'
+  exclude.value = c?.excludeFromTotals ?? false
   labelIds.value = new Set(c?.labelIds ?? [])
   newLabel.value = ''
   error.value = ''
@@ -72,6 +91,7 @@ async function submit() {
     name: name.value.trim(),
     groupId: group.value === 'none' ? null : Number(group.value),
     kind: kind.value,
+    excludeFromTotals: exclude.value,
     labelIds: [...labelIds.value],
   }
   try {
@@ -136,8 +156,16 @@ async function submit() {
         </div>
         <div class="grid gap-1.5">
           <Label>Kind</Label>
-          <SegmentedToggle v-model="kind" :options="KINDS" label="Kind" class="text-sm" />
+          <SegmentedToggle :model-value="kind" :options="KINDS" label="Kind" class="text-sm" @update:model-value="setKind" />
           <p class="text-xs text-muted-foreground">{{ KIND_NOTES[kind] }}</p>
+        </div>
+        <div class="grid gap-1">
+          <div class="flex items-center gap-2">
+            <Switch id="cat-exclude" v-model="exclude" />
+            <Label for="cat-exclude">Exclude from totals</Label>
+          </div>
+          <p v-if="excludeNote" class="text-xs text-muted-foreground">{{ excludeNote }}</p>
+          <p v-if="scope === 'shared'" class="text-xs text-muted-foreground">Applies in every ledger that uses the shared list.</p>
         </div>
         <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
         <DialogFooter>
