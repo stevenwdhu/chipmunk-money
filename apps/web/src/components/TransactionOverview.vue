@@ -178,7 +178,7 @@ async function remove() {
       <template v-if="!sides || tx.needsReview">
         <dt>Category</dt>
         <dd>
-          <CategoryParts v-if="tx.parts" :parts="tx.parts" />
+          <CategoryParts v-if="tx.parts" :parts="tx.parts" inline />
           <CategoryBadge v-else v-bind="badge" class="max-w-full" @accept="accept" />
         </dd>
       </template>

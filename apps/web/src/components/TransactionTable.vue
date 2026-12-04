@@ -327,6 +327,8 @@ watch(selectableItems, (list) => {
 })
 // Phone, select mode: the bulk bar sticks under the header, so the day headings stick under the bar.
 const { height: barHeight } = useElementSize(useTemplateRef<HTMLElement>('bulkBar'), undefined, { box: 'border-box' })
+// The table's head sticks under the page header, and under the bulk bar while that shows. A day's list scrolls in its own box.
+const headTop = computed(() => (props.day ? '0px' : selected.value.size ? `calc(4rem + ${barHeight.value}px)` : '3.5rem'))
 // Leaving the phone's select mode drops the selection.
 watch(
   () => props.selecting,
@@ -641,8 +643,9 @@ async function accept(tx: Transaction & Pick<Item, 'across'>) {
     </p>
 
     <!-- Desktop table -->
-    <Card ref="tableCard" class="relative hidden gap-0 overflow-hidden py-0 md:flex">
-      <Table v-if="items.length">
+    <!-- Clipped, not hidden, and the table's own box doesn't scroll: either would keep the head from sticking to the page. -->
+    <Card ref="tableCard" class="relative hidden gap-0 overflow-clip py-0 md:flex [&>[data-slot=table-container]]:overflow-visible">
+      <Table v-if="items.length" class="sticky-head" :style="{ '--head-top': headTop }">
         <TableHeader>
           <TableRow>
             <TableHead class="w-10 pl-4">
@@ -653,7 +656,7 @@ async function accept(tx: Transaction & Pick<Item, 'across'>) {
               :key="col"
               v-bind="columns.headerProps(col)"
               :data-col="col"
-              :style="{ ...columns.cellStyle(col), ...widths.widthStyle(col, col === fillColumn) }"
+              :style="{ ...columns.cellStyle(col), boxShadow: `var(--line-${col}, inset 0 -1px 0 var(--border))`, ...widths.widthStyle(col, col === fillColumn) }"
               :class="
                 cn(
                   'group cursor-grab select-none focus-visible:bg-muted focus-visible:outline-none',

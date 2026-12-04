@@ -430,8 +430,8 @@ function onPick(e: Event) {
             <span v-if="parsed.errors.length" class="text-destructive">· {{ parsed.errors.length }} couldn't be read</span>
           </CardDescription>
         </CardHeader>
-        <div class="max-h-96 overflow-auto border-t">
-          <Table v-if="parsed?.rows.length">
+        <div class="max-h-96 overflow-auto border-t [&>[data-slot=table-container]]:overflow-visible">
+          <Table v-if="parsed?.rows.length" class="sticky-head">
             <TableHeader>
               <TableRow><TableHead class="pl-4 md:pl-6">Date</TableHead><TableHead>Payee</TableHead><TableHead class="pr-4 text-right md:pr-6">Amount</TableHead></TableRow>
             </TableHeader>
@@ -475,9 +475,10 @@ function onPick(e: Event) {
         </CardContent>
       </Card>
 
-      <Card class="gap-0 overflow-hidden py-0">
-        <div class="overflow-x-auto">
-          <Table>
+      <!-- Wide enough for the table, its head sticks under the page header. On a phone it scrolls sideways instead. -->
+      <Card class="gap-0 overflow-hidden py-0 md:overflow-clip">
+        <div class="overflow-x-auto md:overflow-visible md:[&>[data-slot=table-container]]:overflow-visible">
+          <Table class="md:sticky-head" style="--head-top: 3.5rem">
             <TableHeader>
               <TableRow>
                 <TableHead class="w-10 pl-4">
