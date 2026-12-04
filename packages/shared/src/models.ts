@@ -661,7 +661,24 @@ export const accountTransactionSchema = z
     payeeName: z.string().describe('What its payee is called: by your payee name rules, or AI tidying, or as sent.'),
     name: z.string().nullable().describe('What it is: its recurring item’s name when it’s a payment of one that has a name, otherwise its own.'),
     category: z.string().nullable().describe('Its category’s name in the ledger that holds it. Null when it has none.'),
+    categoryColor: z
+      .string()
+      .nullable()
+      .describe('Its category’s colour in the ledger that holds it: its group’s. Null when it has no category, or its category is in no group. The largest part’s when `splitByCategory`.'),
     splitByCategory: z.boolean().describe('It’s split into categories in the ledger that holds it: `category` is its largest part’s, and the transaction there has the parts.'),
+    tags: z.array(z.string()).describe('Its tags’ names in the ledger that holds it, in the order a transaction gives them.'),
+    transfer: z
+      .object({
+        account: z.object({ id, name: z.string() }).nullable().describe('The other account.'),
+        ledger: ledgerRef.nullable().describe('The ledger that holds the other side: the one that holds this one when both sides are there, or when it waits.'),
+      })
+      .nullable()
+      .describe(
+        'For a side of a transfer, linked or waiting on an account you named: where the other side is. Both null for a key that can’t use the ledger the other side is in. Null when it isn’t a transfer.',
+      ),
+    transaction: transactionSchema
+      .nullable()
+      .describe('The transaction in full, as GET /transactions/{id} gives it, when this ledger holds it (`here`). Null for another ledger’s.'),
     notes: z.string().nullable(),
     status: z.enum(['cleared', 'pending']),
     origin: z.enum(['manual', 'import', 'sync']),

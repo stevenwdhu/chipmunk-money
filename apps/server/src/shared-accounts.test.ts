@@ -519,10 +519,11 @@ describe('GET /accounts/:id/transactions', () => {
       ])
       expect(items[0].split).toEqual({ keptMinor: 2_000, shares: [{ ledger: { slug: 'family', name: 'Family' }, amountMinor: 8_000 }] })
       expect(items[2]).toMatchObject({ payee: 'Daycare', category: 'Groceries' })
-      // Names only: no ids of the other ledger's categories or tags.
+      // Names only: no ids of the other ledger's categories or tags, and its record in full only where it's held.
       expect(Object.keys(items[2]).sort()).toEqual(
-        ['amountMinor', 'balanceAfterMinor', 'category', 'currency', 'date', 'datetime', 'here', 'id', 'ledger', 'name', 'notes', 'origin', 'payee', 'payeeName', 'split', 'splitByCategory', 'status', 'transferDiscountMinor', 'transferFeeMinor'].sort(),
+        ['amountMinor', 'balanceAfterMinor', 'category', 'categoryColor', 'currency', 'date', 'datetime', 'here', 'id', 'ledger', 'name', 'notes', 'origin', 'payee', 'payeeName', 'split', 'splitByCategory', 'status', 'tags', 'transaction', 'transfer', 'transferDiscountMinor', 'transferFeeMinor'].sort(),
       )
+      expect(items.map((t) => t.transaction?.id ?? null)).toEqual(items.map((t) => (t.here ? t.id : null)))
       expect(res.body.nextCursor).toBeNull()
     }
     // In pages, and between dates.

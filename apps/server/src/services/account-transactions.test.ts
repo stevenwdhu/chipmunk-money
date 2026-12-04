@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { accountTransactionPageSchema, type AccountTransaction } from '@chipmunk/shared'
 import { categoryId, makeAccount } from '../test/helpers'
+import { addTx } from '../test/transaction-twins'
 import { expectNoCrossLedgerReferences, expectPartsSumToAccount, sharedWorld, TESTER } from '../test/shared-accounts'
 import { getAccount, setBalance } from './accounts'
 import type { AppContext } from './context'
 import { moveTransactions } from './moves'
-import { deleteTransaction, listAccountTransactions, updateTransaction } from './transactions'
+import { listCategories } from './categories'
+import { deleteTransaction, getTransaction, listAccountTransactions, updateTransaction } from './transactions'
 
 /**
  * The all-ledgers list of a shared account: its rows in every ledger that has it, with the account's
@@ -23,7 +25,7 @@ const status = (fn: () => unknown) => {
 }
 
 /** What an item has, and no more: nothing of another ledger's but names. */
-const KEYS = ['amountMinor', 'balanceAfterMinor', 'category', 'currency', 'date', 'datetime', 'here', 'id', 'ledger', 'name', 'notes', 'origin', 'payee', 'payeeName', 'split', 'splitByCategory', 'status', 'transferDiscountMinor', 'transferFeeMinor']
+const KEYS = ['amountMinor', 'balanceAfterMinor', 'category', 'categoryColor', 'currency', 'date', 'datetime', 'here', 'id', 'ledger', 'name', 'notes', 'origin', 'payee', 'payeeName', 'split', 'splitByCategory', 'status', 'tags', 'transaction', 'transfer', 'transferDiscountMinor', 'transferFeeMinor']
 
 function world(shareWith: Array<'family' | 'trip'>) {
   const w = sharedWorld({ shareWith, opening: -1_000 })
@@ -92,10 +94,12 @@ describe('the all-ledgers list of a shared account', () => {
         origin: 'manual',
       })
 
-      // The same list in Family, `here` the other way.
+      // The same list in Family, `here` the other way, and only Family's rows in full.
       const fromFamily = w.pages(family, { limit: 4 })
       expect(fromFamily.pages).toBe(2)
-      expect(fromFamily.items).toEqual(items.map((t) => ({ ...t, here: t.ledger.slug === 'family' })))
+      const besides = ({ transaction: _, ...t }: AccountTransaction) => t
+      expect(fromFamily.items.map(besides)).toEqual(items.map((t) => ({ ...besides(t), here: t.ledger.slug === 'family' })))
+      expect(fromFamily.items.filter((t) => t.transaction).map((t) => t.id)).toEqual(items.filter((t) => t.ledger.slug === 'family').map((t) => t.id))
 
       // Between dates, still the account's running balance: the rows after them taken off.
       const august = w.pages(personal, { from: '2026-08-01', to: '2026-08-31' }).items
@@ -122,5 +126,41 @@ describe('the all-ledgers list of a shared account', () => {
     // A ledger that doesn't have the account doesn't find it.
     const two = world(['family'])
     expect(status(() => listAccountTransactions(two.trip, two.visa, {}, null))).toEqual({ status: 404, message: 'Account not found' })
+  })
+
+  it('has this ledger’s rows in full, and every row’s category colour, tags and transfer', () => {
+    const w = world(['family'])
+    const { personal, family, trip, rows } = w
+    const joint = makeAccount(family, 'Joint')
+    const cash = makeAccount(trip, 'Trip Cash')
+    const across = { ctxOf: w.ctxOf, actor: TESTER }
+    updateTransaction(family, rows.market, { tags: ['Weekly', 'Food'] })
+    // A transfer inside Family, one across to Trip (which doesn't have Visa), and one waiting on Joint.
+    updateTransaction(family, rows.gas, { transferPairId: addTx(family, joint, '2026-08-02', 6_100, 'TRANSFER') })
+    const into = addTx(trip, cash, '2026-09-14', 1_500, 'TRANSFER')
+    updateTransaction(personal, rows.books, { transferPairId: into }, across)
+    const waits = w.addTx(family, '2026-08-05', -2_500, { payee: 'Savings' })
+    family.q.run('UPDATE transactions SET transfer_account_id = ? WHERE ledger_id = @ledger AND id = ?', joint, waits)
+
+    const items = w.pages(personal).items
+    const of = (id: number) => items.find((t) => t.id === id)!
+    for (const t of items) expect(t.transaction).toEqual(t.here ? getTransaction(personal, t.id) : null)
+    const { groups, categories } = listCategories(family)
+    const groceries = categories.find((c) => c.name === 'Groceries')!
+    expect(of(rows.market)).toMatchObject({ category: 'Groceries', categoryColor: groups.find((g) => g.id === groceries.groupId)!.color, tags: ['food', 'weekly'], transfer: null })
+    expect(of(rows.market).tags).toEqual(getTransaction(family, rows.market).tags.map((g) => g.name))
+    expect(of(rows.cafe)).toMatchObject({ category: null, categoryColor: null, tags: [], transfer: null })
+    expect(of(rows.gas).transfer).toEqual({ account: { id: joint, name: 'Joint' }, ledger: { slug: 'family', name: 'Family' } })
+    expect(of(rows.books).transfer).toEqual({ account: { id: cash, name: 'Trip Cash' }, ledger: { slug: 'trip', name: 'Trip' } })
+    expect(of(waits).transfer).toEqual({ account: { id: joint, name: 'Joint' }, ledger: { slug: 'family', name: 'Family' } })
+    // The running balance is still the account's total.
+    expect(items[0]!.balanceAfterMinor).toBe(getAccount(personal, w.visa).sharing!.totalBalanceMinor)
+    items.slice(1).forEach((t, i) => expect(t.balanceAfterMinor).toBe(items[i]!.balanceAfterMinor - items[i]!.amountMinor))
+
+    // A key that can't use Trip: still a transfer, but nothing of its other side.
+    const limited = w.pages(family, {}, [personal.ledger.id, family.ledger.id]).items
+    expect(limited.find((t) => t.id === rows.books)!.transfer).toEqual({ account: null, ledger: null })
+    expect(limited.find((t) => t.id === rows.gas)!.transaction).toEqual(getTransaction(family, rows.gas))
+    expectNoCrossLedgerReferences(w.storage)
   })
 })

@@ -662,14 +662,16 @@ const CURSOR = /^p?\d{4}-\d{2}-\d{2}\|[012]\|[\d:T-]*\|\d{12}$/
 /**
  * A shared account's transactions in every ledger that has it, one page at a time, newest first as
  * the register lists them, from `from` to `to`: each with the ledger that holds it (`here` when it's
- * this one), its category by name, and the account's total balance after it, so the list reads like
- * the bank's statement and its newest row ends at the account's total. A payment split between the
- * ledgers is listed as the bank has it, with each other ledger's share (`split`), and the rows its
- * split adds aren't listed: they sum to zero, so the running balance is the same. Nothing else of another
- * ledger's: no ids of its categories, tags, links or recurring items. Only for a shared account
- * (409 otherwise), and only for a caller allowed in every ledger that has it (`allowed`, null for
- * every ledger): 403 otherwise. Besides a bank switch's review, the one place another ledger's rows
- * reach a response.
+ * this one), its category by name and colour, its tags by name, a transfer's other account and the
+ * ledger of its other side, this ledger's own rows in full (`transaction`), and the account's total
+ * balance after it, so the list reads like the bank's statement and its newest row ends at the
+ * account's total. A payment split between the ledgers is listed as the bank has it, with each other
+ * ledger's share (`split`), and the rows its split adds aren't listed: they sum to zero, so the
+ * running balance is the same. Nothing else of another ledger's: no ids of its categories, tags,
+ * links or recurring items, and a transfer's other side only in a ledger the caller may use. Only
+ * for a shared account (409 otherwise), and only for a caller allowed in every ledger that has it
+ * (`allowed`, null for every ledger): 403 otherwise. Besides a bank switch's review, the one place
+ * another ledger's rows reach a response.
  */
 export function listAccountTransactions(
   ctx: AppContext,
@@ -702,6 +704,18 @@ export function listAccountTransactions(
     const shares = list.filter((s) => s.ledgerId !== s.holder.ledgerId).map((s) => ({ ledger: { slug: s.slug, name: s.name }, amountMinor: s.amountMinor }))
     return { keptMinor: r.amountMinor + given, shares }
   }
+  const held = new Map(getTransactions(ctx, page.flatMap((r) => (r.ledgerId === ctx.ledger.id ? [r.id] : []))).map((t) => [t.id, t]))
+  const sides = new Map(ctx.accountWide.otherSides(page.flatMap((r) => (r.transferPairId ? [r.transferPairId] : []))).map((o) => [o.id, o]))
+  // The other side's ledger and account, for a caller allowed in that ledger, which may not have this account.
+  const transferOf = (r: AccountTransactionRow): AccountTransaction['transfer'] => {
+    if (r.transferPairId) {
+      const o = sides.get(r.transferPairId)
+      const seen = o && o.pairId === r.id && (!allowed || allowed.includes(o.ledgerId))
+      return seen ? { account: { id: o.accountId, name: o.accountName }, ledger: { slug: o.slug, name: o.name } } : { account: null, ledger: null }
+    }
+    if (r.transferAccountId) return { account: { id: r.transferAccountId, name: r.transferAccountName! }, ledger: { slug: r.ledgerSlug, name: r.ledgerName } }
+    return null
+  }
   const items = page.map((r, i) => {
     // The account's total less everything listed above the row (newer, later the same day, or pending), in every ledger: for the
     // first row, and for the first posted one under the pending ones, where a range of dates leaves rows out.
@@ -722,7 +736,11 @@ export function listAccountTransactions(
       payeeName: transferNaming(named(r.payee), r.payee, r.amountMinor, r.ledgerId === ctx.ledger.id ? accounts.get(r.otherAccountId ?? -1) : undefined).name,
       name: r.name,
       category: r.category,
+      categoryColor: r.categoryColor,
       splitByCategory: !!r.splitByCategory,
+      tags: JSON.parse(r.tags) as string[],
+      transfer: transferOf(r),
+      transaction: held.get(r.id) ?? null,
       notes: r.notes,
       status: r.status,
       origin: r.origin,

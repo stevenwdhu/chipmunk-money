@@ -16,7 +16,9 @@ import type { AppContext } from './context'
  * caller allowed in every ledger that has the account. A CSV import's duplicate check
  * (importedRows), whose preview names no other ledger's row. And the all-ledgers list
  * (accountTransactions), for a caller allowed in every ledger that has the account, which shows
- * names and amounts but no other ledger's category, tag or link ids. Other than that list and the
+ * names and amounts: a row's category by name and colour, its tags by name, and a transfer's other
+ * account by id and name with the ledger of its other side. No other ledger's category, tag, link
+ * or recurring item ids. Other than that list and the
  * switch's review, those never reach a response. Deleting a split-off account (splitOffHistory,
  * for accounts.ts), which leaves the account it was split off from the bank ids it must keep knowing.
  * And a split payment's rows in every ledger (splitRows, for splits.ts), which it writes each through
@@ -244,8 +246,9 @@ export interface SplitShare {
 
 /**
  * A row of a shared account as the all-ledgers list shows it, in whichever ledger holds it: its
- * category by name only (and whether it's split into categories, not how), and no ids of what it's
- * linked to there. For listAccountTransactions only.
+ * category by name and colour (and whether it's split into categories, not how), its tags by name,
+ * and a transfer's other side by id and the account it names. No ids of its category, tags, links or
+ * recurring item there. For listAccountTransactions only.
  */
 export interface AccountTransactionRow {
   id: number
@@ -264,6 +267,14 @@ export interface AccountTransactionRow {
   /** Its own name, or its recurring item's when it's a payment of one with a name. */
   name: string | null
   category: string | null
+  /** Its category's group's colour there. */
+  categoryColor: string | null
+  /** Its tags' names there, as a JSON array in name order. */
+  tags: string
+  /** Its transfer's other side (read where it is with otherSides), and the account it names while it waits, by id and name. */
+  transferPairId: number | null
+  transferAccountId: number | null
+  transferAccountName: string | null
   /** It's split into categories there: `category` is its largest part's. */
   splitByCategory: number
   notes: string | null
@@ -643,8 +654,9 @@ const READS = {
   /**
    * One page of a shared account's rows in every ledger, live ones only (not the frozen ones), newest
    * first as a register lists them (SORT_KEY), from `from` to `to` and after `cursor` (a row's sort
-   * key): `limit` of them. Each with the ledger that holds it, its category by name and nothing else
-   * of that ledger's. No split row (NOT_SPLIT): a split payment is listed as the bank has it, with its
+   * key): `limit` of them. Each with the ledger that holds it, its category by name and colour, its
+   * tags by name, its transfer's other side and the account it waits on, and nothing else of that
+   * ledger's. No split row (NOT_SPLIT): a split payment is listed as the bank has it, with its
    * shares beside it (splitShares). For listAccountTransactions only.
    */
   accountTransactions(
@@ -658,6 +670,9 @@ const READS = {
          coalesce((SELECT p.account_id FROM transactions p WHERE p.id = t.transfer_pair_id AND p.ledger_id = t.ledger_id), t.transfer_account_id) AS otherAccountId,
          t.currency, t.payee, coalesce((SELECT r.title FROM recurring_items r WHERE r.id = t.recurring_item_id AND r.ledger_id = t.ledger_id), t.name) AS name,
          (SELECT c.name FROM categories c WHERE c.id = t.category_id) AS category,
+         (SELECT g.color FROM categories c JOIN category_groups g ON g.id = c.group_id WHERE c.id = t.category_id) AS categoryColor,
+         (SELECT json_group_array(name) FROM (SELECT g.name FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id WHERE tt.transaction_id = t.id ORDER BY g.name)) AS tags,
+         t.transfer_pair_id AS transferPairId, t.transfer_account_id AS transferAccountId, (SELECT n.name FROM accounts n WHERE n.id = t.transfer_account_id) AS transferAccountName,
          EXISTS (SELECT 1 FROM transaction_parts sp WHERE sp.transaction_id = t.id) AS splitByCategory, t.notes, t.status, t.origin, ${SORT_KEY} AS sortKey
        FROM transactions t JOIN accounts a ON a.id = t.account_id JOIN ledgers l ON l.id = t.ledger_id
        WHERE t.account_id = @accountId AND t.deleted_at IS NULL AND ${NOT_SPLIT}
