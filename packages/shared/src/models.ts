@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   CATEGORY_KINDS,
   LEFT_OUT_REASONS,
+  COUNTING,
   ACCOUNT_TYPE_VALUES,
   AI_KINDS,
   BANK_PROVIDERS,
@@ -86,7 +87,7 @@ export const accountSchema = z
     isLiability: z.boolean(),
     balanceMinor: minor,
     monthMinor: minor.describe(
-      'This month’s transactions so far, leaving out transfers and what’s not counted. For a credit card, this month’s spending (negative).',
+      'This month’s transactions so far that count in totals: no transfer inside the ledger and nothing excluded. For a credit card, this month’s spending (negative).',
     ),
     balanceAsOf: date.nullable().describe('Date of the latest recorded balance (by hand, or the bank’s for a synced investment, loan or property).'),
     transactionCount: z.number().int(),
@@ -224,7 +225,7 @@ export const balancePointSchema = z
     date,
     balanceMinor: minor,
     monthMinor: minor.describe(
-      'The month’s transactions up to this date, leaving out transfers and what’s not counted. For a credit card, that month’s spending.',
+      'The month’s transactions up to this date that count in totals: no transfer inside the ledger and nothing excluded. For a credit card, that month’s spending.',
     ),
   })
   .meta({ id: 'BalancePoint' })
@@ -244,9 +245,11 @@ export const categorySchema = z
     name: z.string(),
     kind: z
       .enum(CATEGORY_KINDS)
-      .describe('What it is for: `expense`, `income`, or `transfer` (money moving between two of your accounts, never counted as spending or income).'),
+      .describe('What it is for: `expense`, `income`, or `transfer` (money moving between two of your accounts).'),
     isIncome: z.boolean().describe('`kind` is `income`.'),
-    excludeFromTotals: z.boolean().describe('`kind` is `transfer`.'),
+    excludeFromTotals: z
+      .boolean()
+      .describe('Exclude from totals is on: its records are left out of spending and income, unless one is set to count (`counting: include`). On by default for a transfer category, off for the others. It no longer says the kind: read `kind`.'),
     labelIds: z.array(id).describe('Your labels on this category (see `labels` in the category list).'),
     archived: z.boolean().describe('Turned off in this ledger: not offered when you categorize. Always false in the shared list.'),
     sort: z.number().int(),
@@ -493,7 +496,7 @@ export const transactionSchema = z
     transferLedger: ledgerRef
       .nullable()
       .describe(
-        'The ledger that holds the other side, when it isn’t this one: the transfer is two records, one in each ledger, linked by hand (always `transferMatched`), and neither ledger counts it. Null when the other side is in this ledger, when there is none, and for a key that can’t use that ledger.',
+        'The ledger that holds the other side, when it isn’t this one: the transfer is two records, one in each ledger, linked by hand (always `transferMatched`). Each ledger decides for its own side whether it counts (`counted`). Null when the other side is in this ledger, when there is none, and for a key that can’t use that ledger.',
       ),
     transferEntered: z
       .boolean()
@@ -514,9 +517,19 @@ export const transactionSchema = z
         'The other account of a transfer: its other side’s account when it has one, else the account you named. With `transferLedger`, an account of that ledger. Null for anything that isn’t a transfer, and for a key that can’t use the ledger the other side is in.',
       ),
     transferWaiting: z.boolean().describe('It names its other account, and its other side isn’t there yet: it bonds when that record arrives from the bank.'),
-    transferFeeMinor: minor.describe('This side’s fee, 0 or more. `amountMinor` counts it: money out is the transfer’s amount plus the fee less the discount, money in is the amount less the fee plus the discount. Not counted in reports.'),
+    transferFeeMinor: minor.describe('This side’s fee, 0 or more. `amountMinor` counts it: money out is the transfer’s amount plus the fee less the discount, money in is the amount less the fee plus the discount. Reports have no line for it: a side that counts counts its `amountMinor`, fee and discount in it.'),
     transferDiscountMinor: minor.describe('This side’s discount, 0 or more. See `transferFeeMinor`.'),
-    notCounted: z.boolean().describe('You marked this expense or income Not counted: it is kept out of spending and income. Always false on a transfer.'),
+    notCounted: z.boolean().describe('`counting` is `exclude`: the older way to read it. Always false on a transfer inside the ledger.'),
+    counting: z
+      .enum(COUNTING)
+      .describe(
+        '`category`: it follows its category’s Exclude from totals switch. `exclude`: set by hand to be left out of spending and income. `include`: set by hand to count. Always `category` on a transfer inside the ledger.',
+      ),
+    counted: z
+      .boolean()
+      .describe(
+        'It counts in this ledger’s spending or income, any part or line of it, by `counting`, its category’s switch and the rest of the rules: a transfer inside the ledger, a share of a split payment and a record that looks like a transfer never count. The same for every key.',
+      ),
     transferHint: z
       .boolean()
       .describe('It looks like one half of a transfer and has no other side yet. Until you link it, give it a category or say it isn’t one, it has no category and isn’t counted in spending or income.'),
@@ -825,7 +838,7 @@ export const transactionDaysSchema = z
     days: z.array(
       z.object({
         date,
-        count: z.number().int().describe('The transactions the list shows that day, transfers and what’s not counted too.'),
+        count: z.number().int().describe('The transactions the list shows that day, transfers and what’s excluded from totals too.'),
         totalMinor: minor.describe('Their amounts added up, a transfer’s sides left out.'),
         spentMinor: minor,
         incomeMinor: minor,
@@ -864,11 +877,13 @@ export const periodSummarySchema = z
           categoryAmountSchema.extend({
             reason: z
               .enum(LEFT_OUT_REASONS)
-              .describe('Why it’s left out. `transfer`: a transfer, or in a transfer category. `notCounted`: marked Not counted. `transferHint`: looks like a transfer and isn’t decided yet.'),
+              .describe(
+                'Why it’s left out. `transfer`: a transfer that doesn’t count, a share of a split payment, or in a transfer category that is excluded. `notCounted`: set by hand to be excluded (`counting: exclude`). `category`: it follows an expense or income category whose Exclude from totals switch is on. `transferHint`: looks like a transfer and isn’t decided yet.',
+              ),
           }),
         ),
       })
-      .describe('What’s left out of spending and income, by reason and category, as net amounts (negative is money out): transfers, what’s marked Not counted, and what looks like a transfer.'),
+      .describe('What’s left out of spending and income, by reason and category, as net amounts (negative is money out): transfers, what’s excluded from totals by hand or by its category, and what looks like a transfer.'),
     labels: z
       .object({
         items: z.array(z.object({ labelId: id, name: z.string(), color: z.string(), spentMinor: minor, incomeMinor: minor })),
@@ -1050,7 +1065,7 @@ export const recurringItemSchema = z
     transfer: z
       .boolean()
       .describe(
-        'A transfer item: its newest payment (for a suggestion, the newest one found) is a side of a transfer between two accounts, like money put in savings every month. Worked out as it’s read, and false with no payments. Its payments that are transfers keep their transfer category and count in no total.',
+        'A transfer item: its newest payment (for a suggestion, the newest one found) is a side of a transfer between two accounts, like money put in savings every month. Worked out as it’s read, and false with no payments. Its payments that are transfers keep their transfer category and count only as a transfer does (`counted`).',
       ),
     instalmentService: z.boolean().describe('The payee is a buy-now-pay-later service (Klarna, Affirm…), so it’s likely an instalment plan.'),
     stopped: z.boolean().describe('A suggestion whose payments have stopped (or a plan that’s paid off): confirming it keeps it in Ended, its payments linked.'),

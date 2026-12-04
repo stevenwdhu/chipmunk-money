@@ -177,7 +177,7 @@ function matchCards(ctx: AppContext, since: string): MatchResult {
   const setPayment = (values: { id: number; pair: number; categoryId: number | null; source: string | null }) =>
     ctx.q.run(
       `UPDATE transactions SET transfer_pair_id = @pair, category_id = @categoryId, category_source = @source,
-         category_confidence = NULL, needs_review = 0, not_counted = 0, transfer_hint = 0, transfer_linked = 1,
+         category_confidence = NULL, needs_review = 0, not_counted = 0, included = 0, transfer_hint = 0, transfer_linked = 1,
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = @id AND ledger_id = @ledger`,
       values,
     )
@@ -432,7 +432,7 @@ export function bond(ctx: AppContext, id: number, pairId: number, opts: { named:
     [pairId, id],
   ]) {
     ctx.q.run(
-      `UPDATE transactions SET transfer_pair_id = @b, transfer_linked = @linked, needs_review = 0, not_counted = 0, transfer_hint = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      `UPDATE transactions SET transfer_pair_id = @b, transfer_linked = @linked, needs_review = 0, not_counted = 0, included = 0, transfer_hint = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
          ${opts.named ? ', transfer_account_id = (SELECT p.account_id FROM transactions p WHERE p.id = @b AND p.ledger_id = @ledger)' : ''}
        WHERE id = @a AND ledger_id = @ledger`,
       { a, b, linked: opts.added ? 0 : 1 },

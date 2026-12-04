@@ -1,5 +1,5 @@
 import { HTTPException } from 'hono/http-exception'
-import { categoryKind, sentKindFlags, unusedColor, type Category, type CategoryCreate, type CategoryGroup, type CategoryList, type CategoryMergeResult, type CategoryUpdate, type Tag, type TagWithCount } from '@chipmunk/shared'
+import { categoryKind, sentKindFlags, unusedColor, type Category, type CategoryCreate, type CategoryKind, type CategoryGroup, type CategoryList, type CategoryMergeResult, type CategoryUpdate, type Tag, type TagWithCount } from '@chipmunk/shared'
 import { badRequest, notFound } from '../lib/http'
 import { requireOwnList, usesSharedList } from './catalog'
 import { moveParts, settleParts, USES_IN_PARTS } from './category-splits'
@@ -21,16 +21,19 @@ interface CategoryRow {
   groupId: number | null
   name: string
   isIncome: number
-  excludeFromTotals: number
+  /** The stored kind transfer (the exclude_from_totals column). */
+  isTransfer: number
+  /** The Exclude from totals switch as it applies (the view's off_totals). */
+  offTotals: number
   archivedAt: string | null
   sort: number
 }
 
 const CATEGORY_COLUMNS =
-  'c.id, c.group_id AS groupId, c.name, c.is_income AS isIncome, c.exclude_from_totals AS excludeFromTotals, c.archived_at AS archivedAt, c.sort'
+  'c.id, c.group_id AS groupId, c.name, c.is_income AS isIncome, c.exclude_from_totals AS isTransfer, c.off_totals AS offTotals, c.archived_at AS archivedAt, c.sort'
 
 export function categoryDTO(r: CategoryRow, labelIds: number[] = [], transactionCount?: number): Category {
-  // The kind is worked out from the row's two flags, and the model's two flags from the kind.
+  // The kind is worked out from the row's two flags, and the model's `isIncome` from the kind. `excludeFromTotals` is the switch.
   const kind = categoryKind(r)
   return {
     id: r.id,
@@ -38,13 +41,30 @@ export function categoryDTO(r: CategoryRow, labelIds: number[] = [], transaction
     name: r.name,
     kind,
     isIncome: kind === 'income',
-    excludeFromTotals: kind === 'transfer',
+    excludeFromTotals: !!r.offTotals,
     labelIds,
     archived: !!r.archivedAt,
     sort: r.sort,
     ...(transactionCount === undefined ? {} : { transactionCount }),
   }
 }
+
+/**
+ * The Exclude from totals switch a category has after a change, and how it's stored: null whenever
+ * it is its kind's default (on for a transfer category, off for the others), so a category whose
+ * switch was never set differently follows its kind when that changes, and one that was keeps it.
+ * `before`: the category as it was (none for a new one). `sent`: the switch the request sets.
+ */
+export function switchAfter(before: Pick<Category, 'kind' | 'excludeFromTotals'> | null, kind: CategoryKind, sent: boolean | undefined) {
+  const byDefault = kind === 'transfer'
+  const kept = before && before.excludeFromTotals !== (before.kind === 'transfer') ? before.excludeFromTotals : byDefault
+  const on = sent ?? kept
+  return { on, stored: on === byDefault ? null : on ? 1 : 0 }
+}
+
+/** Split rows stay in a transfer category that is excluded from totals: one they use can't stop being that (409, refuseCountingSplitRows). */
+export const leavesSplitRowsCounting = (before: Pick<Category, 'kind' | 'excludeFromTotals'>, kind: CategoryKind, on: boolean) =>
+  (before.kind === 'transfer' && kind !== 'transfer') || (before.excludeFromTotals && !on)
 
 export function listCategories(ctx: AppContext): CategoryList {
   const groups = ctx.q.all<CategoryGroup>('SELECT id, name, color, sort FROM ledger_category_groups WHERE ledger_id = @ledger ORDER BY sort, id')
@@ -76,16 +96,17 @@ function requireGroup(ctx: AppContext, groupId: number | null | undefined) {
 /** A category in the ledger's own list. */
 export function createCategory(ctx: AppContext, given: Required<Pick<CategoryCreate, 'name'>> & CategoryCreate) {
   requireOwnList(ctx)
-  const input = { ...given, ...sentKindFlags(given) }
+  const input = given
+  const kind = categoryKind({ isIncome: false, isTransfer: false, ...sentKindFlags(given) })
   const groupId = input.groupId ?? null
   requireGroup(ctx, groupId)
   const id = ctx.q.transaction(() => {
     const sort = ctx.q.pluck<number>('SELECT coalesce(max(sort), -1) + 1 FROM categories WHERE ledger_id = @ledger AND group_id IS @groupId', { groupId })!
     const id = Number(
       ctx.q.run(
-        `INSERT INTO categories (ledger_id, group_id, name, is_income, exclude_from_totals, sort)
-         VALUES (@ledger, @groupId, @name, @isIncome, @excludeFromTotals, @sort)`,
-        { groupId, name: input.name, isIncome: input.isIncome ? 1 : 0, excludeFromTotals: input.excludeFromTotals ? 1 : 0, sort },
+        `INSERT INTO categories (ledger_id, group_id, name, is_income, exclude_from_totals, off_totals, sort)
+         VALUES (@ledger, @groupId, @name, @isIncome, @isTransfer, @offTotals, @sort)`,
+        { groupId, name: input.name, isIncome: kind === 'income' ? 1 : 0, isTransfer: kind === 'transfer' ? 1 : 0, offTotals: switchAfter(null, kind, given.excludeFromTotals).stored, sort },
       ).lastInsertRowid,
     )
     if (input.labelIds?.length) setCategoryLabels(ctx, id, input.labelIds)
@@ -96,15 +117,19 @@ export function createCategory(ctx: AppContext, given: Required<Pick<CategoryCre
 
 /**
  * Changes a category of the ledger's own list (`archived`: whether it's off). One that split rows
- * use can't start counting in totals: 409 (refuseCountingSplitRows).
+ * use stays a transfer category with Exclude from totals on: 409 (refuseCountingSplitRows).
  */
 export function updateCategory(ctx: AppContext, id: number, input: CategoryUpdate & { archived?: boolean }) {
   requireOwnList(ctx)
   const before = getCategory(ctx, id)
-  const { archived, labelIds, kind, ...given } = input
-  const rest = { ...given, ...sentKindFlags({ kind, ...given }, before) }
+  const { archived, labelIds, kind: sentKind, excludeFromTotals, ...given } = input
+  // The kind it has after this, and its switch: written when either is sent.
+  const flags = sentKindFlags({ kind: sentKind, isIncome: given.isIncome }, before)
+  const kind = flags.isTransfer === undefined ? before.kind : categoryKind({ isIncome: flags.isIncome, isTransfer: flags.isTransfer })
+  const { on, stored } = switchAfter(before, kind, excludeFromTotals)
+  const rest = { ...given, ...flags, ...(flags.isTransfer !== undefined || excludeFromTotals !== undefined ? { offTotals: stored } : {}) }
   requireGroup(ctx, rest.groupId)
-  const columns = { name: 'name', groupId: 'group_id', isIncome: 'is_income', excludeFromTotals: 'exclude_from_totals', sort: 'sort' } as const
+  const columns = { name: 'name', groupId: 'group_id', isIncome: 'is_income', isTransfer: 'exclude_from_totals', offTotals: 'off_totals', sort: 'sort' } as const
   const values: Record<string, unknown> = {}
   const sets: string[] = []
   for (const [key, column] of Object.entries(columns) as Array<[keyof typeof columns, string]>) {
@@ -117,8 +142,7 @@ export function updateCategory(ctx: AppContext, id: number, input: CategoryUpdat
     sets.push('archived_at = @archivedAt')
     values.archivedAt = archived ? ctx.now().toISOString() : null
   }
-  // Split rows stay in a category left out of totals.
-  if (rest.excludeFromTotals === false && before.excludeFromTotals) refuseCountingSplitRows(ctx, before)
+  if (leavesSplitRowsCounting(before, kind, on)) refuseCountingSplitRows(ctx, before)
   ctx.q.transaction(() => {
     if (labelIds) setCategoryLabels(ctx, id, labelIds)
     ctx.q.run(`UPDATE categories SET ${[...sets, `updated_at = ${NOW}`].join(', ')} WHERE ledger_id = @ledger AND id = @id`, { ...values, id })

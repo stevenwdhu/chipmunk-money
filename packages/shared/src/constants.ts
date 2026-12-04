@@ -178,30 +178,33 @@ export const CATEGORY_SOURCES = ['user', 'history', 'ai', 'recurring', 'import',
 export type CategorySource = (typeof CATEGORY_SOURCES)[number]
 
 /**
- * What a category is for. A transfer category is for money moving between two of your accounts, and
- * never counts as spending or income. Worked out from the two flags a category row has.
+ * What a category is for. A transfer category is for money moving between two of your accounts.
+ * Worked out from the two flags a category row has. Whether its records count is its own switch
+ * (Exclude from totals), on by default for a transfer category and off for the others.
  */
 export const CATEGORY_KINDS = ['expense', 'income', 'transfer'] as const
 export type CategoryKind = (typeof CATEGORY_KINDS)[number]
-export const categoryKind = (c: { isIncome: unknown; excludeFromTotals: unknown }): CategoryKind =>
-  c.excludeFromTotals ? 'transfer' : c.isIncome ? 'income' : 'expense'
-/** The two flags a kind stands for. Nothing when no kind is given, so the flags sent stay as they are. */
-export const kindFlags = (kind: CategoryKind | undefined) => (kind === undefined ? {} : { isIncome: kind === 'income', excludeFromTotals: kind === 'transfer' })
+export const categoryKind = (c: { isIncome: unknown; isTransfer: unknown }): CategoryKind => (c.isTransfer ? 'transfer' : c.isIncome ? 'income' : 'expense')
+/** The two flags a kind stands for. Nothing when no kind is given, so the flags stay as they are. */
+export const kindFlags = (kind: CategoryKind | undefined) => (kind === undefined ? {} : { isIncome: kind === 'income', isTransfer: kind === 'transfer' })
 /**
- * The two flags to write for what a request sends: its kind's. With no kind, the kind its old flags
- * make with the ones the category has (`before`, none for a new one), so the two are never both
- * set. Nothing when it sends neither.
+ * The two flags to write for what a request sends: its kind's. With no kind, `isIncome` (the older
+ * way to say income or expense) changes the kind the category has (`before`, an expense for a new
+ * one), and a transfer category stays one. Nothing when it sends neither. `excludeFromTotals` is
+ * the category's switch, and says nothing of its kind.
  */
-export const sentKindFlags = (
-  sent: { kind?: CategoryKind; isIncome?: boolean; excludeFromTotals?: boolean },
-  before: { isIncome: boolean; excludeFromTotals: boolean } = { isIncome: false, excludeFromTotals: false },
-) =>
-  sent.kind === undefined && sent.isIncome === undefined && sent.excludeFromTotals === undefined
-    ? {}
-    : kindFlags(sent.kind ?? categoryKind({ isIncome: sent.isIncome ?? before.isIncome, excludeFromTotals: sent.excludeFromTotals ?? before.excludeFromTotals }))
+export const sentKindFlags = (sent: { kind?: CategoryKind; isIncome?: boolean }, before: { kind: CategoryKind } = { kind: 'expense' }) =>
+  sent.kind === undefined && sent.isIncome === undefined ? {} : kindFlags(sent.kind ?? categoryKind({ isIncome: sent.isIncome, isTransfer: before.kind === 'transfer' }))
 
-/** Why a line is in a report's list of what's left out. */
-export const LEFT_OUT_REASONS = ['transfer', 'notCounted', 'transferHint'] as const
+/**
+ * Why a line is in a report's list of what's left out: a transfer, a record set to Exclude by hand
+ * (`notCounted`), one that follows a category excluded from totals, or one that looks like a transfer.
+ */
+export const LEFT_OUT_REASONS = ['transfer', 'notCounted', 'category', 'transferHint'] as const
+
+/** A record follows its category's Exclude from totals switch, or is set by hand to be left out or to count. */
+export const COUNTING = ['category', 'exclude', 'include'] as const
+export type Counting = (typeof COUNTING)[number]
 export type LeftOutReason = (typeof LEFT_OUT_REASONS)[number]
 
 /** How money in pays back money out: `refund`, from the merchant; `payback`, someone's share of a bill you paid. */
@@ -228,7 +231,7 @@ export const DEFAULT_CATEGORY_GROUPS: Array<{
   name: string
   /** Its categories show in this colour. */
   color: string
-  categories: Array<{ name: string; isIncome?: boolean; excludeFromTotals?: boolean; labels?: string[] }>
+  categories: Array<{ name: string; isIncome?: boolean; kind?: 'transfer'; labels?: string[] }>
 }> = [
   {
     name: 'Income',
@@ -374,9 +377,9 @@ export const DEFAULT_CATEGORY_GROUPS: Array<{
     name: 'Transfers',
     color: '#9ca3af',
     categories: [
-      { name: 'Transfer', excludeFromTotals: true },
-      { name: 'Credit card payment', excludeFromTotals: true },
-      { name: 'Savings & investments', excludeFromTotals: true },
+      { name: 'Transfer', kind: 'transfer' },
+      { name: 'Credit card payment', kind: 'transfer' },
+      { name: 'Savings & investments', kind: 'transfer' },
     ],
   },
 ]

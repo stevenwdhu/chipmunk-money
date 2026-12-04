@@ -308,7 +308,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'read',
       summary: 'List the days with transactions',
       description:
-        'The days from `from` to `to` that GET /transactions has transactions on, by the same filters: how many it lists that day, their amounts added up (a transfer’s sides left out), and what they spent and brought in by the reports’ rules (transfers and what’s not counted are counted but add no money). A payback’s money is on its own day here, not its bill’s. Days with none are left out.',
+        'The days from `from` to `to` that GET /transactions has transactions on, by the same filters: how many it lists that day, their amounts added up (a transfer’s sides left out), and what they spent and brought in by the reports’ rules (a transfer inside the ledger and what’s excluded from totals are among the day’s transactions but add no money to these two). A payback’s money is on its own day here, not its bill’s. Days with none are left out.',
       query: transactionDaysQuerySchema,
       response: transactionDaysSchema,
     },
@@ -339,7 +339,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Create a transaction',
       description:
-        'Leave out `categoryId` to let the app suggest one from your history (or AI); suggestions are flagged `needsReview`. With `parts`, it’s split into categories from the start. With an `externalId` that the account already has, nothing is added and the existing transaction is returned with status 200. A transfer is with another account of the ledger, or with a record another ledger holds (`transferPairId`): then the two records are linked, one in each ledger, neither ledger counts them, and both ledgers’ activity says so.' + ACROSS_TRANSFER,
+        'Leave out `categoryId` to let the app suggest one from your history (or AI); suggestions are flagged `needsReview`. With `parts`, it’s split into categories from the start. With an `externalId` that the account already has, nothing is added and the existing transaction is returned with status 200. A transfer is with another account of the ledger, or with a record another ledger holds (`transferPairId`): then the two records are linked, one in each ledger, each ledger counts its side only when the side’s transfer category isn’t excluded from totals or the side is set to count (`counting`), and both ledgers’ activity says so.' + ACROSS_TRANSFER,
       body: transactionCreateSchema,
       response: transactionSchema,
       status: 201,
@@ -367,7 +367,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Change many transactions',
       description:
-        'Set a category, mark Not counted or counted again, add or remove tags, accept suggestions, or delete, for up to 1,000 transactions at once. The result lists each change. Try it with `dryRun=true` first. A transfer keeps its category when the new one is an expense or income category: make it an expense or income again one at a time, with PATCH /transactions/{id}. A transfer category is only for transfers: it goes on both sides of each, and the request is refused (400, and nothing changes) when one of the transactions has no other side and isn’t in that category already.',
+        'Set a category, exclude from totals or count again (`counting`), add or remove tags, accept suggestions, or delete, for up to 1,000 transactions at once. The result lists each change. Try it with `dryRun=true` first. A transfer keeps its category when the new one is an expense or income category: make it an expense or income again one at a time, with PATCH /transactions/{id}. A transfer category is only for transfers: it goes on both sides of each, and the request is refused (400, and nothing changes) when one of the transactions has no other side and isn’t in that category already.',
       body: bulkUpdateSchema,
       response: bulkResultSchema,
       dryRun: true,
@@ -1485,7 +1485,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       ...rep,
       scope: 'read',
       summary: 'Get a period summary',
-      description: `Income, spending by category group and category, and what’s left out of them, each line with why: transfers, what’s marked Not counted, and what looks like a transfer. Leave out \`from\` and \`to\` for all time.${FILTERED} \`filteredOut\` is then what it filters out.`,
+      description: `Income, spending by category group and category, and what’s left out of them, each line with why: transfers, what’s excluded from totals by hand or by its category, and what looks like a transfer. Leave out \`from\` and \`to\` for all time.${FILTERED} \`filteredOut\` is then what it filters out.`,
       query: z.object({ from: isoDate.optional(), to: isoDate.optional() }).extend(filterQuery.shape),
       response: periodSummarySchema,
     },
@@ -1961,9 +1961,9 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'read',
       summary: 'Export transactions as CSV',
       description:
-        'Oldest first, with pending ones last. A transaction split into categories has a row for each part, with the part’s amount and category (and its note, when it has one), so a spreadsheet sums by category. So does a refund or payback that has the category of a split purchase: a row for each part it comes off. With `filter` (a ReportFilter as JSON), the transactions it counts, as GET /transactions lists them: each whole, and transfers and what’s not counted stay in. `notCounted` is `yes` on one marked Not counted.',
+        'Oldest first, with pending ones last. A transaction split into categories has a row for each part, with the part’s amount and category (and its note, when it has one), so a spreadsheet sums by category. So does a refund or payback that has the category of a split purchase: a row for each part it comes off. With `filter` (a ReportFilter as JSON), the transactions it counts, as GET /transactions lists them: each whole, and transfers and what’s excluded from totals stay in. `notCounted` is `yes` on a row excluded from totals by hand or by its expense or income category.',
       query: z.object({ from: isoDate.optional(), to: isoDate.optional() }).extend(filterQuery.shape),
-      file: { contentType: 'text/csv', description: 'date, account, payee, amount, currency, category, group, notes, status, tags, notCounted (`yes` on one marked Not counted)' },
+      file: { contentType: 'text/csv', description: 'date, account, payee, amount, currency, category, group, notes, status, tags, notCounted (`yes` on a row excluded from totals by hand or by its category)' },
     },
     (c, { query }) => {
       const rows = reports.exportRows(c.var.ctx, query.from, query.to, query.filter).map(({ amountMinor, ...rest }) => ({

@@ -418,7 +418,7 @@ export function appRoutes(storage: Storage, bank: BankService) {
                 accountType: 'credit',
                 notes: null,
                 categories: categories
-                  .filter((x) => !x.archived && !x.excludeFromTotals)
+                  .filter((x) => !x.archived && x.kind !== 'transfer')
                   .map((x) => ({ name: x.name, group: null, isIncome: x.isIncome })),
                 examples: [],
               },

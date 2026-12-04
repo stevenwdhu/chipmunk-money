@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
+import { transactionDaysQuerySchema, transactionQuerySchema } from '@chipmunk/shared'
 import { env } from '../env'
+import { exportRows, monthSummary, periodSummary } from '../services/reports'
+import { monthToDate } from '../services/totals'
+import { getTransaction, listTransactionDays, listTransactions } from '../services/transactions'
+import { openStorage } from '../storage'
 import { addLedger, addSharedList, bareDatabase, bareWriter, fillLedger, type LedgerRows } from '../test/world'
 import { APPLICATION_ID, appTables, lastAppliedMigration, openDatabase, shippedMigrations, snapshotDb, type SQLite } from './client'
 import { ledgerMaintenance } from './scope'
@@ -435,5 +440,235 @@ describe('upgrading a database from the baseline', () => {
     sqlite.close()
     // The baseline alone has nothing to migrate, so nothing to snapshot.
     expect(existsSync(path.join(path.dirname(restored), 'backups'))).toBe(shippedJournal.entries.length > 1)
+  })
+})
+
+/**
+ * Migration 0011 (Exclude from totals) changes what no ledger counts. A database that ran 0000 to
+ * 0010 is filled with every state there was, and what each ledger counted is worked out with the
+ * rule as it was before 0011, written out here and never changed. Then the shipped folder upgrades
+ * the file, and the services give the same figures and lists.
+ */
+describe('upgrading a database through 0011, Exclude from totals', () => {
+  // The rule before 0011, as services/totals.ts, reports.ts and transactions.ts had it.
+  const COUNTABLE = 't.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND COALESCE(c.exclude_from_totals, 0) = 0 AND t.not_counted = 0 AND t.transfer_hint = 0'
+  const SPENDING = '(c.is_income = 0 OR (c.id IS NULL AND (t.amount_minor < 0 OR t.link_kind IS NOT NULL)))'
+  const INCOME = '(c.is_income = 1 OR (c.id IS NULL AND t.amount_minor > 0 AND t.link_kind IS NULL))'
+  const LINES = 'transaction_lines t LEFT JOIN ledger_categories c ON c.id = t.category_id AND c.ledger_id = t.ledger_id'
+  const RANGE = "t.date BETWEEN '2026-08-01' AND '2026-08-31'"
+  const linkedTo = (bill: string) =>
+    `EXISTS (SELECT 1 FROM transaction_links l JOIN transactions b ON b.id = l.money_out_id WHERE l.money_in_id = t.id AND b.ledger_id = t.ledger_id AND b.deleted_at IS NULL AND ${bill})`
+  const anyPart = (part: string) => `EXISTS (SELECT 1 FROM transaction_parts sp WHERE sp.transaction_id = t.id AND ${part})`
+  const LISTED = `t.transfer_pair_id IS NULL AND t.not_counted = 0 AND t.transfer_hint = 0
+    AND (t.category_source IS NOT 'linked' OR ${linkedTo('b.not_counted = 0 AND b.transfer_hint = 0')})
+    AND (t.linked_minor = 0 OR t.amount_minor != t.linked_minor OR t.category_source IS 'linked')`
+  const UNLABELLED = `SELECT c.id FROM ledger_categories c WHERE c.ledger_id = @ledger AND c.is_income = 0 AND c.exclude_from_totals = 0
+    AND NOT EXISTS (SELECT 1 FROM category_labels cl WHERE cl.category_id = c.id)`
+  const NO_LABEL = `${LISTED} AND ((t.category_id IS NULL AND t.amount_minor < 0) OR t.category_id IN (${UNLABELLED})
+    OR (t.category_id IS NULL AND t.category_source = 'linked' AND ${linkedTo(`(b.category_id IS NULL OR b.category_id IN (${UNLABELLED}))`)})
+    OR ${anyPart(`((sp.category_id IS NULL AND t.amount_minor < 0) OR sp.category_id IN (${UNLABELLED}))`)})`
+  const LABELLED = '(SELECT cl.category_id FROM category_labels cl WHERE cl.label_id = @label)'
+  const WITH_LABEL = `${LISTED} AND (t.category_id IN ${LABELLED} OR ${anyPart(`sp.category_id IN ${LABELLED}`)})`
+
+  /** What a ledger counted before 0011, in the shapes `after` gives. */
+  function before(sqlite: SQLite, ledger: string, labels: number[]) {
+    const all = <T>(sql: string, params: Record<string, unknown> = {}) => sqlite.prepare(sql).all({ ledger, ...params }) as T[]
+    const ids = (sql: string, params: Record<string, unknown> = {}) => (sqlite.prepare(sql).pluck().all({ ledger, ...params }) as number[]).sort((a, b) => a - b)
+    const side = (is: string, sign: string) =>
+      all(
+        `SELECT t.category_id AS categoryId, sum(${sign}t.amount_minor) AS amountMinor, count(DISTINCT t.id) AS count FROM ${LINES}
+         WHERE t.ledger_id = @ledger AND ${COUNTABLE} AND ${is} AND ${RANGE} GROUP BY t.category_id ORDER BY t.category_id`,
+      )
+    return {
+      totals: all(
+        `SELECT coalesce(sum(CASE WHEN ${SPENDING} THEN -t.amount_minor ELSE 0 END), 0) AS spent, coalesce(sum(CASE WHEN ${INCOME} THEN t.amount_minor ELSE 0 END), 0) AS income,
+           count(DISTINCT t.id) AS n FROM ${LINES} WHERE t.ledger_id = @ledger AND ${COUNTABLE} AND ${RANGE}`,
+      )[0],
+      expenses: side(SPENDING, '-'),
+      income: side(INCOME, ''),
+      excluded: all(
+        `SELECT CASE WHEN t.transfer_pair_id IS NOT NULL OR c.exclude_from_totals = 1 THEN 'transfer' WHEN t.not_counted THEN 'notCounted' ELSE 'transferHint' END AS reason,
+           t.category_id AS categoryId, sum(t.amount_minor) AS amountMinor, count(DISTINCT t.id) AS count FROM ${LINES}
+         WHERE t.ledger_id = @ledger AND t.deleted_at IS NULL AND (t.transfer_pair_id IS NOT NULL OR c.exclude_from_totals = 1 OR t.not_counted OR t.transfer_hint) AND ${RANGE}
+         GROUP BY reason, t.category_id ORDER BY reason, t.category_id`,
+      ),
+      labels: all(
+        `SELECT cl.label_id AS labelId, coalesce(sum(CASE WHEN ${SPENDING} THEN -t.amount_minor ELSE 0 END), 0) AS spentMinor,
+           coalesce(sum(CASE WHEN ${INCOME} THEN t.amount_minor ELSE 0 END), 0) AS incomeMinor
+         FROM transaction_lines t JOIN ledger_categories c ON c.id = t.category_id AND c.ledger_id = t.ledger_id JOIN category_labels cl ON cl.category_id = c.id
+         WHERE t.ledger_id = @ledger AND ${COUNTABLE} AND ${RANGE} GROUP BY cl.label_id ORDER BY cl.label_id`,
+      ),
+      unlabelledSpent: sqlite
+        .prepare(
+          `SELECT coalesce(sum(-t.amount_minor), 0) FROM ${LINES} WHERE t.ledger_id = @ledger AND ${COUNTABLE} AND ${SPENDING} AND ${RANGE}
+             AND NOT EXISTS (SELECT 1 FROM category_labels cl WHERE cl.category_id = c.id)`,
+        )
+        .pluck()
+        .get({ ledger }),
+      byLabel: labels.map((label) => ids(`SELECT t.id FROM transactions t WHERE t.ledger_id = @ledger AND t.deleted_at IS NULL AND ${WITH_LABEL}`, { label })),
+      noLabel: ids(`SELECT t.id FROM transactions t WHERE t.ledger_id = @ledger AND t.deleted_at IS NULL AND ${NO_LABEL}`),
+      days: all(
+        `SELECT l.date, count(*) AS count, sum(CASE WHEN l.transfer_pair_id IS NULL THEN l.amount_minor ELSE 0 END) AS totalMinor,
+           (SELECT coalesce(sum(CASE WHEN ${SPENDING} THEN -t.amount_minor ELSE 0 END), 0) FROM ${LINES} JOIN transactions m ON m.id = t.id AND m.ledger_id = t.ledger_id
+            WHERE t.ledger_id = @ledger AND m.date = l.date AND ${COUNTABLE}) AS spentMinor,
+           (SELECT coalesce(sum(CASE WHEN ${INCOME} THEN t.amount_minor ELSE 0 END), 0) FROM ${LINES} JOIN transactions m ON m.id = t.id AND m.ledger_id = t.ledger_id
+            WHERE t.ledger_id = @ledger AND m.date = l.date AND ${COUNTABLE}) AS incomeMinor
+         FROM transactions l WHERE l.ledger_id = @ledger AND l.deleted_at IS NULL GROUP BY l.date ORDER BY l.date`,
+      ),
+      monthToDate: all(
+        `SELECT t.account_id AS accountId, sum(coalesce(p.amount_minor, t.amount_minor)) AS total FROM transactions t LEFT JOIN transaction_parts p ON p.transaction_id = t.id
+           LEFT JOIN ledger_categories c ON c.id = CASE WHEN p.transaction_id IS NULL THEN t.category_id ELSE p.category_id END AND c.ledger_id = t.ledger_id
+         WHERE t.ledger_id = @ledger AND ${COUNTABLE} AND ${RANGE} GROUP BY t.account_id ORDER BY t.account_id`,
+      ),
+      notCounted: ids('SELECT id FROM transactions WHERE ledger_id = @ledger AND deleted_at IS NULL AND not_counted = 1'),
+      // A record counts when a line of its own does.
+      counted: ids(`SELECT DISTINCT t.id FROM ${LINES} WHERE t.ledger_id = @ledger AND ${COUNTABLE} AND t.id IN (SELECT id FROM transactions WHERE ledger_id = @ledger)`),
+      csvNotCounted: (sqlite.prepare("SELECT payee FROM transactions WHERE ledger_id = @ledger AND deleted_at IS NULL AND not_counted = 1 ORDER BY payee").pluck().all({ ledger }) as string[]),
+    }
+  }
+
+  /** The same from the services, after the upgrade. */
+  function after(storage: ReturnType<typeof openStorage>, ledger: string, labels: number[]): ReturnType<typeof before> {
+    const ctx = storage.ctxOf(ledger)
+    const p = periodSummary(ctx, '2026-08-01', '2026-08-31')
+    const month = monthSummary(ctx, '2026-08')
+    const pick = (c: { categoryId: number | null; amountMinor: number; count: number }) => ({ categoryId: c.categoryId, amountMinor: c.amountMinor, count: c.count })
+    const byCategory = (a: { categoryId: number | null }, b: { categoryId: number | null }) => (a.categoryId ?? 0) - (b.categoryId ?? 0)
+    const list = (query: Record<string, string>) =>
+      listTransactions(ctx, transactionQuerySchema.parse({ limit: '500', ...query }))
+        .items.map((t) => t.id)
+        .sort((a, b) => a - b)
+    const everything = listTransactions(ctx, transactionQuerySchema.parse({ limit: '500' })).items
+    // Nothing is set by hand that wasn't, and nothing set to Include.
+    expect(everything.map((t) => t.counting)).toEqual(everything.map((t) => (t.notCounted ? 'exclude' : 'category')))
+    expect([month.spentMinor, month.incomeMinor, month.transactionCount]).toEqual([p.spentMinor, p.incomeMinor, p.transactionCount])
+    expect(month.byCategory.map(pick).sort(byCategory)).toEqual(p.expenses.flatMap((g) => g.categories.map(pick)).sort(byCategory))
+    const mtd = monthToDate(ctx, ['2026-08-31'])
+    return {
+      totals: { spent: p.spentMinor, income: p.incomeMinor, n: p.transactionCount },
+      expenses: p.expenses.flatMap((g) => g.categories.map(pick)).sort(byCategory),
+      income: p.income.map(pick).sort(byCategory),
+      excluded: p.excluded.categories.map((c) => ({ reason: c.reason, ...pick(c) })).sort((a, b) => a.reason.localeCompare(b.reason) || byCategory(a, b)),
+      labels: p.labels.items.filter((l) => l.spentMinor || l.incomeMinor).map((l) => ({ labelId: l.labelId, spentMinor: l.spentMinor, incomeMinor: l.incomeMinor })),
+      unlabelledSpent: p.labels.unlabelledSpentMinor,
+      byLabel: labels.map((label) => list({ labelId: String(label) })),
+      noLabel: list({ labelId: 'none' }),
+      days: listTransactionDays(ctx, transactionDaysQuerySchema.parse({})).days,
+      monthToDate: [...mtd].filter(([, totals]) => totals[0]).map(([accountId, totals]) => ({ accountId, total: totals[0]! })).sort((a, b) => a.accountId - b.accountId),
+      notCounted: list({ notCounted: 'true' }),
+      counted: everything.filter((t) => t.counted).map((t) => t.id).sort((a, b) => a - b),
+      csvNotCounted: exportRows(ctx).filter((r) => r.notCounted === 'yes').map((r) => String(r.payee)).sort(),
+    }
+  }
+
+  it('changes nothing: totals, what’s left out and why, labels and their lists, days, month to date, the CSV and the Excluded filter are as they were', () => {
+    const file = tempFile('chipmunk.db')
+    const sqlite = bareDatabase({ file, migrations: migrationsFolder(shippedJournal.entries.filter((e) => e.idx <= 10)) })
+    expect(tableColumns(sqlite).transactions).not.toContain('included')
+    addLedger(sqlite, 'A')
+    addLedger(sqlite, 'B')
+    const shared = addSharedList(sqlite)
+    const run = (sql: string, ...params: unknown[]) => Number(sqlite.prepare(sql).run(...params).lastInsertRowid)
+    const category = (name: string, income = 0, transfer = 0) => run('INSERT INTO categories (group_id, name, is_income, exclude_from_totals) VALUES (?, ?, ?, ?)', shared.group, name, income, transfer)
+    const wants = run("INSERT INTO labels (name) VALUES ('Wants')")
+    run('INSERT INTO category_labels (category_id, label_id) VALUES (?, ?)', shared.fun, wants)
+    const cats = { food: shared.food, fun: shared.fun, plain: category('Plain'), salary: category('Salary', 1), transfer: category('Transfer', 0, 1), cards: category('Card payment', 0, 1) }
+    // A transfer category with a label, as a list can have.
+    run('INSERT INTO category_labels (category_id, label_id) VALUES (?, ?)', cats.cards, shared.label)
+    const rows = {
+      A: fillLedger(bareWriter(sqlite, 'A'), { category: shared.food, offCategory: shared.fun }),
+      B: fillLedger(bareWriter(sqlite, 'B'), { category: shared.food, offCategory: shared.food }),
+    }
+    // A's card is shared with B, for a payment split between the two.
+    run('INSERT INTO account_ledgers (ledger_id, account_id, institution_id) VALUES (?, ?, ?)', 'B', rows.A.account, rows.B.institution)
+
+    type More = { category?: number | null; notCounted?: number; hint?: number; waits?: number; source?: string; splitOf?: number; deleted?: string; date?: string }
+    const tx = (ledger: 'A' | 'B', account: number, amount: number, payee: string, more: More = {}) =>
+      run(
+        `INSERT INTO transactions (ledger_id, account_id, date, amount_minor, payee, payee_key, category_id, category_source, not_counted, transfer_hint, transfer_account_id, split_of, deleted_at)
+         VALUES (?, ?, ?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?)`,
+        ledger, account, more.date ?? '2026-08-10', amount, payee, payee, more.category ?? null, more.source ?? null, more.notCounted ?? 0, more.hint ?? 0, more.waits ?? null, more.splitOf ?? null, more.deleted ?? null,
+      )
+    const pair = (a: number, b: number) => {
+      run('UPDATE transactions SET transfer_pair_id = ? WHERE id = ?', b, a)
+      run('UPDATE transactions SET transfer_pair_id = ? WHERE id = ?', a, b)
+    }
+    const link = (kind: string, moneyIn: number, bill: number, amount: number) =>
+      run('INSERT INTO transaction_links (kind, money_in_id, money_out_id, amount_minor) VALUES (?, ?, ?, ?)', kind, moneyIn, bill, amount)
+    const across: Record<string, number[]> = { A: [], B: [] }
+    for (const ledger of ['A', 'B'] as const) {
+      const { account, savings } = rows[ledger]
+      const add = (amount: number, payee: string, more: More = {}) => tx(ledger, account, amount, payee, more)
+      // Expenses and income, with and without a category or a label, and one set not to count by hand.
+      add(-1_200, 'Food', { category: cats.food })
+      add(-800, 'Food by hand', { category: cats.food, notCounted: 1 })
+      add(-640, 'Fun', { category: cats.fun, date: '2026-08-11' })
+      add(-600, 'Plain', { category: cats.plain })
+      add(-300, 'No category out')
+      add(450, 'No category in')
+      add(700, 'No category in by hand', { notCounted: 1 })
+      add(9_000, 'Salary', { category: cats.salary, date: '2026-08-15' })
+      add(-99, 'Deleted', { category: cats.food, deleted: '2026-08-20T00:00:00Z' })
+      // What looks like a transfer, and both.
+      add(-1_000, 'Looks like a transfer', { hint: 1 })
+      add(-110, 'Both', { hint: 1, notCounted: 1 })
+      // Records with no other side in a transfer category, one of them a category with a label.
+      add(-2_000, 'Old transfer', { category: cats.transfer })
+      add(-150, 'Old card payment', { category: cats.cards })
+      // Waiting for its other side: in a transfer category, in none, and in an expense category.
+      add(-900, 'Waiting', { category: cats.transfer, waits: savings })
+      add(-350, 'Waiting with no category', { waits: savings })
+      add(-275, 'Waiting in Food', { category: cats.food, waits: savings })
+      // A transfer inside the ledger, in a transfer category (fillLedger made one with no category).
+      pair(tx(ledger, savings, -1_300, 'To card', { category: cats.transfer }), add(1_300, 'To card', { category: cats.transfer }))
+      // Split into categories, with money in that pays part of it back.
+      const split = add(-5_000, 'Split', { category: cats.food })
+      for (const [sort, part] of [[cats.food, -3_000], [cats.plain, -1_500], [null, -500]].entries()) {
+        run('INSERT INTO transaction_parts (transaction_id, sort, category_id, amount_minor) VALUES (?, ?, ?, ?)', split, sort, part[0], part[1])
+      }
+      link('payback', add(2_500, 'Payback', { date: '2026-08-12' }), split, 1_500)
+      // Refunds linked in full: to a bill that counts, to one set not to count, and to one with no category.
+      link('refund', add(1_000, 'Refund', { category: cats.fun, source: 'linked' }), add(-4_000, 'Bill', { category: cats.fun }), 1_000)
+      link('refund', add(200, 'Refund of one by hand', { category: cats.food, source: 'linked' }), add(-700, 'Bill by hand', { category: cats.food, notCounted: 1 }), 200)
+      link('refund', add(120, 'Refund of no category', { source: 'linked' }), add(-480, 'Bill with no category'), 120)
+      // Its sides of two transfers with the other ledger's records: in a transfer category, and in none.
+      across[ledger] = ledger === 'A' ? [tx('A', savings, -6_000, 'Across', { category: cats.transfer }), tx('A', savings, -2_200, 'Across with no category')] : [tx('B', savings, 6_000, 'Across', { category: cats.transfer }), tx('B', savings, 2_200, 'Across with no category')]
+    }
+    across.A!.forEach((a, i) => pair(a, across.B![i]!))
+    // A payment onto the shared card that A holds, split with B: the share in B, and the row that gives it in A.
+    const payment = tx('A', rows.A.account, 10_000, 'Card payment', { category: cats.cards })
+    tx('B', rows.A.account, 8_000, 'Split between ledgers', { category: cats.cards, splitOf: payment })
+    tx('A', rows.A.account, -8_000, 'Split between ledgers', { category: cats.cards, splitOf: payment })
+    expect(sqlite.pragma('foreign_key_check')).toEqual([])
+
+    const labels = [shared.label, wants]
+    const was = { A: before(sqlite, 'A', labels), B: before(sqlite, 'B', labels) }
+    sqlite.close()
+    // The fixture has something of everything, so nothing below is equal for being empty.
+    for (const ledger of ['A', 'B'] as const) {
+      const w = was[ledger]
+      expect(w.totals, ledger).toMatchObject({ spent: expect.any(Number), income: expect.any(Number) })
+      expect((w.totals as { spent: number }).spent, ledger).toBeGreaterThan(10_000)
+      expect((w.totals as { income: number }).income, ledger).toBeGreaterThan(9_000)
+      expect([...new Set((w.excluded as Array<{ reason: string }>).map((e) => e.reason))], ledger).toEqual(['notCounted', 'transfer', 'transferHint'])
+      expect(w.byLabel.map((l) => l.length > 2), ledger).toEqual([true, true])
+      expect(w.noLabel.length, ledger).toBeGreaterThan(3)
+      expect(w.notCounted.length, ledger).toBe(4)
+      expect(w.unlabelledSpent, ledger).toBeGreaterThan(0)
+    }
+
+    const storage = openStorage({ dataDir: path.dirname(file) })
+    try {
+      expect(tableColumns(storage.sqlite).transactions).toContain('included')
+      expect(storage.sqlite.prepare('SELECT count(*) FROM transactions WHERE included OR NOT (not_counted IN (0, 1))').pluck().get()).toBe(0)
+      expect(storage.sqlite.prepare('SELECT count(*) FROM categories WHERE off_totals IS NOT NULL').pluck().get()).toBe(0)
+      for (const ledger of ['A', 'B'] as const) expect(after(storage, ledger, labels), ledger).toEqual(was[ledger])
+      // A category's switch reads as its kind's default.
+      const switches = storage.sqlite.prepare("SELECT DISTINCT exclude_from_totals AS kind, off_totals AS switch FROM ledger_categories WHERE ledger_id = 'A' ORDER BY 1").all()
+      expect(switches).toEqual([{ kind: 0, switch: 0 }, { kind: 1, switch: 1 }])
+      expect(getTransaction(storage.ctxOf('A'), payment)).toMatchObject({ counting: 'category', counted: false })
+    } finally {
+      storage.close()
+    }
   })
 })

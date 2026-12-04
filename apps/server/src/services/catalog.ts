@@ -60,7 +60,10 @@ export interface CatalogCategory {
   groupId: number | null
   name: string
   isIncome: number
-  excludeFromTotals: number
+  /** The stored kind transfer (exclude_from_totals). */
+  isTransfer: number
+  /** The Exclude from totals switch as stored: null is the kind's default. */
+  offTotals: number | null
   sort: number
 }
 export interface CatalogLabel {
@@ -81,7 +84,7 @@ export function readCatalog(db: SharedList): Catalog {
   return {
     groups: db.all<CatalogGroup>('SELECT id, name, color, sort FROM category_groups WHERE ledger_id IS NULL ORDER BY sort, id'),
     categories: db.all<CatalogCategory>(
-      `SELECT id, group_id AS groupId, name, is_income AS isIncome, exclude_from_totals AS excludeFromTotals, sort
+      `SELECT id, group_id AS groupId, name, is_income AS isIncome, exclude_from_totals AS isTransfer, off_totals AS offTotals, sort
        FROM categories WHERE ledger_id IS NULL ORDER BY sort, id`,
     ),
     labels: db.all<CatalogLabel>('SELECT id, name, color, sort FROM labels WHERE ledger_id IS NULL ORDER BY sort, id'),
@@ -112,7 +115,7 @@ export function seedCatalog(db: SharedList) {
               groupId,
               c.name,
               c.isIncome ? 1 : 0,
-              c.excludeFromTotals ? 1 : 0,
+              c.kind === 'transfer' ? 1 : 0,
               ci,
             ).lastInsertRowid,
           )
@@ -180,7 +183,8 @@ interface OwnCategory {
   id: number
   name: string
   isIncome: number
-  excludeFromTotals: number
+  isTransfer: number
+  offTotals: number | null
   archivedAt: string | null
   groupName: string | null
   groupColor: string | null
@@ -189,7 +193,7 @@ interface OwnCategory {
 /** A ledger's own categories, with their groups' names and colours. */
 function ownCategories(ctx: AppContext): OwnCategory[] {
   return ctx.q.all<OwnCategory>(
-    `SELECT c.id, c.name, c.is_income AS isIncome, c.exclude_from_totals AS excludeFromTotals, c.archived_at AS archivedAt,
+    `SELECT c.id, c.name, c.is_income AS isIncome, c.exclude_from_totals AS isTransfer, c.off_totals AS offTotals, c.archived_at AS archivedAt,
        g.name AS groupName, g.color AS groupColor
      FROM categories c LEFT JOIN category_groups g ON g.id = c.group_id AND g.ledger_id = c.ledger_id
      WHERE c.ledger_id = @ledger ORDER BY c.id`,
@@ -242,15 +246,16 @@ function matchOrAdd(db: SharedList, catalog: Catalog, c: OwnCategory, labels: Ar
   const sort = Math.max(-1, ...catalog.categories.filter((x) => x.groupId === (group?.id ?? null)).map((x) => x.sort)) + 1
   const id = Number(
     db.run(
-      'INSERT INTO categories (group_id, name, is_income, exclude_from_totals, sort) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO categories (group_id, name, is_income, exclude_from_totals, off_totals, sort) VALUES (?, ?, ?, ?, ?, ?)',
       group?.id ?? null,
       c.name,
       c.isIncome,
-      c.excludeFromTotals,
+      c.isTransfer,
+      c.offTotals,
       sort,
     ).lastInsertRowid,
   )
-  catalog.categories.push({ id, groupId: group?.id ?? null, name: c.name, isIncome: c.isIncome, excludeFromTotals: c.excludeFromTotals, sort })
+  catalog.categories.push({ id, groupId: group?.id ?? null, name: c.name, isIncome: c.isIncome, isTransfer: c.isTransfer, offTotals: c.offTotals, sort })
   for (const l of labels) {
     let label = catalog.labels.find((x) => x.name.toLowerCase() === l.name.toLowerCase())
     if (!label) {
@@ -301,7 +306,8 @@ export function leaveSharedList(ctx: AppContext) {
     const groups = ctx.q.all<CatalogGroup>('SELECT id, name, color, sort FROM ledger_category_groups WHERE ledger_id = @ledger ORDER BY id')
     const labels = ctx.q.all<CatalogLabel>('SELECT id, name, color, sort FROM ledger_labels WHERE ledger_id = @ledger ORDER BY id')
     const categories = ctx.q.all<CatalogCategory & { archivedAt: string | null }>(
-      `SELECT id, group_id AS groupId, name, is_income AS isIncome, exclude_from_totals AS excludeFromTotals, archived_at AS archivedAt, sort
+      // The switch as stored: null where it is the kind's default (the view has it as it applies).
+      `SELECT id, group_id AS groupId, name, is_income AS isIncome, exclude_from_totals AS isTransfer, nullif(off_totals, exclude_from_totals) AS offTotals, archived_at AS archivedAt, sort
        FROM ledger_categories WHERE ledger_id = @ledger ORDER BY id`,
     )
     const links = ctx.q.all<{ categoryId: number; labelId: number }>(
@@ -330,13 +336,14 @@ export function leaveSharedList(ctx: AppContext) {
     const categoryIds = new Map<number, number>()
     for (const c of categories) {
       const id = ctx.q.run(
-        `INSERT INTO categories (ledger_id, group_id, name, is_income, exclude_from_totals, archived_at, sort)
-         VALUES (@ledger, @groupId, @name, @isIncome, @excludeFromTotals, @archivedAt, @sort)`,
+        `INSERT INTO categories (ledger_id, group_id, name, is_income, exclude_from_totals, off_totals, archived_at, sort)
+         VALUES (@ledger, @groupId, @name, @isIncome, @isTransfer, @offTotals, @archivedAt, @sort)`,
         {
           groupId: c.groupId === null ? null : (groupIds.get(c.groupId) ?? null),
           name: c.name,
           isIncome: c.isIncome,
-          excludeFromTotals: c.excludeFromTotals,
+          isTransfer: c.isTransfer,
+          offTotals: c.offTotals,
           archivedAt: c.archivedAt,
           sort: c.sort,
         },
@@ -420,11 +427,11 @@ export function joinSharedList(storage: Storage, ctx: AppContext, resolve?: Map<
         off.set(target, off.has(target) && off.get(target) === null ? null : c.archivedAt)
       }
 
-      // Split rows stay in a category left out of totals: refused when theirs goes, or becomes one that counts.
+      // Split rows stay in a transfer category that is excluded from totals: refused when theirs goes, or becomes another kind of one.
       const targets = new Map(readCatalog(db).categories.map((c) => [c.id, c]))
       for (const c of own) {
-        const target = map.get(c.id)
-        if (target === null || target === undefined || !targets.get(target)?.excludeFromTotals) refuseCountingSplitRows(ctx, c)
+        const target = targets.get(map.get(c.id) ?? -1)
+        if (!target?.isTransfer || target.offTotals === 0) refuseCountingSplitRows(ctx, c)
       }
 
       ctx.q.transaction(() => {

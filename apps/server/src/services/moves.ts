@@ -455,12 +455,14 @@ export function moveTransactions(fromCtx: AppContext, ctxOf: CtxOf, input: MoveI
     // sides makes it a matched transfer, which names no account. Both sides moving together keep what they had.
     for (const t of transfers) {
       const r = t.row
+      // Two sides the move brings into one ledger are a transfer inside it, which is never set to Exclude or Include.
+      const inside = !t.together && t.there === toCtx ? ', not_counted = 0, included = 0' : ''
       toCtx.q.run(
-        `UPDATE transactions SET transfer_pair_id = @pairId, transfer_account_id = @accountId, transfer_linked = @linked, transfer_fee_minor = @fee, transfer_discount_minor = @discount
+        `UPDATE transactions SET transfer_pair_id = @pairId, transfer_account_id = @accountId, transfer_linked = @linked, transfer_fee_minor = @fee, transfer_discount_minor = @discount${inside}
          WHERE ledger_id = @ledger AND id = @id`,
         { id: r.id, pairId: t.far.id, accountId: t.together ? r.transferAccountId : null, linked: t.together ? r.transferLinked : 1, fee: r.feeMinor, discount: r.discountMinor },
       )
-      if (!t.together) t.there.q.run('UPDATE transactions SET transfer_pair_id = ?, transfer_linked = 1 WHERE ledger_id = @ledger AND id = ?', r.id, t.far.id)
+      if (!t.together) t.there.q.run(`UPDATE transactions SET transfer_pair_id = ?, transfer_linked = 1${inside} WHERE ledger_id = @ledger AND id = ?`, r.id, t.far.id)
       // Each side in its own ledger's transfer category, unless it is in one already.
       const receives = r.amount > 0 ? r.accountType : t.far.accountType
       for (const [at, id] of [[toCtx, r.id], [t.there, t.far.id]] as const) {

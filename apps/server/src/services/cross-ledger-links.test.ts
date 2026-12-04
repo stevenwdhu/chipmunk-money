@@ -139,8 +139,10 @@ describe('migration 0010', () => {
     expect(count('transaction_lines')).toBe(count('lines_0008'))
     expect(count('transaction_lines')).toBe(20)
     expect(sqlite.prepare('SELECT count(*) FROM transaction_lines WHERE link_kind IS NOT NULL').pluck().get()).toBe(8)
-    // The same rows with the same values, each as many times.
-    const rows = (view: string) => sqlite.prepare(`SELECT * FROM ${view} ORDER BY ledger_id, id, owner_id, link_kind, category_id, amount_minor`).all()
+    // The same rows with the same values, each as many times, in the columns the view had then (0011 adds three at the end).
+    const columns = (sqlite.prepare("SELECT name FROM pragma_table_info('lines_0008')").pluck().all() as string[]).join(', ')
+    expect(columns.split(', ')).toHaveLength(13)
+    const rows = (view: string) => sqlite.prepare(`SELECT ${columns} FROM ${view} ORDER BY ledger_id, id, owner_id, link_kind, category_id, amount_minor`).all()
     expect(rows('transaction_lines')).toEqual(rows('lines_0008'))
   })
 })

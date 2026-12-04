@@ -133,7 +133,7 @@ function narrow(only: Condition[], c: Condition): Condition[] {
  * categories, tag, label, account and search. "No label" is spending in categories without one, as
  * the list has it, so it's on the spending side only. With `into` (a report's filter), each must
  * match as well as its Only count, as the list shows them. `leftOut` is what a filter can't say:
- * needing review, Not counted (a report has only what counts), a search longer than a word can be,
+ * needing review, Excluded (a report has only what counts), a search longer than a word can be,
  * or more conditions than a report holds.
  */
 export function barToFilter(

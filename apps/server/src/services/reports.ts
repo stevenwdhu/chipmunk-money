@@ -28,12 +28,13 @@ import type { AppContext } from './context'
 import { compileFilter, listScope, OWNER_JOIN, RECURRING, reportScope, shareOf, type CompiledFilter } from './filters'
 import { payeeNameOf } from './payee-namer'
 import { today } from './settings'
-import { COUNTABLE, IS_INCOME, IS_SPENDING } from './totals'
+import { COUNTABLE, EXCLUDED, IS_INCOME, IS_SPENDING } from './totals'
 import { getTransactions, transactionSpan } from './transactions'
 
 /**
  * Totals rules:
- *  - Transfers and categories marked "exclude from totals" are ignored.
+ *  - What counts is COUNTABLE (totals.ts): a record follows its category's Exclude from totals switch unless it is set by hand,
+ *    and a transfer inside the ledger never counts. A transfer's side that counts is spending when it's money out, income when it's money in.
  *  - Spending = money out in non-income categories (refunds in the same category reduce it).
  *  - Income = income categories; uncategorized money in also counts as income, uncategorized money out as spending.
  *  - Money in linked to purchases or bills (refunds, paybacks) counts in their categories, a payback on
@@ -52,7 +53,20 @@ const PIN = 't.ledger_id = @ledger'
 const UNCATEGORIZED = { name: 'Uncategorized', color: UNGROUPED_COLOR }
 
 /** What a left-out line with no category is called, by why it's left out. */
-const LEFT_OUT_NAMES: Record<LeftOutReason, string> = { transfer: 'Transfer', notCounted: 'Uncategorized', transferHint: 'Looks like a transfer' }
+const LEFT_OUT_NAMES: Record<LeftOutReason, string> = { transfer: 'Transfer', notCounted: 'Uncategorized', category: 'Uncategorized', transferHint: 'Looks like a transfer' }
+
+/**
+ * Why a line COUNTABLE leaves out is left out, the first that holds: a transfer (a side, a share of a
+ * split payment, one waiting in a transfer category, or one that follows an excluded transfer
+ * category), set to Exclude by hand, following an excluded expense or income category, then the
+ * app's "looks like a transfer" mark.
+ */
+export const LEFT_OUT_REASON = `CASE
+  WHEN t.transfer_pair_id IS NOT NULL OR t.split_of IS NOT NULL
+    OR (COALESCE(c.exclude_from_totals, 0) = 1 AND (t.transfer_account_id IS NOT NULL OR (COALESCE(c.off_totals, 0) = 1 AND t.included = 0))) THEN 'transfer'
+  WHEN t.not_counted THEN 'notCounted'
+  WHEN COALESCE(c.off_totals, 0) = 1 AND t.included = 0 THEN 'category'
+  ELSE 'transferHint' END`
 
 /** A report's filter: left out, everything counts (see services/filters.ts). */
 type Filter = ReportFilter | null | undefined
@@ -143,14 +157,13 @@ export function periodSummary(ctx: AppContext, from?: ISODate, to?: ISODate, fil
   }
   const rank = (id: number | null) => (id === null ? Number.MAX_SAFE_INTEGER : (groupOrder.get(id) ?? 0))
 
-  // Everything COUNTABLE leaves out but deleted rows, with the first reason that holds: a transfer
-  // (or a transfer category), your Not counted switch, then the app's "looks like a transfer" mark.
+  // Everything COUNTABLE leaves out but deleted rows, with why (LEFT_OUT_REASON).
   const excluded = ctx.q
     .all<CategoryAmount & { name: string | null; color: string | null; reason: LeftOutReason }>(
       `SELECT t.category_id AS categoryId, c.name, g.color, c.group_id AS groupId, g.name AS groupName,
          sum(t.amount_minor) AS amountMinor, count(DISTINCT t.id) AS count,
-         CASE WHEN t.transfer_pair_id IS NOT NULL OR c.exclude_from_totals = 1 THEN 'transfer' WHEN t.not_counted THEN 'notCounted' ELSE 'transferHint' END AS reason
-       ${FROM} WHERE ${PIN} AND t.deleted_at IS NULL AND (t.transfer_pair_id IS NOT NULL OR c.exclude_from_totals = 1 OR t.not_counted OR t.transfer_hint)
+         ${LEFT_OUT_REASON} AS reason
+       ${FROM} WHERE ${PIN} AND t.deleted_at IS NULL AND NOT (${COUNTABLE})
          AND t.date BETWEEN ? AND ?
        GROUP BY reason, t.category_id ORDER BY abs(sum(t.amount_minor)) DESC`,
       start,
@@ -438,7 +451,7 @@ export function incomeVsExpense(ctx: AppContext, endMonth: MonthKey, count: numb
  * category. So does a refund or payback that has the category of the one purchase it pays back, when
  * that purchase is split: a row for each of the purchase's parts it comes off, as reports count it.
  * With a filter, the transactions it counts, each whole, as the list has them. `notCounted` is
- * `yes` on one you marked Not counted.
+ * `yes` on a row excluded from totals by hand or by its expense or income category (EXCLUDED).
  */
 export function exportRows(ctx: AppContext, from?: ISODate, to?: ISODate, filter?: Filter) {
   const scope = listScope(filter, {})
@@ -446,7 +459,7 @@ export function exportRows(ctx: AppContext, from?: ISODate, to?: ISODate, filter
     `SELECT t.date, a.name AS account, t.payee, coalesce(p.amount_minor, x.amount_minor, t.amount_minor) AS amountMinor, t.currency, c.name AS category,
        g.name AS categoryGroup, coalesce(p.note, t.notes) AS notes, t.status,
        (SELECT group_concat(tg.name, ' ' ORDER BY tt.tag_id) FROM transaction_tags tt JOIN tags tg ON tg.id = tt.tag_id AND tg.ledger_id = @ledger
-        WHERE tt.transaction_id = t.id) AS tags, CASE WHEN t.not_counted THEN 'yes' ELSE '' END AS notCounted
+        WHERE tt.transaction_id = t.id) AS tags, CASE WHEN ${EXCLUDED} THEN 'yes' ELSE '' END AS notCounted
      FROM transactions t
      JOIN ledger_accounts a ON a.id = t.account_id AND a.ledger_id = t.ledger_id
      LEFT JOIN transaction_parts p ON p.transaction_id = t.id

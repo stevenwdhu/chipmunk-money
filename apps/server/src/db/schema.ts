@@ -243,7 +243,10 @@ export const categories = sqliteTable(
     groupId: integer('group_id').references(() => categoryGroups.id, { onDelete: 'set null' }),
     name: text('name').notNull(),
     isIncome: integer('is_income', { mode: 'boolean' }).notNull().default(false),
+    /** The stored kind transfer. The Exclude from totals switch is offTotals. */
     excludeFromTotals: integer('exclude_from_totals', { mode: 'boolean' }).notNull().default(false),
+    /** The Exclude from totals switch. Null: the kind's default, on for a transfer category and off for the others. */
+    offTotals: integer('off_totals', { mode: 'boolean' }),
     /** Only on a ledger's own categories: a shared one is turned off per ledger (ledger_category_off). */
     archivedAt: text('archived_at'),
     sort: integer('sort').notNull().default(0),
@@ -521,8 +524,10 @@ export const transactions = sqliteTable(
      * bonded by itself, and for anything that isn't a transfer.
      */
     transferAccountId: integer('transfer_account_id').references(() => accounts.id, { onDelete: 'set null' }),
-    /** Your switch on an expense or income: it's kept out of spending and income. A transfer has no use for it (always 0 on one). */
+    /** Set to Exclude by hand: it's kept out of spending and income, whatever its category says. Always 0 on a transfer inside a ledger. */
     notCounted: integer('not_counted', { mode: 'boolean' }).notNull().default(false),
+    /** Set to Include by hand: it counts, whatever its category says. Never 1 with notCounted, and always 0 on a transfer inside a ledger. */
+    included: integer('included', { mode: 'boolean' }).notNull().default(false),
     /**
      * The app's mark on a bank or file row with no other side that is probably half of a transfer.
      * While it has the mark it doesn't count in totals and waits for review.

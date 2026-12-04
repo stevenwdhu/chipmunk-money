@@ -34,7 +34,7 @@ export interface RowsMove {
  * clears its import batch, recurring item, transfer pair and the account its transfer names in the
  * same statement, since guard_transactions_update checks those against the new ledger. Its fee and
  * discount go with its pair: only a transfer has them. It keeps its
- * "Not counted" switch, and loses its "looks like a transfer" mark and its pair's "linked" note. Whatever else is attached to a
+ * Exclude or Include choice, and loses its "looks like a transfer" mark and its pair's "linked" note. Whatever else is attached to a
  * row (links, tags, dues, not-payments, rejections, payloads, another row's pair) must be gone
  * already: tx_move_keeps_refs refuses the row otherwise. Throws unless it moved exactly the rows
  * asked for, all of them still in `from`. Returns how many moved.

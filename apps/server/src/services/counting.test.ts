@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { categoryCreateSchema, categoryKind, kindFlags, transactionCreateSchema, transactionQuerySchema } from '@chipmunk/shared'
+import { categoryCreateSchema, categoryKind, kindFlags, sentKindFlags, transactionCreateSchema, transactionQuerySchema } from '@chipmunk/shared'
 import { categoryId, fileLegacy, makeAccount, testContext, testStorage } from '../test/helpers'
 import { leaveSharedList } from './catalog'
 import { createCatalogCategory, updateCatalogCategory } from './catalog-edit'
@@ -13,8 +13,9 @@ import { monthToDate } from './totals'
 import { bulkUpdate, createTransaction, getTransaction, insertTransaction, listTransactionDays, listTransactions, updateTransaction } from './transactions'
 
 /**
- * What counts (the plan's section 4): the Not counted switch on a record, the "looks like a
- * transfer" mark, the list of what reports leave out, and a category's kind.
+ * What counts: a record set by hand to be excluded through the older `notCounted` field (which
+ * must behave as it always did: Exclude from totals is in exclude-from-totals.test.ts), the "looks
+ * like a transfer" mark, the list of what reports leave out, and a category's kind.
  */
 
 const tx = (input: Record<string, unknown>) => transactionCreateSchema.parse(input)
@@ -205,16 +206,22 @@ describe('a category’s kind', () => {
   const flags = (ctx: AppContext, id: number) =>
     ctx.q.get<{ income: number; excluded: number }>('SELECT is_income AS income, exclude_from_totals AS excluded FROM ledger_categories WHERE ledger_id = @ledger AND id = ?', id)
 
-  it('is worked out from the two flags, and gives the two flags', () => {
-    expect(categoryKind({ isIncome: 0, excludeFromTotals: 0 })).toBe('expense')
-    expect(categoryKind({ isIncome: 1, excludeFromTotals: 0 })).toBe('income')
-    expect(categoryKind({ isIncome: 0, excludeFromTotals: 1 })).toBe('transfer')
-    // Left out of totals wins over income.
-    expect(categoryKind({ isIncome: true, excludeFromTotals: true })).toBe('transfer')
-    expect(kindFlags('expense')).toEqual({ isIncome: false, excludeFromTotals: false })
-    expect(kindFlags('income')).toEqual({ isIncome: true, excludeFromTotals: false })
-    expect(kindFlags('transfer')).toEqual({ isIncome: false, excludeFromTotals: true })
+  it('is worked out from the two flags a row has, and gives the two flags', () => {
+    expect(categoryKind({ isIncome: 0, isTransfer: 0 })).toBe('expense')
+    expect(categoryKind({ isIncome: 1, isTransfer: 0 })).toBe('income')
+    expect(categoryKind({ isIncome: 0, isTransfer: 1 })).toBe('transfer')
+    // A transfer category wins over income.
+    expect(categoryKind({ isIncome: true, isTransfer: true })).toBe('transfer')
+    expect(kindFlags('expense')).toEqual({ isIncome: false, isTransfer: false })
+    expect(kindFlags('income')).toEqual({ isIncome: true, isTransfer: false })
+    expect(kindFlags('transfer')).toEqual({ isIncome: false, isTransfer: true })
     expect(kindFlags(undefined)).toEqual({})
+    // What a request sets: its kind, or the older `isIncome`, which leaves a transfer category one. `excludeFromTotals` says nothing of it.
+    expect(sentKindFlags({})).toEqual({})
+    expect(sentKindFlags({ kind: 'transfer', isIncome: true })).toEqual({ isIncome: false, isTransfer: true })
+    expect(sentKindFlags({ isIncome: true })).toEqual({ isIncome: true, isTransfer: false })
+    expect(sentKindFlags({ isIncome: false }, { kind: 'income' })).toEqual({ isIncome: false, isTransfer: false })
+    expect(sentKindFlags({ isIncome: true }, { kind: 'transfer' })).toEqual({ isIncome: false, isTransfer: true })
   })
 
   it('is on every category of the default list, with the flags as they were', () => {
@@ -225,34 +232,38 @@ describe('a category’s kind', () => {
     for (const name of ['Transfer', 'Credit card payment', 'Savings & investments']) expect(kinds[name], name).toEqual(['transfer', false, true])
   })
 
-  it('is set on create and update in a ledger’s own list, and the flags are still taken when no kind is sent', () => {
+  it('is set on create and update in a ledger’s own list, and `isIncome` is still taken when no kind is sent', () => {
     const ctx = testContext()
     leaveSharedList(ctx)
     const create = (input: Record<string, unknown>) => createCategory(ctx, categoryCreateSchema.parse(input))
     const moving = create({ name: 'Moving money', kind: 'transfer' })
     expect(moving).toMatchObject({ kind: 'transfer', isIncome: false, excludeFromTotals: true })
     expect(flags(ctx, moving.id)).toEqual({ income: 0, excluded: 1 })
-    // The kind wins over flags sent with it.
-    expect(create({ name: 'Tips', kind: 'income', excludeFromTotals: true })).toMatchObject({ kind: 'income', isIncome: true, excludeFromTotals: false })
-    expect(create({ name: 'Plain' })).toMatchObject({ kind: 'expense' })
-    // As before: the flags alone.
+    // The kind wins over `isIncome` sent with it.
+    expect(create({ name: 'Tips', kind: 'income', isIncome: false })).toMatchObject({ kind: 'income', isIncome: true, excludeFromTotals: false })
+    expect(create({ name: 'Plain' })).toMatchObject({ kind: 'expense', excludeFromTotals: false })
+    // As before: `isIncome` alone.
     expect(create({ name: 'Bonus', isIncome: true })).toMatchObject({ kind: 'income', isIncome: true })
-    expect(create({ name: 'Old way', excludeFromTotals: true })).toMatchObject({ kind: 'transfer', excludeFromTotals: true })
+    // `excludeFromTotals` is the switch now: it no longer makes a transfer category, or unmakes one.
+    const work = create({ name: 'Work', excludeFromTotals: true })
+    expect(work).toMatchObject({ kind: 'expense', isIncome: false, excludeFromTotals: true })
+    expect(flags(ctx, work.id)).toEqual({ income: 0, excluded: 0 })
 
     expect(updateCategory(ctx, moving.id, { kind: 'income' })).toMatchObject({ kind: 'income', isIncome: true, excludeFromTotals: false })
     expect(flags(ctx, moving.id)).toEqual({ income: 1, excluded: 0 })
     expect(updateCategory(ctx, moving.id, { kind: 'expense' })).toMatchObject({ kind: 'expense', isIncome: false, excludeFromTotals: false })
-    expect(updateCategory(ctx, moving.id, { excludeFromTotals: true })).toMatchObject({ kind: 'transfer' })
-    expect(updateCategory(ctx, moving.id, { excludeFromTotals: false, isIncome: true })).toMatchObject({ kind: 'income' })
+    expect(updateCategory(ctx, moving.id, { excludeFromTotals: true })).toMatchObject({ kind: 'expense', excludeFromTotals: true })
+    expect(updateCategory(ctx, moving.id, { excludeFromTotals: false, isIncome: true })).toMatchObject({ kind: 'income', excludeFromTotals: false })
     // A change of something else leaves the kind.
     expect(updateCategory(ctx, moving.id, { name: 'Renamed' })).toMatchObject({ name: 'Renamed', kind: 'income' })
-    // The old flags never leave a category both income and transfer: the kind the two make is what's written.
-    const both = create({ name: 'Both', isIncome: true, excludeFromTotals: true })
+    // The older `isIncome` never leaves a category both income and transfer: a transfer category stays one.
+    const both = create({ name: 'Both', kind: 'transfer', isIncome: true })
     expect(both).toMatchObject({ kind: 'transfer', isIncome: false })
     expect(flags(ctx, both.id)).toEqual({ income: 0, excluded: 1 })
     expect(updateCategory(ctx, both.id, { isIncome: true })).toMatchObject({ kind: 'transfer', isIncome: false })
     expect(flags(ctx, both.id)).toEqual({ income: 0, excluded: 1 })
-    expect(updateCategory(ctx, both.id, { excludeFromTotals: false })).toMatchObject({ kind: 'expense' })
+    expect(updateCategory(ctx, both.id, { excludeFromTotals: false })).toMatchObject({ kind: 'transfer', excludeFromTotals: false })
+    expect(flags(ctx, both.id)).toEqual({ income: 0, excluded: 1 })
   })
 
   it('is set on create and update in the shared list', () => {
@@ -264,12 +275,13 @@ describe('a category’s kind', () => {
     expect(updateCatalogCategory(storage, made.id, { kind: 'income' })).toMatchObject({ kind: 'income', isIncome: true, excludeFromTotals: false })
     expect(flags(ctx, made.id)).toEqual({ income: 1, excluded: 0 })
     expect(updateCatalogCategory(storage, made.id, { isIncome: false })).toMatchObject({ kind: 'expense' })
-    const old = createCatalogCategory(storage, { name: 'Old way', excludeFromTotals: true })
-    expect(old.kind).toBe('transfer')
-    // The old income flag alone on a transfer category: still a transfer one, and not income underneath.
+    const old = createCatalogCategory(storage, { name: 'Between accounts', kind: 'transfer' })
+    // The older income flag alone on a transfer category: still a transfer one, and not income underneath.
     expect(updateCatalogCategory(storage, old.id, { isIncome: true })).toMatchObject({ kind: 'transfer', isIncome: false })
     expect(flags(ctx, old.id)).toEqual({ income: 0, excluded: 1 })
-    expect(updateCatalogCategory(storage, old.id, { excludeFromTotals: false }).kind).toBe('expense')
+    // The switch alone leaves the kind.
+    expect(updateCatalogCategory(storage, old.id, { excludeFromTotals: false })).toMatchObject({ kind: 'transfer', excludeFromTotals: false })
+    expect(createCatalogCategory(storage, { name: 'Work', excludeFromTotals: true })).toMatchObject({ kind: 'expense', excludeFromTotals: true })
   })
 
   it('reads a row with both flags as a transfer category, and never rewrites it', () => {

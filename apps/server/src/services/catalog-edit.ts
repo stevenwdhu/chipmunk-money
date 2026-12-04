@@ -3,7 +3,7 @@ import { categoryKind, sentKindFlags, unusedColor, type Category, type CategoryK
 import { badRequest, notFound } from '../lib/http'
 import type { Storage } from '../storage'
 import { onSharedList, readCatalog, usesSharedList, type Catalog, type SharedList } from './catalog'
-import { moveCategoryUsage } from './categories'
+import { leavesSplitRowsCounting, moveCategoryUsage, switchAfter } from './categories'
 import { settleParts } from './category-splits'
 import { refileSplitRows, refuseCountingSplitRows } from './splits'
 
@@ -24,7 +24,7 @@ function categoryDTO(catalog: Catalog, c: Catalog['categories'][number]): Catego
     name: c.name,
     kind,
     isIncome: kind === 'income',
-    excludeFromTotals: kind === 'transfer',
+    excludeFromTotals: !!(c.offTotals ?? c.isTransfer),
     labelIds: catalog.links.filter((l) => l.categoryId === c.id).map((l) => l.labelId),
     archived: false,
     sort: c.sort,
@@ -187,17 +187,19 @@ export function createCatalogCategory(
   storage: Storage,
   given: { name: string; groupId?: number | null; kind?: CategoryKind; isIncome?: boolean; excludeFromTotals?: boolean; labelIds?: number[] },
 ): Category {
-  const input = { ...given, ...sentKindFlags(given) }
+  const input = given
+  const kind = categoryKind({ isIncome: false, isTransfer: false, ...sentKindFlags(given) })
   return edit(storage, (db) => {
     const groupId = input.groupId ?? null
     if (groupId !== null) groupIn(db, groupId)
     const id = Number(
       db.run(
-        'INSERT INTO categories (group_id, name, is_income, exclude_from_totals, sort) VALUES (?, ?, ?, ?, ?)',
+        'INSERT INTO categories (group_id, name, is_income, exclude_from_totals, off_totals, sort) VALUES (?, ?, ?, ?, ?, ?)',
         groupId,
         input.name,
-        input.isIncome ? 1 : 0,
-        input.excludeFromTotals ? 1 : 0,
+        kind === 'income' ? 1 : 0,
+        kind === 'transfer' ? 1 : 0,
+        switchAfter(null, kind, given.excludeFromTotals).stored,
         nextSort(db, 'categories', 'group_id IS ?', groupId),
       ).lastInsertRowid,
     )
@@ -213,16 +215,21 @@ export function updateCatalogCategory(
 ): Category {
   return edit(storage, (db) => {
     const c = categoryIn(db, id)
-    const input = { ...given, ...sentKindFlags(given, c) }
+    const input = given
+    const flags = sentKindFlags(given, c)
+    const kind = flags.isTransfer === undefined ? c.kind : categoryKind({ isIncome: flags.isIncome, isTransfer: flags.isTransfer })
+    // The switch is the shared category's: it applies in every ledger on the list.
+    const { on, stored } = switchAfter(c, kind, given.excludeFromTotals)
     if (input.groupId) groupIn(db, input.groupId)
-    // Split rows stay in a category left out of totals, in every ledger on the list.
-    if (input.excludeFromTotals === false && c.excludeFromTotals) for (const ctx of sharing(storage)) refuseCountingSplitRows(ctx, c)
+    // Split rows stay in a transfer category that is excluded from totals, in every ledger on the list.
+    if (leavesSplitRowsCounting(c, kind, on)) for (const ctx of sharing(storage)) refuseCountingSplitRows(ctx, c)
     db.run(
-      `UPDATE categories SET name = ?, group_id = ?, is_income = ?, exclude_from_totals = ?, sort = ?, updated_at = ${NOW} WHERE ledger_id IS NULL AND id = ?`,
+      `UPDATE categories SET name = ?, group_id = ?, is_income = ?, exclude_from_totals = ?, off_totals = ?, sort = ?, updated_at = ${NOW} WHERE ledger_id IS NULL AND id = ?`,
       input.name ?? c.name,
       input.groupId === undefined ? c.groupId : input.groupId,
-      (input.isIncome ?? c.isIncome) ? 1 : 0,
-      (input.excludeFromTotals ?? c.excludeFromTotals) ? 1 : 0,
+      kind === 'income' ? 1 : 0,
+      kind === 'transfer' ? 1 : 0,
+      stored,
       input.sort ?? c.sort,
       id,
     )

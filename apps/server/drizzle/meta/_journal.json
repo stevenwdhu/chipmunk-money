@@ -78,6 +78,13 @@
       "when": 1796320000000,
       "tag": "0010_cross_ledger_links",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796425471363,
+      "tag": "0011_exclude_from_totals",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   CATEGORY_KINDS,
+  COUNTING,
   ACCOUNT_TYPE_VALUES,
   AI_KINDS,
   BANK_PROVIDERS,
@@ -151,9 +152,12 @@ export const categoryCreateSchema = z.object({
   kind: z
     .enum(CATEGORY_KINDS)
     .optional()
-    .describe('What it is for: `expense`, `income`, or `transfer` (money moving between two of your accounts, never counted as spending or income). Left out: `isIncome` and `excludeFromTotals` say it.'),
+    .describe('What it is for: `expense`, `income`, or `transfer` (money moving between two of your accounts). Left out: `isIncome` says income or expense.'),
   isIncome: z.boolean().default(false).describe('The older way to say `kind` is `income`. Left aside when `kind` is sent.'),
-  excludeFromTotals: z.boolean().default(false).describe('The older way to say `kind` is `transfer`. Left aside when `kind` is sent.'),
+  excludeFromTotals: z
+    .boolean()
+    .optional()
+    .describe('The Exclude from totals switch: its records are left out of spending and income, unless one is set to count. Left out: on for a transfer category, off for an expense or income one. It no longer says the kind: send `kind: "transfer"` for a transfer category.'),
   labelIds: z.array(id).max(50).optional().describe('Labels to put on it.'),
 })
 export type CategoryCreate = z.input<typeof categoryCreateSchema>
@@ -161,9 +165,9 @@ export type CategoryCreate = z.input<typeof categoryCreateSchema>
 export const categoryUpdateSchema = z.object({
   name: name(40).optional(),
   groupId: id.nullable().optional(),
-  kind: z.enum(CATEGORY_KINDS).optional().describe('`expense`, `income` or `transfer`. Left out: `isIncome` and `excludeFromTotals` change it, as before.'),
+  kind: z.enum(CATEGORY_KINDS).optional().describe('`expense`, `income` or `transfer`. Left out: `isIncome` changes it, as before. A category whose switch was never set differently from its kind’s default follows its new kind.'),
   isIncome: z.boolean().optional().describe('Left aside when `kind` is sent.'),
-  excludeFromTotals: z.boolean().optional().describe('Left aside when `kind` is sent.'),
+  excludeFromTotals: z.boolean().optional().describe('The Exclude from totals switch. It no longer changes the kind. Turning it off on a category that shares of a split payment use is refused (409).'),
   labelIds: z.array(id).max(50).optional().describe('Its labels, replacing the ones it has.'),
   sort: z.number().int().optional(),
 })
@@ -272,13 +276,16 @@ export const transactionCreateSchema = z.object({
   notes: optionalText,
   tags: tagNames.default([]),
   status: z.enum(['cleared', 'pending']).default('cleared'),
-  notCounted: z.boolean().optional().describe('true: an expense or income that is kept out of spending and income. Left aside on a transfer, which never counts.'),
+  counting: z.enum(COUNTING).optional().describe(
+    'Whether it counts in spending and income. `category` (the default): it follows its category’s Exclude from totals switch. `exclude`: left out, whatever its category says. `include`: counted, whatever its category says. Left aside on a transfer inside the ledger, which never counts. On a transfer with a record in another ledger it is this ledger’s side only.',
+  ),
+  notCounted: z.boolean().optional().describe('The older way to say `counting` is `exclude` (true). Left aside when `counting` is sent, and on any transfer.'),
   transferAccountId: id
     .nullish()
     .describe(
       'Makes this a transfer with another account of the ledger. A record in that account that fits (the other direction, the same transfer amount, within 5 days) becomes its other side. With none, it waits for the record when that account is synced with a bank, and otherwise the record is added there. `amountMinor` is this side’s total: what leaves or reaches this account, fee and discount counted. An account of another ledger needs `transferPairId` with it (400 otherwise): across ledgers a transfer links two records that are already there.',
     ),
-  transferFeeMinor: feeMinor.optional().describe('This side’s fee, 0 or more. Money out is the transfer’s amount plus the fee less the discount, money in is the amount less the fee plus the discount. Only for a transfer. Not counted in reports.'),
+  transferFeeMinor: feeMinor.optional().describe('This side’s fee, 0 or more. Money out is the transfer’s amount plus the fee less the discount, money in is the amount less the fee plus the discount. Only for a transfer. Reports have no line for it: a side that counts counts its `amountMinor`, fee and discount in it.'),
   transferDiscountMinor: feeMinor.optional().describe('This side’s discount, 0 or more. See `transferFeeMinor`.'),
   pairFeeMinor: feeMinor.optional().describe('The other side’s fee, when `transferAccountId` names its account.'),
   pairDiscountMinor: feeMinor.optional().describe('The other side’s discount, when `transferAccountId` names its account.'),
@@ -327,7 +334,10 @@ export const transactionUpdateSchema = z.object({
   notCounted: z
     .boolean()
     .optional()
-    .describe('true: keep this expense or income out of spending and income. false: count it again. Changing its category never changes this. Left aside on a transfer, which never counts and has it off.'),
+    .describe('The older way to set `counting`: true is `exclude`, false takes an `exclude` off (it then follows its category, and an `include` stays). Left aside when `counting` is sent, and on any transfer.'),
+  counting: z.enum(COUNTING).optional().describe(
+    '`exclude`: left out of spending and income, whatever its category says. `include`: counted, whatever its category says. `category`: it follows its category’s Exclude from totals switch again. Changing its category never changes this. Left aside on a transfer inside the ledger, which never counts. On a transfer with a record in another ledger it is this ledger’s side only, and money out then counts as spending and money in as income. `include` on a share of a split payment is refused (409). Becoming a transfer, or no longer being one, sets it back to `category` unless this is sent.',
+  ),
   transferHint: z
     .literal(false)
     .optional()
@@ -454,19 +464,19 @@ export const transactionQuerySchema = z.object({
   recurringItemId: z.coerce.number().int().positive().optional(),
   q: z.string().trim().max(100).optional(),
   needsReview: boolish.optional(),
-  notCounted: boolish.optional().describe('Only the ones marked Not counted.'),
+  notCounted: boolish.optional().describe('Only the ones excluded from totals by hand (`counting` is `exclude`) or by an expense or income category whose Exclude from totals switch is on (any part of a split).'),
   labelId: z
     .union([z.literal('none'), z.coerce.number().int().positive()])
     .optional()
     .describe('Transactions in categories with this label; `none` for spending in categories without a label (or uncategorized).'),
   filter: filterParam
     .optional()
-    .describe('A report’s filter (ReportFilter, as JSON): transactions with something it counts, a refund or payback judged by its purchase. Transfers and what’s not counted stay listed, as without one.'),
+    .describe('A report’s filter (ReportFilter, as JSON): transactions with something it counts, a refund or payback judged by its purchase. Transfers and what’s excluded from totals stay listed, as without one.'),
   filteredOut: boolish.optional().describe('Instead, the transactions `filter` filters out of totals.'),
   side: z
     .enum(FILTER_SIDES)
     .optional()
-    .describe('Only what reports count as spending (purchases and bills, with their refunds and paybacks) or as income: no transfers, nor what’s not counted.'),
+    .describe('Only what reports count as spending (purchases and bills, with their refunds and paybacks) or as income: no transfers that don’t count, nor what’s excluded from totals.'),
   limit: z.coerce.number().int().min(1).max(500).default(100),
   cursor: z.string().optional(),
 })
@@ -497,7 +507,8 @@ export const payeeSearchQuerySchema = z.object({
 export const bulkUpdateSchema = z.object({
   ids: z.array(id).min(1).max(1000),
   categoryId: id.nullable().optional(),
-  notCounted: z.boolean().optional().describe('Marks them Not counted (true) or counted again (false). A transfer is skipped.'),
+  notCounted: z.boolean().optional().describe('The older way to set `counting`: true is `exclude`, false takes an `exclude` off. A transfer is skipped. Left aside when `counting` is sent.'),
+  counting: z.enum(COUNTING).optional().describe('Sets each to `exclude`, `include` or back to `category` (see PATCH /transactions/{id}). A transfer inside the ledger and a share of a split payment are skipped.'),
   addTags: tagNames.optional(),
   removeTags: tagNames.optional(),
   delete: z.boolean().optional(),
