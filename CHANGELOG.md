@@ -2,6 +2,13 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
+## Unreleased
+
+### Changed
+
+- **A shared account's All ledgers list shows its rows like any other list.** This ledger's transactions look and work there as in its own list: the category picker, tags, links, review marks and a transfer's other side, and a change keeps the row in its place. Another ledger's transactions look the same, read-only: the category with its colour, tags, and a transfer's other account and its ledger. They are still changed by moving them here or in their own ledger.
+- In the API, `AccountTransaction` (`GET /accounts/{id}/transactions`) has `categoryColor`, `tags`, `transfer` (the other account and the ledger that holds the other side, both null for a key that can't use that ledger) and `transaction`, the whole record for a row this ledger holds. The MCP tool `list_account_transactions` shows each one's `tags`, and `isTransfer`, `transferAccount` and `transferLedger`.
+
 ## v0.6.1 (2026-12-03)
 
 Recurring transfers are new here, though the number goes up by a patch only. The database isn't changed, and nothing in the API breaks.

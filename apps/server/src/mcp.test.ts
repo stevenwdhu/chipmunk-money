@@ -440,6 +440,22 @@ describe('MCP server', () => {
     expect(again.data).toMatchObject({ committed: true, newRows: 0, duplicates: 2 })
   })
 
+  it('lists a shared account’s transactions in every ledger with their tags and a transfer’s other account and ledger', async () => {
+    const { key, connect, call, api } = await setup()
+    await api('POST', '/ledgers', { name: 'Family' })
+    const admin = await connect(await key('Admin', ['admin']))
+    const visa = ((await call(admin, 'list_accounts')).data.accounts as Json[]).find((a) => a.type === 'credit')
+    await call(admin, 'share_account', { account: visa.id, ledgers: ['personal', 'family'] })
+    await call(admin, 'add_transactions', { ledger: 'family', transactions: [{ account: visa.id, date: '2026-10-05', amount: -40, payee: 'Zoo', tags: ['trip'] }] })
+    await call(admin, 'add_transactions', { transactions: [{ account: 'TD Chequing', date: '2026-10-05', amount: -200, payee: 'Pay the card', transferAccount: visa.id }] })
+    const listed = await call(admin, 'list_account_transactions', { account: visa.id, from: '2026-10-05', to: '2026-10-05' })
+    const rows = listed.data.transactions as Json[]
+    expect(rows.find((t) => t.payee === 'Zoo')).toMatchObject({ ledger: 'family', tags: ['trip'], isTransfer: false, transferAccount: null, transferLedger: null })
+    expect(rows.find((t) => t.amountMinor === 20_000)).toMatchObject({ ledger: 'personal', tags: [], isTransfer: true, transferAccount: 'TD Chequing', transferLedger: 'personal' })
+    expect(listed.text).toContain('· family · uncategorized · #trip ·')
+    expect(listed.text).toContain('· transfer from TD Chequing in personal ·')
+  })
+
   it('archives a shared account’s home only once its question is answered, and refuses what a key for one ledger can’t reach', async () => {
     const { storage, key, connect, call, api } = await setup()
     await api('POST', '/ledgers', { name: 'Family' })

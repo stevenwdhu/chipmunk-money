@@ -1102,7 +1102,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'read',
     title: 'List a shared account’s transactions in every ledger',
     description:
-      'A shared account’s transactions in whichever ledger holds them, pending ones first, then newest first, each with the account’s total balance after it, like the bank’s statement. A split payment is listed once, with its shares. Only for a shared account, and a key that can use every ledger that has it. For one ledger’s own, use search_transactions with `account`. Pass `cursor` from the previous result for more.',
+      'A shared account’s transactions in whichever ledger holds them, pending ones first, then newest first, each with the account’s total balance after it, like the bank’s statement. A split payment is listed once, with its shares. Each has its tags and, for a side of a transfer, the other account and the ledger that holds the other side. Only for a shared account, and a key that can use every ledger that has it. For one ledger’s own, use search_transactions with `account`. Pass `cursor` from the previous result for more.',
     input: z.object({
       ledger,
       account: nameOrId,
@@ -1127,6 +1127,13 @@ export const TOOLS: ToolDef[] = [
           amountMinor: z.number().describe('Cents. Negative is money out.'),
           amount: z.string(),
           category: z.string().nullable().describe('Its category’s name in the ledger that holds it.'),
+          tags: z.array(z.string()).describe('Its tags’ names in the ledger that holds it.'),
+          isTransfer: z.boolean().describe('A side of a transfer, bonded to its other side or waiting for it.'),
+          transferAccount: z.string().nullable().describe('A transfer’s other account. Null when it isn’t a transfer, and for a key that can’t use the ledger the other side is in.'),
+          transferLedger: z
+            .string()
+            .nullable()
+            .describe('The ledger that holds the other side, by slug: the one that holds this one when both sides are there, or when it waits. Null like `transferAccount`.'),
           notes: z.string().nullable(),
           pending: z.boolean(),
           split: z
@@ -1160,6 +1167,10 @@ export const TOOLS: ToolDef[] = [
         amountMinor: t.amountMinor,
         amount: money(t.amountMinor, t.currency),
         category: t.category,
+        tags: t.tags,
+        isTransfer: t.transfer !== null,
+        transferAccount: t.transfer?.account?.name ?? null,
+        transferLedger: t.transfer?.ledger?.slug ?? null,
         notes: t.notes,
         pending: t.status === 'pending',
         split: t.split && { keptMinor: t.split.keptMinor, kept: money(t.split.keptMinor, t.currency), shares: viewShares(t.split.shares, t.currency) },
@@ -1171,6 +1182,8 @@ export const TOOLS: ToolDef[] = [
           `#${t.id} ${t.date}${t.time ? ` ${t.time}` : ''} ${t.payee}${t.name ? ` (${t.name})` : ''} ${t.amount}`,
           t.ledger,
           t.category ?? 'uncategorized',
+          t.tags.map((x) => `#${x}`).join(' '),
+          t.isTransfer ? `transfer${t.transferAccount ? ` ${t.amountMinor < 0 ? 'to' : 'from'} ${t.transferAccount} in ${t.transferLedger}` : ''}` : '',
           t.split ? `split: ${t.split.shares.map((s) => `${s.ledger} ${s.amount}`).join(', ')}, keeps ${t.split.kept}` : '',
           t.pending ? 'pending' : '',
           `balance ${t.balanceAfter}`,
