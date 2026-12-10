@@ -272,7 +272,7 @@ export const transactionCreateSchema = z.object({
   /** Omit (or null) to let the app categorize from history / AI. */
   categoryId: id
     .nullish()
-    .describe('Leave out to let the app suggest one from your history (or AI). A transfer category is only for a transfer: with no `transferAccountId` or `transferPairId` it is refused (400). On a transfer it is the category of both sides.'),
+    .describe('Leave out to let the app suggest one from your history (or AI). A transfer category is only for a transfer: with no `transferAccountId` or `transferPairId`, and without `transferOutside`, it is refused (400). On a transfer it is the category of both sides.'),
   notes: optionalText,
   tags: tagNames.default([]),
   status: z.enum(['cleared', 'pending']).default('cleared'),
@@ -298,6 +298,12 @@ export const transactionCreateSchema = z.object({
     .boolean()
     .optional()
     .describe('true, with `transferAccountId`: none of the records in that account is its other side, and the matching never bonds it with one that’s there now. It waits for the bank’s record when the account is synced, and otherwise the record is added. Not with `transferPairId`.'),
+  transferOutside: z
+    .boolean()
+    .optional()
+    .describe(
+      'true: a transfer with an account not in Chipmunk, money to or from an account the app doesn’t keep. It has no other side, and no fee or discount (400). Its category is a transfer category: `categoryId` must be one (400), and left out it is the ledger’s transfer category (400 when the ledger has none). Not with `transferAccountId`, `transferPairId` or `transferNew` (400).',
+    ),
   externalId: externalId.nullish(),
   parts: partsInput.optional().describe('Splits it into categories, as PUT /transactions/{id}/parts does: `categoryId` is then left aside.'),
 })
@@ -326,7 +332,7 @@ export const transactionUpdateSchema = z.object({
     .nullable()
     .optional()
     .describe(
-      'Setting one category on a transaction split into categories undoes the split. A transfer category is for a transfer: on a record with no other side it is refused (400), unless it is the category the record already has. On a transfer, a transfer category is set on both sides, and an expense or income category (or null) makes it an expense or income again: it loses its fee, discount and other side, as `transferPairId: null` does.',
+      'Setting one category on a transaction split into categories undoes the split. A transfer category is for a transfer: on a record with no other side it is refused (400), unless `transferOutside` is true or the record is a transfer with an account not in Chipmunk already (`transferOutside`), which may take another transfer category. An expense or income category (or null) on one of those makes it an expense or income. On a transfer, a transfer category is set on both sides, and an expense or income category (or null) makes it an expense or income again: it loses its fee, discount and other side, as `transferPairId: null` does.',
     ),
   notes: optionalText.optional(),
   tags: tagNames.optional(),
@@ -361,6 +367,12 @@ export const transactionUpdateSchema = z.object({
     .boolean()
     .optional()
     .describe('true, with `transferAccountId`: none of the records in that account is its other side, and the matching never bonds it with one that’s there now. A record it was linked with that the app didn’t add stays, no longer linked. It then waits for the bank’s record when the account is synced, and otherwise the record is added. Not with `transferPairId`.'),
+  transferOutside: z
+    .boolean()
+    .optional()
+    .describe(
+      'true: makes it a transfer with an account not in Chipmunk, money to or from an account the app doesn’t keep. It keeps the transfer category it has, or takes the one sent in `categoryId` (400 when that isn’t a transfer category), or the ledger’s (400 when the ledger has none). A transfer with another account loses its other side as with `transferAccountId: null`, and keeps a transfer category. The “looks like a transfer” mark goes, and so do a fee and a discount (sending one is 400). Not with a `transferAccountId` or `transferPairId` that isn’t null, or `transferNew` (400). false, on a transfer with an account not in Chipmunk: it is an expense or income, with the `categoryId` sent or none. false on any other record changes nothing.',
+    ),
   transferAccountId: id
     .nullable()
     .optional()

@@ -147,7 +147,7 @@ describe('making a transfer with another account', () => {
     await expect(w.create({ accountId: w.chequing, amountMinor: -100, transferFeeMinor: 10, categoryId: categoryId(w.ctx, 'Groceries') })).rejects.toThrow('Only a transfer has a fee or a discount.')
     await expect(w.create({ accountId: w.chequing, amountMinor: -100, pairFeeMinor: 10 })).rejects.toThrow('Only a transfer with another account')
     // A transfer is with an account: a transfer category alone makes none, with a fee or without.
-    await expect(w.create({ accountId: w.chequing, amountMinor: -10_100, transferFeeMinor: 100, categoryId: w.transfer })).rejects.toThrow('A transfer category is for a transfer between two of your accounts.')
+    await expect(w.create({ accountId: w.chequing, amountMinor: -10_100, transferFeeMinor: 100, categoryId: w.transfer })).rejects.toThrow('A transfer category is for a transfer. Make this a transfer with its other account')
     await expect(w.create({ accountId: w.chequing, amountMinor: -10_100, transferFeeMinor: 100 })).rejects.toThrow('Only a transfer has a fee or a discount.')
   })
 
@@ -532,7 +532,7 @@ describe('a transfer’s two sides', () => {
     expect(w.get(out.id)).toMatchObject({ transferPairId: out.transferPairId, categoryId: payment })
     expect(w.get(out.transferPairId!).categoryId).toBe(payment)
     // With one that has no other side among them, nothing changes for any.
-    expect(() => bulkUpdate(w.ctx, { ids: [out.id, legacy], categoryId: w.transfer })).toThrow('A transfer category is for a transfer between two of your accounts.')
+    expect(() => bulkUpdate(w.ctx, { ids: [out.id, legacy], categoryId: w.transfer })).toThrow('A transfer category is for a transfer. Make this a transfer with its other account')
     expect(w.get(out.id).categoryId).toBe(payment)
     expect(w.get(legacy).categoryId).toBe(groceries)
   })
@@ -573,7 +573,7 @@ describe('a transfer’s two sides', () => {
 describe('transfer categories are for transfers', () => {
   it('refuses one on a record with no other side, unless it has it already', async () => {
     const w = world()
-    const refused = 'A transfer category is for a transfer between two of your accounts. Pick an expense or income category, or make this a transfer with the other account.'
+    const refused = 'A transfer category is for a transfer. Make this a transfer with its other account, or with an account not in Chipmunk, or pick an expense or income category.'
     const payment = categoryId(w.ctx, 'Credit card payment')
     const plain = await w.create({ accountId: w.chequing, amountMinor: -1_000, payee: 'Shop', categoryId: categoryId(w.ctx, 'Groceries') })
     expect(() => updateTransaction(w.ctx, plain.id, { categoryId: w.transfer, notes: 'changed' })).toThrow(refused)
@@ -596,8 +596,8 @@ describe('transfer categories are for transfers', () => {
     const shop = await w.create({ accountId: w.chequing, amountMinor: -1_500, payee: 'Shop', categoryId: categoryId(w.ctx, 'Groceries') })
     expect(updateTransaction(w.ctx, shop.id, { transferAccountId: w.cash, categoryId: null })).toMatchObject({ categoryId: w.transfer, transferEntered: true })
 
-    // A legacy row (saved under a transfer category with no other side) is an expense. It keeps its category through
-    // any save that doesn't change it, takes no other transfer category, and nothing rewrites it.
+    // A legacy row (saved under a transfer category with no other side) is a transfer with an account not in Chipmunk. It keeps
+    // its category through any save that doesn't change it, may take another transfer category, and nothing rewrites it.
     const legacy = (await w.create({ accountId: w.chequing, amountMinor: -10_100, payee: 'Bob' })).id
     fileLegacy(w.ctx, legacy, 'Transfer')
     expect(w.get(legacy)).toMatchObject({ categoryId: w.transfer, transferPairId: null, transferAccountId: null, transferWaiting: false, transferEntered: false, transferMatched: false })
@@ -605,7 +605,8 @@ describe('transfer categories are for transfers', () => {
     for (const how of [{ notes: 'a loan' }, { categoryId: w.transfer }, { transferPairId: null }, { transferAccountId: null }, { amountMinor: -10_200 }]) {
       expect(updateTransaction(w.ctx, legacy, how)).toMatchObject({ categoryId: w.transfer, categorySource: 'user', transferPairId: null, transferAccountId: null })
     }
-    expect(() => updateTransaction(w.ctx, legacy, { categoryId: payment })).toThrow(refused)
+    expect(updateTransaction(w.ctx, legacy, { categoryId: payment })).toMatchObject({ categoryId: payment, transferOutside: true })
+    expect(updateTransaction(w.ctx, legacy, { categoryId: w.transfer })).toMatchObject({ categoryId: w.transfer, transferOutside: true })
     // A fee is a transfer's: it has none, and can't be given one.
     expect(() => updateTransaction(w.ctx, legacy, { transferFeeMinor: 100 })).toThrow('Only a transfer has a fee or a discount.')
     // It leaves that state by another category, or by being linked: then its category is the transfer's.

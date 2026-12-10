@@ -530,6 +530,11 @@ export const transactionSchema = z
       .describe(
         'It counts in this ledger’s spending or income, any part or line of it, by `counting`, its category’s switch and the rest of the rules: a transfer inside the ledger, a share of a split payment and a record that looks like a transfer never count. The same for every key.',
       ),
+    transferOutside: z
+      .boolean()
+      .describe(
+        'A transfer with an account not in Chipmunk: it is in a transfer category, has no other side and names no account, and isn’t a share of a payment split between ledgers. It follows its category’s Exclude from totals switch, and `counting` sets it by hand.',
+      ),
     transferHint: z
       .boolean()
       .describe('It looks like one half of a transfer and has no other side yet. Until you link it, give it a category or say it isn’t one, it has no category and isn’t counted in spending or income.'),

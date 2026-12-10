@@ -197,7 +197,7 @@ describe('the "looks like a transfer" mark', () => {
     // Saving it with no category, as a form does, isn't a decision either.
     expect(updateTransaction(ctx, row, { categoryId: null, notes: 'hm' })).toMatchObject(MARKED)
     // Refused like any record with no other side.
-    expect(() => updateTransaction(ctx, row, { categoryId: categoryId(ctx, 'Transfer') })).toThrow('A transfer category is for a transfer between two of your accounts.')
+    expect(() => updateTransaction(ctx, row, { categoryId: categoryId(ctx, 'Transfer') })).toThrow('A transfer category is for a transfer. Make this a transfer with its other account')
 
     const linked = updateTransaction(ctx, row, { transferAccountId: cash })
     expect(linked).toMatchObject({ transferHint: false, transferAccountId: cash, categoryId: categoryId(ctx, 'Transfer'), needsReview: false })
@@ -460,7 +460,7 @@ describe('over HTTP, with a bank sync', () => {
 
     // A transfer category on a record with no other side is refused, the mark's own way out isn't.
     const refused = await call('PATCH', `/ledgers/personal/transactions/${id('b1')}`, { categoryId: categoryId(personal, 'Credit card payment') })
-    expect(refused).toMatchObject({ status: 400, message: expect.stringContaining('A transfer category is for a transfer between two of your accounts.') })
+    expect(refused).toMatchObject({ status: 400, message: expect.stringContaining('A transfer category is for a transfer. Make this a transfer with its other account') })
     expect((await call('PATCH', `/ledgers/personal/transactions/${id('b1')}`, { transferHint: true })).status).toBe(400)
     expect((await call('PATCH', `/ledgers/personal/transactions/${id('b1')}`, { transferHint: false })).body).toMatchObject(PLAIN)
     // The next sync doesn't mark it again.

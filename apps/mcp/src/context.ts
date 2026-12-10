@@ -210,6 +210,9 @@ export const transactionView = z.object({
     .nullable()
     .describe('The ledger that holds the other side, by slug, when it isn’t this one: two records, one in each ledger, linked as a transfer. `transferAccount` is an account of that ledger. Null otherwise, and for a key that can’t use that ledger.'),
   transferWaiting: z.boolean().describe('It names its other account, and the other side isn’t there yet: it bonds when the bank sends it.'),
+  transferOutside: z
+    .boolean()
+    .describe('A transfer with an account not in Chipmunk: money to or from an account the app doesn’t keep. It is in a transfer category and has no other side (`isTransfer` is false). It follows its category’s Exclude from totals switch like any record, or `counting` set by hand.'),
   transferFeeMinor: z.number().describe('This side’s fee in cents, 0 or more. `amountMinor` counts it. Reports have no line for it: a side that counts counts it in `amountMinor`.'),
   transferFee: z.string(),
   transferDiscountMinor: z.number().describe('This side’s discount in cents, 0 or more. `amountMinor` counts it. See `transferFeeMinor`.'),
@@ -292,6 +295,7 @@ export function viewTransaction(t: Transaction, lk: Lookups): TransactionView {
     transferAccountId: t.transferAccountId,
     transferLedger: t.transferLedger?.slug ?? null,
     transferWaiting: t.transferWaiting,
+    transferOutside: t.transferOutside,
     transferFeeMinor: t.transferFeeMinor,
     transferFee: money(t.transferFeeMinor, t.currency),
     transferDiscountMinor: t.transferDiscountMinor,
@@ -329,13 +333,14 @@ export function transactionLine(t: TransactionView): string {
     t.notes ? `“${t.notes}”` : '',
     t.pending ? 'pending' : '',
     t.transferAccount ? `transfer ${t.amountMinor < 0 ? 'to' : 'from'} ${t.transferAccount}${t.transferLedger ? ` in ${t.transferLedger}` : ''}${t.transferWaiting ? ', waiting for its other side' : ''}` : '',
+    t.transferOutside ? 'transfer with an account not in Chipmunk' : '',
     t.transferFeeMinor ? `including fee ${t.transferFee}` : '',
     t.transferDiscountMinor ? `including discount ${t.transferDiscount}` : '',
     t.transferHint ? 'looks like a transfer' : '',
     // By hand, or by its category. Not said of linked money in: it can count in its bill's ledger and not in this one.
-    t.counting === 'exclude' || (!t.counted && !t.isTransfer && !t.transferHint && !t.split && !(t.amountMinor > 0 && t.links.length))
+    t.counting === 'exclude' || (!t.counted && !t.isTransfer && !t.transferOutside && !t.transferHint && !t.split && !(t.amountMinor > 0 && t.links.length))
       ? 'excluded from totals'
-      : t.counted && t.isTransfer
+      : t.counted && (t.isTransfer || t.transferOutside)
         ? 'counts in totals'
         : '',
     splitWords(t),
@@ -403,7 +408,7 @@ export const categoryView = z.object({
   group: z.string().nullable(),
   kind: z
     .enum(CATEGORY_KINDS)
-    .describe('`expense`, `income`, or `transfer`: for a transfer between two of your accounts, refused on a transaction with no other account.'),
+    .describe('`expense`, `income`, or `transfer`: for a transfer between two of your accounts or with an account not in Chipmunk (`transferOutside`), refused on any other transaction with no other account.'),
   isIncome: z.boolean().describe('`kind` is `income`.'),
   excludeFromTotals: z
     .boolean()

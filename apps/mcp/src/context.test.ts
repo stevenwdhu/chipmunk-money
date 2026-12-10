@@ -94,3 +94,14 @@ describe('a refund or payback link with a record in another ledger', () => {
     expect(transactionLine({ ...full, counting: 'exclude' })).toContain('excluded from totals')
   })
 })
+
+describe('a transfer with an account not in Chipmunk', () => {
+  it('says so, and is excluded only when set by hand, as a transfer is', () => {
+    const t = { id: 7, date: '2026-11-30', datetime: null, payee: 'To Mum', name: null, amountMinor: -5000, currency: 'CAD', accountId: 1, categoryId: null, needsReview: false, categorySource: null, notes: null, tags: [], status: 'cleared', transferPairId: null, transferLedger: null, transferAccountId: null, transferWaiting: false, transferOutside: true, transferFeeMinor: 0, transferDiscountMinor: 0, notCounted: false, counting: 'category', counted: false, transferHint: false, links: [], externalId: null, split: null, parts: null } as unknown as Transaction
+    const v = viewTransaction(t, lk)
+    expect(v).toMatchObject({ transferOutside: true, isTransfer: false })
+    expect(transactionLine(v)).toContain('transfer with an account not in Chipmunk')
+    expect(transactionLine(v)).not.toContain('excluded')
+    expect(transactionLine({ ...v, counted: true })).toContain('counts in totals')
+  })
+})

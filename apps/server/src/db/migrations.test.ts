@@ -561,7 +561,7 @@ describe('upgrading a database through 0011, Exclude from totals', () => {
     }
   }
 
-  it('changes nothing: totals, what’s left out and why, labels and their lists, days, month to date, the CSV and the Excluded filter are as they were', () => {
+  it('changes nothing: totals, what’s left out and why, labels and their lists (but for uncounted records in a transfer category), days, month to date, the CSV and the Excluded filter are as they were', () => {
     const file = tempFile('chipmunk.db')
     const sqlite = bareDatabase({ file, migrations: migrationsFolder(shippedJournal.entries.filter((e) => e.idx <= 10)) })
     expect(tableColumns(sqlite).transactions).not.toContain('included')
@@ -662,7 +662,14 @@ describe('upgrading a database through 0011, Exclude from totals', () => {
       expect(tableColumns(storage.sqlite).transactions).toContain('included')
       expect(storage.sqlite.prepare('SELECT count(*) FROM transactions WHERE included OR NOT (not_counted IN (0, 1))').pluck().get()).toBe(0)
       expect(storage.sqlite.prepare('SELECT count(*) FROM categories WHERE off_totals IS NOT NULL').pluck().get()).toBe(0)
-      for (const ledger of ['A', 'B'] as const) expect(after(storage, ledger, labels), ledger).toEqual(was[ledger])
+      // A label's list no longer has what its total never had: a record in a transfer category that doesn't count (the old
+      // records with no other side, now transfers with an account not in Chipmunk, and a split payment's rows).
+      const inTransferCategory = new Set(storage.sqlite.prepare('SELECT id FROM transactions WHERE category_id IN (SELECT id FROM categories WHERE exclude_from_totals = 1)').pluck().all() as number[])
+      for (const ledger of ['A', 'B'] as const) {
+        const byLabel = was[ledger].byLabel.map((l) => l.filter((id) => !inTransferCategory.has(id)))
+        expect(byLabel, ledger).not.toEqual(was[ledger].byLabel)
+        expect(after(storage, ledger, labels), ledger).toEqual({ ...was[ledger], byLabel })
+      }
       // A category's switch reads as its kind's default.
       const switches = storage.sqlite.prepare("SELECT DISTINCT exclude_from_totals AS kind, off_totals AS switch FROM ledger_categories WHERE ledger_id = 'A' ORDER BY 1").all()
       expect(switches).toEqual([{ kind: 0, switch: 0 }, { kind: 1, switch: 1 }])

@@ -1114,15 +1114,16 @@ export function setItemCategory(ctx: AppContext, itemId: number, categoryId: num
  * An item's category is on all its payments: set when they're linked and whenever it changes, over
  * a payee's, AI's or one set by hand. Their refunds follow them. An item without one leaves them be,
  * and a payment split into categories keeps its parts: the item's category isn't put on it, nor on
- * a side of a transfer, which keeps its transfer category. Nor is a transfer category put on any
- * (an item from before may have one): only a transfer has one.
+ * a side of a transfer or a transfer with an account not in Chipmunk, which keeps its transfer
+ * category. Nor is a transfer category put on any (an item from before may have one): only a transfer has one.
  */
 function applyItemCategory(ctx: AppContext, itemId: number) {
   const categoryId = itemCategoryOf(ctx, itemId)
   if (!categoryId || ctx.q.pluck('SELECT 1 FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1 AND id = ?', categoryId)) return
   const ids = ctx.q.column<number>(
     `SELECT id FROM transactions WHERE ledger_id = @ledger AND recurring_item_id = @item AND (category_id IS NOT @category OR needs_review = 1) AND ${noParts('transactions')}
-       AND NOT ${TRANSFER_SIDE('transactions')}`,
+       AND NOT ${TRANSFER_SIDE('transactions')}
+       AND (category_id IS NULL OR category_id NOT IN (SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1))`,
     { item: itemId, category: categoryId },
   )
   for (const id of ids) {

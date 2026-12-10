@@ -261,6 +261,7 @@ export function toListRow(row: AccountTransaction, accountId: number): ListRow {
     notCounted: false,
     counting: 'category',
     counted: false,
+    transferOutside: false,
     transferHint: false,
     links: [],
     bankCategory: null,

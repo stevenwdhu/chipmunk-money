@@ -289,7 +289,15 @@ describe('MCP server', () => {
     expect((await call(agent, 'update_transaction', { id: gift.id, notCounted: false })).data.transaction).toMatchObject({ notCounted: false, counting: 'category', counted: true })
     const refused = await call(agent, 'update_transaction', { id: gift.id, category: 'Transfer' })
     expect(refused.isError).toBe(true)
-    expect(refused.text).toContain('A transfer category is for a transfer between two of your accounts.')
+    expect(refused.text).toContain('A transfer category is for a transfer. Make this a transfer with its other account')
+
+    // `transferOutside`: a transfer with an account not in Chipmunk, in a transfer category, out of totals by its category. `false` makes it an expense again.
+    const away = await call(agent, 'add_transactions', { transactions: [{ account: 'TD Chequing', date: '2026-10-02', amount: -500, payee: 'To Mum’s bank', transferOutside: true }] })
+    expect(away.data.added[0]).toMatchObject({ transferOutside: true, isTransfer: false, transferAccount: null, category: 'Transfer', counted: false })
+    expect(away.text).toContain('transfer with an account not in Chipmunk')
+    expect(away.text).not.toContain('excluded from totals')
+    expect((await call(agent, 'update_transaction', { id: gift.id, transferOutside: true })).data.transaction).toMatchObject({ transferOutside: true, category: 'Transfer' })
+    expect((await call(agent, 'update_transaction', { id: gift.id, transferOutside: false })).data.transaction).toMatchObject({ transferOutside: false, category: null })
 
     // `transferAccount: null`: not a transfer any more. The side the app added goes, and this one is an expense with no category.
     const sent = (await call(agent, 'add_transactions', { transactions: [{ account: 'TD Chequing', date: '2026-10-02', amount: -300, payee: 'To TFSA', transferAccount: 'Wealthsimple TFSA' }] })).data.added[0]

@@ -132,8 +132,15 @@ const transferFields = {
   pairDiscount: fee.describe('In dollars: the other side’s discount.'),
   transferPair: z.number().int().optional().describe('The id of the record in the other account that is this transfer’s other side, when the app would pick the wrong one. It must fit (the other direction, the same amount, within 31 days, in any category). It may be a record another ledger holds, in a ledger this key can use too (find it with list_transactions there): the two are linked as they are, each stays in its ledger and takes that ledger’s transfer category. `transferAccount` can be left out.'),
   transferNew: z.boolean().optional().describe('true: none of the records in `transferAccount` is its other side. It waits for the bank’s record when that account is synced, and otherwise the record is added there. Never in another ledger: link a record that ledger holds with `transferPair`.'),
+  transferOutside: z
+    .boolean()
+    .optional()
+    .describe(
+      'true: a transfer with an account not in Chipmunk, money to or from an account the app doesn’t keep. It has no other side and no fee or discount. Its `category` must be a transfer category, and left out it keeps the transfer category it has or takes the ledger’s. Not with `transferAccount`, `transferPair` or `transferNew`. A transfer with another account loses its other side, as with `transferAccount: null`. false, on one that is a transfer with an account not in Chipmunk: it is an expense or income, in the `category` given or none.',
+    ),
 }
-const transferBody = (t: { transferFee?: number; transferDiscount?: number; pairFee?: number; pairDiscount?: number; transferPair?: number; transferNew?: boolean }) => ({
+const transferBody = (t: { transferFee?: number; transferDiscount?: number; pairFee?: number; pairDiscount?: number; transferPair?: number; transferNew?: boolean; transferOutside?: boolean }) => ({
+  transferOutside: t.transferOutside,
   transferPairId: t.transferPair,
   transferNew: t.transferNew,
   transferFeeMinor: t.transferFee === undefined ? undefined : toMinor(t.transferFee),
@@ -553,7 +560,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Add transactions',
     description:
-      'Adds up to 100 transactions. Give each an `externalId` (for example the bank’s id) to make retries safe: one that the account already has is not added again. Leave out `category` and the app suggests one from your history (or AI), flagged for review. A transfer is between two accounts of the ledger (`transferAccount`), or with a record another ledger holds already (`transferPair`). Money to or from anyone else is an expense or an income, and a transfer category on one is refused.',
+      'Adds up to 100 transactions. Give each an `externalId` (for example the bank’s id) to make retries safe: one that the account already has is not added again. Leave out `category` and the app suggests one from your history (or AI), flagged for review. A transfer is between two accounts of the ledger (`transferAccount`), or with a record another ledger holds already (`transferPair`). Money to or from an account the app doesn’t keep is a transfer with an account not in Chipmunk (`transferOutside`). Money to or from anyone else is an expense or an income, and a transfer category on one is refused.',
     input: z.object({
       ledger,
       transactions: z
@@ -639,7 +646,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Update a transaction',
     description:
-      'Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless it is the one it has already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused. A transfer linked with a record in another ledger: changing its amount, fee or category, or ending the link, needs a key that can use both ledgers, and never changes that record’s amount, date or payee. So does changing the amount, date or whether it is excluded (`counting` or `notCounted`) of money in linked as a refund or payback with a purchase or bill in another ledger, which counts it.',
+      'Changes only the fields you give. Setting `category` also teaches the app this payee, and undoes a split by category (split_by_category). `tags` replaces all tags. A transfer category is only for a transfer: on a transaction with no other account it is refused, unless `transferOutside` is true or it is a transfer with an account not in Chipmunk already. In a transfer, a side from a bank or a file keeps its amount (change the other side’s, or set a fee or a discount), and a change that leaves the two sides unbalanced is refused. A transfer linked with a record in another ledger: changing its amount, fee or category, or ending the link, needs a key that can use both ledgers, and never changes that record’s amount, date or payee. So does changing the amount, date or whether it is excluded (`counting` or `notCounted`) of money in linked as a refund or payback with a purchase or bill in another ledger, which counts it.',
     input: z.object({
       ledger,
       id: z.number().int(),
@@ -735,7 +742,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Set categories',
     description:
-      'Sets the category of many transactions at once, each to its own category. This is how to work through the review queue: it also teaches the app, so the same payee is categorized automatically next time. A transfer keeps its category when the new one is an expense or income category: use update_transaction to make it an expense or income again. A transfer category goes on both sides of a transfer, and the whole request is refused when any of the transactions has no other account and isn’t in that category already. Try `dryRun: true` first for big changes.',
+      'Sets the category of many transactions at once, each to its own category. This is how to work through the review queue: it also teaches the app, so the same payee is categorized automatically next time. A transfer keeps its category when the new one is an expense or income category: use update_transaction to make it an expense or income again. A transfer category goes on both sides of a transfer, and the whole request is refused when any of the transactions has no other account and isn’t a transfer with an account not in Chipmunk already (`transferOutside`) or in that category already. Try `dryRun: true` first for big changes.',
     input: z.object({
       ledger,
       assignments: z
@@ -1310,7 +1317,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'read',
     title: 'List categories',
     description:
-      'Categories by group, with your labels on them (such as Need or Want), each with its `kind`: `expense`, `income` or `transfer`. A transfer category is for a transfer between two of your accounts, and is refused on a transaction with no other account. Each category has an Exclude from totals switch (`excludeFromTotals`), on by default for a transfer category and off for the others: its records are left out of spending and income unless one is set to count.',
+      'Categories by group, with your labels on them (such as Need or Want), each with its `kind`: `expense`, `income` or `transfer`. A transfer category is for a transfer: between two of your accounts, or with an account not in Chipmunk (`transferOutside`), and is refused on any other transaction with no other account. Each category has an Exclude from totals switch (`excludeFromTotals`), on by default for a transfer category and off for the others: its records are left out of spending and income unless one is set to count.',
     input: z.object({ ledger, includeArchived: z.boolean().default(false) }),
     output: z.object({ ledger: z.string(), groups: z.array(z.object({ group: z.string(), categories: z.array(categoryView) })) }),
     annotations: READ,
