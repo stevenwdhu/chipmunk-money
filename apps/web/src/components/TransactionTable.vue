@@ -67,7 +67,7 @@ import { kindsFor, NOT_TRANSFER } from '@/lib/categories'
 import { shortDate } from '@/lib/format'
 import { currentLedger, ledgerApi } from '@/lib/ledger'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { feeLines, feeNote, foldTransfers, hintCategory, namesAccount, NOT_SELECTABLE, selectable, totalsTag, TOTALS_TITLE, transferAmount, transferWith } from '@/lib/transfer'
+import { feeLines, feeNote, foldTransfers, hintCategory, isTransfer, namesAccount, NOT_SELECTABLE, OUTSIDE_NAME, selectable, totalsTag, TOTALS_TITLE, transferAmount, transferWith } from '@/lib/transfer'
 import TransferSum from '@/components/TransferSum.vue'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
@@ -533,7 +533,7 @@ const otherName = useTransferAccountName(() => items.value.some((t) => t.transfe
 const transferOf = (tx: Item) =>
   tx.across && !tx.across.here
     ? { category: tx.across.category, ...transferAcross(tx.across) }
-    : { category: categories.value.get(tx.categoryId ?? -1)?.name, name: otherName(tx), ledger: tx.transferLedger }
+    : { category: categories.value.get(tx.categoryId ?? -1)?.name, name: tx.transferOutside ? OUTSIDE_NAME : otherName(tx), ledger: tx.transferLedger }
 /** The category a row shows: for another ledger's that looks like a transfer, that ledger's transfer category. */
 const shownIn = (tx: Item) =>
   tx.across && !tx.across.here && tx.transferHint
@@ -759,7 +759,7 @@ async function accept(tx: Transaction & Pick<Item, 'across'>) {
                 <CategoryParts :parts="tx.parts" />
               </TableCell>
               <TableCell v-else-if="col === 'category'" :style="columns.cellStyle(col)" class="max-w-0" @click.stop>
-                <span v-if="namesAccount(tx)" class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, transferOf(tx).name)">
+                <span v-if="isTransfer(tx)" class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, transferOf(tx).name)">
                   <ArrowLeftRight class="size-3.5 shrink-0" /><span class="truncate">{{ transferOf(tx).category ?? 'Transfer' }}</span>
                   <!-- Its other side is a record another ledger holds. -->
                   <LedgerMark v-if="transferOf(tx).ledger" :ledger="ledgerOf(transferOf(tx).ledger!.slug)" size="sm" />

@@ -57,10 +57,11 @@ import {
   deleteWords,
   endingNote,
   handEntered,
-  isLegacy,
+  isTransfer,
   listed,
   moneyChanged,
   namesAccount,
+  OUTSIDE,
   saveFields,
   sideTotal,
   nearFill,
@@ -253,11 +254,11 @@ function lastAccount(): number | null {
 function reset(keep = false) {
   const tx = editing.value
   if (tx) {
-    // A transfer has another account: its other side's, or the one it waits for. Anything else is an expense or an income by its sign.
-    const transfer = namesAccount(tx)
+    // A transfer has another account: its other side's, the one it waits for, or one not in Chipmunk. Anything else is an expense or an income by its sign.
+    const transfer = isTransfer(tx)
     // "Link to an account" in the overview opens a record that looks like a transfer on Transfer.
     kind.value = transfer || (props.defaults.transfer && tx.transferHint && !tx.split) ? 'transfer' : tx.amountMinor > 0 ? 'income' : 'expense'
-    transferAccountId.value = tx.transferAccountId
+    transferAccountId.value = tx.transferOutside ? OUTSIDE : tx.transferAccountId
     direction.value = tx.amountMinor > 0 ? 'in' : 'out'
     feeText.own = { fee: feeAsText(tx.transferFeeMinor), discount: feeAsText(tx.transferDiscountMinor) }
     feeText.pair = { fee: '', discount: '' }
@@ -451,6 +452,8 @@ const otherGroups = computed(() =>
 )
 const accountOf = (id: number | null) => accountsById.value.get(id ?? -1) ?? others.byId.value.get(id ?? -1)?.account
 const otherAccount = computed(() => (kind.value === 'transfer' && transferAccountId.value ? accountOf(transferAccountId.value) : undefined))
+/** A transfer with an account not in Chipmunk: no other side, so no list of records, fee or discount. */
+const outside = computed(() => kind.value === 'transfer' && transferAccountId.value === OUTSIDE)
 /** The ledger the other account is in, when this ledger doesn't have it. */
 const otherLedger = computed(() => (otherAccount.value && !accountsById.value.has(otherAccount.value.id) ? others.byId.value.get(otherAccount.value.id)?.ledger : undefined))
 const otherName = computed(() => acrossName(otherAccount.value?.name, otherLedger.value ?? null))
@@ -472,26 +475,28 @@ const pairFixed = computed(() => !!keptPair.value && (!handEntered(keptPair.valu
 const pairUntouched = computed(() => matched.value && !!keptPair.value && moneyFields() === initialMoney.value)
 /** What the one number typed is: this side's total, or (a transfer you enter) the transfer's amount, which each side's total follows. */
 const typesTotal = computed(() => kind.value !== 'transfer' || ownFixed.value || matched.value)
-// What hits the account stays as it is when the number changes its meaning (another type, another account) with a fee or
-// discount on this side. Right away, so that a form being filled again (reset) has the last word.
+/** A fee or discount as typed, in minor units: 0 when empty or not allowed, null when it isn't a number of 0 or more. */
+const n = (text: string, on = true) => {
+  const v = on && text.trim() ? parseMoney(text) : 0
+  return v === null || v < 0 ? null : v
+}
+// What hits the account stays as it is when the number changes its meaning (another type, another account, or one not in
+// Chipmunk, which has no fee) with a fee or discount typed on this side. Right away, so that a form being filled again
+// (reset) has the last word.
 watch(
-  typesTotal,
+  () => typesTotal.value || outside.value,
   (total) => {
-    const [typed, f] = [typedMinor.value, fees.value]
-    if (typed === null || !f || !(f.fee || f.discount)) return
-    amountText.value = asText((total ? sideTotal : transferAmount)(typed, ownIn.value, f.fee, f.discount))
+    const [typed, fee, discount] = [typedMinor.value, n(feeText.own.fee), n(feeText.own.discount)]
+    if (typed === null || fee === null || discount === null || !(fee || discount)) return
+    amountText.value = asText((total ? sideTotal : transferAmount)(typed, ownIn.value, fee, discount))
   },
   { flush: 'sync' },
 )
 /** The four fees and discounts in minor units: 0 when empty or not allowed, null when one isn't a number of 0 or more. */
 const fees = computed(() => {
-  const n = (text: string, on = true) => {
-    const v = on && text.trim() ? parseMoney(text) : 0
-    return v === null || v < 0 ? null : v
-  }
   const [fee, discount, pairFee, pairDiscount] = [
-    n(feeText.own.fee),
-    n(feeText.own.discount),
+    n(feeText.own.fee, !outside.value),
+    n(feeText.own.discount, !outside.value),
     n(feeText.pair.fee, !!otherAccount.value),
     n(feeText.pair.discount, !!otherAccount.value),
   ]
@@ -529,7 +534,7 @@ const sides = computed(() => {
   // The last line on, where saving puts a new record in place of the other side it has (transferChoiceFields): that one's total follows this side's.
   const fresh = !c && keeps.value && choice.value === 'new' && !editing.value?.transferPairAdded && offered.value.some((o) => o.exact)
   const otherTotal = c ? Math.abs(c.amountMinor) : fresh && t && f ? sideTotal(t.amount, !ownIn.value, f.pairFee, f.pairDiscount) : (t?.other ?? null)
-  const own = { key: 'own' as const, label: ownIn.value ? 'To' : 'From', fees: true, total: t?.own ?? null, fixed: ownFixed.value, tip: FIXED }
+  const own = { key: 'own' as const, label: ownIn.value ? 'To' : 'From', fees: !outside.value, total: t?.own ?? null, fixed: ownFixed.value, tip: FIXED }
   const other = { key: 'pair' as const, label: ownIn.value ? 'From' : 'To', fees: !!otherAccount.value, total: otherTotal, fixed: c ? across || !handEntered(c) : !fresh && pairFixed.value, tip: across ? FIXED_ACROSS : FIXED }
   return ownIn.value ? [other, own] : [own, other]
 })
@@ -635,7 +640,7 @@ const transferCategoryId = computed(() => {
 /** A transfer with a record in another ledger: its side can count in this ledger. */
 const acrossLedgers = computed(() => kind.value === 'transfer' && (!!otherLedger.value || (keeps.value && !!editing.value?.transferLedger)))
 /** It has the switch: an expense, an income, or a transfer across ledgers. Never a share of a split payment, which never counts. */
-const hasSwitch = computed(() => !splitRow.value && (kind.value !== 'transfer' || acrossLedgers.value))
+const hasSwitch = computed(() => !splitRow.value && (kind.value !== 'transfer' || acrossLedgers.value || outside.value))
 const categoryOf = (id: number | null) => (id === null ? undefined : categoriesById.value.get(id))
 /** A transfer's category as saving leaves it: a kept side with none picked keeps its own, which may not be a transfer one. */
 const sideCategory = computed(() => {
@@ -658,11 +663,7 @@ const countingNote = computed(() => {
   const c = kind.value === 'transfer' ? sideCategory.value : categoryOf(categoryId.value)
   return c ? `Follows its category, ${c.name}${categoryExcludes.value ? ', which is excluded' : ''}` : 'Follows its category'
 })
-const countsAs = computed(() => (acrossLedgers.value && !excluded.value ? `Counts as ${ownIn.value ? 'income' : 'spending'} in this ledger` : null))
-
-/** Filed under a transfer category with no other account, from before a transfer needed one. It can stay so. */
-const legacy = computed(() => !!editing.value && isLegacy(editing.value, categoriesById.value.get(editing.value.categoryId ?? -1)))
-const legacyKept = computed(() => legacy.value && kind.value !== 'transfer' && !parts.value && categoryId.value === editing.value?.categoryId)
+const countsAs = computed(() => ((acrossLedgers.value || outside.value) && !excluded.value ? `Counts as ${ownIn.value ? 'income' : 'spending'} in this ledger` : null))
 
 /** What hits the account, signed: a transfer's is its own side's total. */
 const amountMinor = computed(() => {
@@ -726,7 +727,7 @@ function pickCategory(id: number | null) {
 // Split into categories: not a transfer, a refund or payback with the category of what it pays back,
 // or part of a payment split between ledgers. A card payment is refused by the server, in its words.
 // One that's still a transfer until it's saved as an expense or income can't be split by the same save: the server refuses it.
-const canSplitByCategory = computed(() => kind.value !== 'transfer' && !isRefund.value && !split.value && !(editing.value && namesAccount(editing.value)))
+const canSplitByCategory = computed(() => kind.value !== 'transfer' && !isRefund.value && !split.value && !(editing.value && isTransfer(editing.value)))
 const partsCheck = computed(() => (parts.value ? checkLines(parts.value, amountMinor.value === null ? null : Math.abs(amountMinor.value)) : null))
 /** It starts with its category on the first line and the whole amount on the last. */
 function splitByCategory() {
@@ -836,7 +837,6 @@ async function save(addAnother = false): Promise<boolean> {
         before,
         // Split into categories, its parts say it. A refund's is its purchase's (sent as it is, saving accepts it when it's waiting for review).
         categoryId: before && parts.value ? undefined : before && isRefund.value ? before.categoryId : categoryId.value,
-        legacy: legacy.value,
         transferCategoryId: transferCategory.value,
         transferAccountId: transferAccountId.value,
         counting: hasSwitch.value ? counting.value : undefined,
@@ -1111,7 +1111,6 @@ const kinds: Array<{ value: Kind; label: string }> = [
         Always the category of what it pays back: it changes when that one’s does.
       </p>
       <p v-else-if="isRefund" class="text-xs text-muted-foreground">It counts in the categories of the bills it pays back.</p>
-      <p v-if="legacyKept" class="text-xs text-amber-700 dark:text-amber-400">Filed under a transfer category with no other account. Link it to an account or pick another category.</p>
       <p v-if="editing?.bankCategory" class="text-xs text-muted-foreground">Your bank’s category: {{ editing.bankCategory }}</p>
     </div>
     <div v-if="hasSwitch" class="grid gap-1">
@@ -1161,8 +1160,9 @@ const kinds: Array<{ value: Kind; label: string }> = [
             <p v-if="errors.account" class="text-xs text-destructive">{{ errors.account }}</p>
           </template>
           <template v-else>
-            <AccountSelect id="tx-transfer" v-model="transferAccountId" :exclude="accountId" :disabled="!!split" :others="otherGroups" />
+            <AccountSelect id="tx-transfer" v-model="transferAccountId" :exclude="accountId" :disabled="!!split" :others="otherGroups" outside />
             <p v-if="errors.transfer" class="text-xs text-destructive">{{ errors.transfer }}</p>
+            <p v-if="outside" class="text-xs text-muted-foreground">Money to or from an account you don’t keep in Chipmunk. It has no other side.</p>
             <!-- The records there that could be its other side, and a last line for none of them. A transfer you entered is one thing: with no other record to choose, there's nothing to ask. -->
             <fieldset v-if="otherAccount && offered.length && !(keeps && !matched && offered.every((c) => c.current))" class="grid min-w-0 gap-1">
               <legend class="mb-1 text-xs text-muted-foreground">The other side in {{ otherName }}</legend>

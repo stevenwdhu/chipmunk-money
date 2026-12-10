@@ -9,7 +9,7 @@ import LedgerMark from '@/components/ledger/LedgerMark.vue'
 import LinkBadge from '@/components/LinkBadge.vue'
 import { billCount, netAmount } from '@/lib/links'
 import { sentPayeeUnder, titleOf } from '@/lib/payee'
-import { feeLines, feeNote, namesAccount, NOT_SELECTABLE, selectable, totalsTag, TOTALS_TITLE, transferAmount } from '@/lib/transfer'
+import { feeLines, feeNote, isTransfer, NOT_SELECTABLE, OUTSIDE_NAME, selectable, totalsTag, TOTALS_TITLE, transferAmount } from '@/lib/transfer'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import TransferSum from '@/components/TransferSum.vue'
 import { categoryAcross, heldElsewhere, lookOnly, sharesAcross, sharesFor, SHARES_OVER, splitTitle, transferAcross, type ListRow } from '@/lib/sharing'
@@ -82,7 +82,7 @@ const badge = computed(() => ({
   needsReview: props.tx.needsReview,
   source: props.tx.categorySource,
   confidence: props.tx.categoryConfidence,
-  transfer: namesAccount(props.tx) || !!elsewhere.value?.transfer,
+  transfer: isTransfer(props.tx) || !!elsewhere.value?.transfer,
   hint: props.tx.transferHint,
   bills: billCount(props.tx),
   acceptable: !elsewhere.value,
@@ -142,9 +142,9 @@ const meta = computed(() => {
         </div>
         <div v-if="sent" class="truncate text-xs text-muted-foreground max-md:hidden">{{ sent }}</div>
         <!-- While the list is too narrow for their own columns: the category (All ledgers: after the ledger that holds it), then date and account. -->
-        <div v-if="tx.transferLedger || otherSide?.ledger" class="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <LedgerMark :ledger="there" size="sm" />
-          <span class="truncate">{{ tx.amountMinor < 0 ? 'To' : 'From' }} {{ otherSide ? otherSide.name : otherName(tx) }}</span>
+        <div v-if="tx.transferLedger || otherSide?.ledger || tx.transferOutside" class="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <LedgerMark v-if="!tx.transferOutside" :ledger="there" size="sm" />
+          <span class="truncate">{{ tx.amountMinor < 0 ? 'To' : 'From' }} {{ otherSide ? otherSide.name : tx.transferOutside ? OUTSIDE_NAME : otherName(tx) }}</span>
         </div>
         <div v-if="into" class="mt-1 truncate text-xs text-muted-foreground">{{ account?.name }} → {{ accounts.get(into.accountId)?.name }}</div>
         <template v-else>

@@ -12,7 +12,8 @@ import {
   foldTransfers,
   notTransferWords,
   handEntered,
-  isLegacy,
+  isTransfer,
+  OUTSIDE,
   saveFields,
   totalsTag,
   selectable,
@@ -356,15 +357,13 @@ describe('the category a transfer gets by itself', () => {
   })
 })
 
-describe('a legacy record', () => {
-  const alone = { transferPairId: null, transferAccountId: null, split: null }
-  it('is one in a transfer category with no other side, but not a transfer or a row of a split', () => {
-    expect(isLegacy(alone, { kind: 'transfer' })).toBe(true)
-    expect(isLegacy(alone, { kind: 'expense' })).toBe(false)
-    expect(isLegacy(alone, undefined)).toBe(false)
-    expect(isLegacy({ ...alone, transferPairId: 7, transferAccountId: 2 }, { kind: 'transfer' })).toBe(false)
-    expect(isLegacy({ ...alone, transferAccountId: 2 }, { kind: 'transfer' })).toBe(false)
-    expect(isLegacy({ ...alone, split: {} as never }, { kind: 'transfer' })).toBe(false)
+describe('a transfer', () => {
+  const alone = { transferPairId: null, transferAccountId: null, transferOutside: false }
+  it('is one with another account, waited for or bonded, or with an account not in Chipmunk', () => {
+    expect(isTransfer(alone)).toBe(false)
+    expect(isTransfer({ ...alone, transferOutside: true })).toBe(true)
+    expect(isTransfer({ ...alone, transferAccountId: 2 })).toBe(true)
+    expect(isTransfer({ ...alone, transferPairId: 7, transferAccountId: 2 })).toBe(true)
   })
 })
 
@@ -373,9 +372,9 @@ describe('what a save sends', () => {
   const CARD = 9
   const GROCERIES = 1
   const noFees = { transferFeeMinor: 0, transferDiscountMinor: 0 }
-  const form = { kind: 'expense' as const, categoryId: null, legacy: false, transferCategoryId: null, transferAccountId: null, counting: undefined, fees: {}, side: {} }
-  const expense = { categoryId: GROCERIES, transferPairId: null, transferAccountId: null, transferWaiting: false, counting: 'category' as const }
-  const transfer = { categoryId: TRANSFER, transferPairId: 12, transferAccountId: 2, transferWaiting: false, counting: 'category' as const }
+  const form = { kind: 'expense' as const, categoryId: null, transferCategoryId: null, transferAccountId: null, counting: undefined, fees: {}, side: {} }
+  const expense = { categoryId: GROCERIES, transferPairId: null, transferAccountId: null, transferWaiting: false, transferOutside: false, counting: 'category' as const }
+  const transfer = { categoryId: TRANSFER, transferPairId: 12, transferAccountId: 2, transferWaiting: false, transferOutside: false, counting: 'category' as const }
 
   it('a new transfer: its other account, the category picked or none for the server’s own, its fees, and Exclude from totals only across ledgers', () => {
     expect(saveFields({ ...form, kind: 'transfer', before: null, transferAccountId: 2, fees: noFees })).toEqual({ transferAccountId: 2, categoryId: null, ...noFees })
@@ -430,13 +429,32 @@ describe('what a save sends', () => {
     expect(saveFields({ ...form, kind: 'income', before: { ...transfer, transferPairId: null, transferWaiting: true } })).toEqual({ transferPairId: null })
   })
 
-  it('a legacy record untouched sends no category, so it keeps the transfer category it has', () => {
-    const legacy = { ...expense, categoryId: TRANSFER }
-    expect(saveFields({ ...form, before: legacy, legacy: true, categoryId: TRANSFER })).toEqual({})
-    expect(saveFields({ ...form, before: legacy, legacy: true, categoryId: TRANSFER, counting: 'exclude' })).toEqual({ counting: 'exclude' })
-    // Refiled, or linked to an account.
-    expect(saveFields({ ...form, before: legacy, legacy: true, categoryId: GROCERIES })).toEqual({ categoryId: GROCERIES })
-    expect(saveFields({ ...form, kind: 'transfer', before: legacy, legacy: true, transferAccountId: 2 })).toEqual({ transferAccountId: 2 })
+  it('a transfer with an account not in Chipmunk: the flag, its category when picked, and never a fee or another side', () => {
+    const fees = { ...noFees, pairFeeMinor: 0, pairDiscountMinor: 0 }
+    const out = { ...form, kind: 'transfer' as const, transferAccountId: OUTSIDE, fees, side: { transferNew: true as const } }
+    // New: none picked sends null for the server's own.
+    expect(saveFields({ ...out, before: null })).toEqual({ transferOutside: true, categoryId: null })
+    expect(saveFields({ ...out, before: null, transferCategoryId: CARD, counting: 'include' })).toEqual({ transferOutside: true, categoryId: CARD, counting: 'include' })
+    // An expense, or a transfer with an account, made one.
+    expect(saveFields({ ...out, before: expense })).toEqual({ transferOutside: true })
+    expect(saveFields({ ...out, before: transfer })).toEqual({ transferOutside: true })
+    // One already: only what changed.
+    const outsideBefore = { ...expense, categoryId: TRANSFER, transferOutside: true }
+    expect(saveFields({ ...out, before: outsideBefore })).toEqual({})
+    expect(saveFields({ ...out, before: outsideBefore, transferCategoryId: CARD, counting: 'exclude' })).toEqual({ categoryId: CARD, counting: 'exclude' })
+  })
+
+  it('a transfer with an account not in Chipmunk changed away: to an account names it, to an expense or income sends false', () => {
+    const outsideBefore = { ...expense, categoryId: TRANSFER, transferOutside: true }
+    expect(saveFields({ ...form, kind: 'transfer', before: outsideBefore, transferAccountId: 2 })).toEqual({ transferAccountId: 2 })
+    expect(saveFields({ ...form, before: outsideBefore })).toEqual({ transferOutside: false })
+    expect(saveFields({ ...form, before: outsideBefore, categoryId: GROCERIES })).toEqual({ transferOutside: false, categoryId: GROCERIES })
+    // Its switch follows the expense category again.
+    expect(saveFields({ ...form, before: { ...outsideBefore, counting: 'include' }, categoryId: GROCERIES, counting: 'category' })).toEqual({
+      transferOutside: false,
+      categoryId: GROCERIES,
+      counting: 'category',
+    })
   })
 
   it('a record that looks like a transfer is settled by a category, or by linking it to an account', () => {

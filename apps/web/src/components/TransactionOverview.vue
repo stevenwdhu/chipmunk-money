@@ -18,7 +18,7 @@ import { currentLedger, useLedger } from '@/lib/ledger'
 import { billCount, couldBePaidBack, couldBeRefund, linkedAcross } from '@/lib/links'
 import { payeeOf, titleOf } from '@/lib/payee'
 import { MOVE_SPLIT, SHARES_OVER, splitHeading, splitLock, splitTitle } from '@/lib/sharing'
-import { deleteWords, feeLines, namesAccount, totalsTag, TOTALS_TITLE } from '@/lib/transfer'
+import { deleteWords, feeLines, isTransfer, totalsTag, TOTALS_TITLE } from '@/lib/transfer'
 import { useUiStore } from '@/stores/ui'
 
 /**
@@ -60,7 +60,7 @@ const badge = computed(() => ({
   needsReview: tx.value.needsReview,
   source: tx.value.categorySource,
   confidence: tx.value.categoryConfidence,
-  transfer: namesAccount(tx.value),
+  transfer: isTransfer(tx.value),
   hint: tx.value.transferHint,
   bills: billCount(tx.value),
   acceptable: true,
@@ -77,17 +77,17 @@ const pair = useTransaction(
 const otherName = useTransferAccountName(() => !!tx.value.transferLedger)
 const sides = computed(() => {
   const t = tx.value
-  if (!namesAccount(t)) return null
+  if (!isTransfer(t)) return null
   const other = pair.data.value?.id === t.transferPairId ? pair.data.value : undefined
   const name = (id: number | null | undefined) => accounts.value.get(id ?? -1)?.name ?? 'Another account'
   const own = { account: name(t.accountId), tx: t as Transaction | undefined, waiting: false }
   // The other side in another ledger: its account with that ledger, "Joint · Family".
-  const there = { account: t.transferLedger ? (otherName(t) ?? 'Another account') : name(other?.accountId ?? t.transferAccountId), tx: other, waiting: t.transferWaiting }
+  const there = { account: t.transferOutside ? 'An account not in Chipmunk' : t.transferLedger ? (otherName(t) ?? 'Another account') : name(other?.accountId ?? t.transferAccountId), tx: other, waiting: t.transferWaiting }
   return (t.amountMinor < 0 ? [own, there] : [there, own]).map((s, i) => ({ ...s, label: i ? 'To' : 'From' }))
 })
 
 /** As the form tells them apart: a transfer (it has another account) is neither money in to refund something nor a bill to pay back. */
-const kind = computed(() => (namesAccount(tx.value) ? 'transfer' : tx.value.amountMinor > 0 ? 'income' : 'expense'))
+const kind = computed(() => (isTransfer(tx.value) ? 'transfer' : tx.value.amountMinor > 0 ? 'income' : 'expense'))
 const canBeRefund = computed(() => kind.value === 'income' && couldBeRefund(tx.value))
 const canBePaidBack = computed(() => kind.value === 'expense' && couldBePaidBack(tx.value))
 const paybackOpen = ref(false)

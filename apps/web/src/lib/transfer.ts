@@ -140,9 +140,13 @@ export function feeLines(tx: Pick<Transaction, 'amountMinor' | 'transferFeeMinor
 /** A transfer with another account of the ledger: bonded to its other side, or waiting for it. */
 export const namesAccount = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId'>) => !!tx.transferPairId || tx.transferAccountId !== null
 
-/** From before transfers needed two accounts: filed under a transfer category with no other side. An expense or income that doesn't count until it's linked or refiled. A row of a split between ledgers is the split's. */
-export const isLegacy = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId' | 'split'>, category: Pick<Category, 'kind'> | undefined) =>
-  !namesAccount(tx) && !tx.split && category?.kind === 'transfer'
+/** A transfer of either kind: with another account the app keeps, or with one it doesn't (`transferOutside`). */
+export const isTransfer = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId' | 'transferOutside'>) => namesAccount(tx) || tx.transferOutside
+
+/** The other account picker's choice for an account not in Chipmunk, as its account id: no account has it. */
+export const OUTSIDE = -1
+/** Said where an outside transfer's other account would be named. */
+export const OUTSIDE_NAME = 'an account not in Chipmunk'
 
 /** Can be selected for bulk changes: anything but a transfer with another account, which has two sides to keep in step. */
 export const selectable = (tx: Pick<Transaction, 'transferPairId' | 'transferAccountId'>) => !namesAccount(tx)
@@ -237,7 +241,7 @@ export function deleteWords(tx: Pick<Transaction, 'transferPairId' | 'transferPa
 type Kind = 'expense' | 'income' | 'transfer'
 type SaveFields = Pick<
   TransactionUpdate,
-  'categoryId' | 'transferAccountId' | 'transferPairId' | 'transferNew' | 'counting' | 'transferFeeMinor' | 'transferDiscountMinor' | 'pairFeeMinor' | 'pairDiscountMinor'
+  'categoryId' | 'transferAccountId' | 'transferPairId' | 'transferNew' | 'transferOutside' | 'counting' | 'transferFeeMinor' | 'transferDiscountMinor' | 'pairFeeMinor' | 'pairDiscountMinor'
 >
 
 /**
@@ -248,16 +252,16 @@ type SaveFields = Pick<
  *   own), its fees and the record chosen as its other side (`side`).
  * - An expense or income: its category (`categoryId`, undefined: leave it, as for one split into
  *   categories), and that it's no transfer any more when it was one.
- *   A legacy record with its category untouched sends none, so it stays as it is.
+ * - A transfer with an account not in Chipmunk (`transferAccountId` OUTSIDE): `transferOutside`, with no
+ *   fees and no other side. Changed to an expense or income, `transferOutside: false`.
  * - Both: `counting` when it changed, or it becomes or stops being a transfer (the server would set it
  *   back to follow its category). Undefined: the form has no switch, as on a transfer inside the ledger.
  */
 export function saveFields(s: {
   kind: Kind
   /** The record as it was. Null: a new one. */
-  before: Pick<Transaction, 'categoryId' | 'transferPairId' | 'transferAccountId' | 'transferWaiting' | 'counting'> | null
+  before: Pick<Transaction, 'categoryId' | 'transferPairId' | 'transferAccountId' | 'transferWaiting' | 'transferOutside' | 'counting'> | null
   categoryId: number | null | undefined
-  legacy: boolean
   transferCategoryId: number | null
   transferAccountId: number | null
   counting: Counting | undefined
@@ -265,10 +269,12 @@ export function saveFields(s: {
   side: Pick<SaveFields, 'transferPairId' | 'transferNew'>
 }): SaveFields {
   const { before } = s
-  const counting = s.counting && (!before || s.counting !== before.counting || namesAccount(before) !== (s.kind === 'transfer')) ? { counting: s.counting } : {}
+  const counting = s.counting && (!before || s.counting !== before.counting || isTransfer(before) !== (s.kind === 'transfer')) ? { counting: s.counting } : {}
   if (s.kind === 'transfer') {
-    const names = !before || s.transferAccountId !== before.transferAccountId || before.transferWaiting || !!s.side.transferNew
     const category = before ? s.transferCategoryId !== null && s.transferCategoryId !== before.categoryId : true
+    if (s.transferAccountId === OUTSIDE)
+      return { ...(before?.transferOutside ? {} : { transferOutside: true }), ...(category ? { categoryId: s.transferCategoryId } : {}), ...counting }
+    const names = !before || s.transferAccountId !== before.transferAccountId || before.transferWaiting || !!s.side.transferNew
     return {
       ...(names ? { transferAccountId: s.transferAccountId } : {}),
       ...(category ? { categoryId: s.transferCategoryId } : {}),
@@ -278,8 +284,10 @@ export function saveFields(s: {
     }
   }
   if (!before) return { categoryId: s.categoryId, transferAccountId: null, ...counting }
+  // Its transfer category goes, unless an expense or income one was picked.
+  if (before.transferOutside) return { transferOutside: false, ...(s.categoryId == null ? {} : { categoryId: s.categoryId }), ...counting }
   // A transfer ended with no category picked sends none: the server takes its transfer category off, and a recurring item's payment takes the item's.
-  const keeps = s.categoryId === undefined || (s.legacy && s.categoryId === before.categoryId) || (namesAccount(before) && s.categoryId === null)
+  const keeps = s.categoryId === undefined || (namesAccount(before) && s.categoryId === null)
   return {
     ...(keeps ? {} : { categoryId: s.categoryId }),
     ...(namesAccount(before) ? { transferPairId: null } : {}),
