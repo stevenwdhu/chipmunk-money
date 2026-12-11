@@ -2,9 +2,9 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
-## Unreleased
+## v0.6.3 (2026-12-11)
 
-The database gets migration 0011, which adds two columns and changes nothing for existing data: every total stays as it was until you flip a switch. One input of the API changes (the entry marked Breaking).
+Exclude from totals and transfers with an account not in Chipmunk are new here, though the number goes up by a patch only. The database gets migration 0011, which adds two columns and changes nothing for existing data: every total stays as it was until you flip a switch. One input of the API changes (the entry marked Breaking).
 
 ### Added
 
