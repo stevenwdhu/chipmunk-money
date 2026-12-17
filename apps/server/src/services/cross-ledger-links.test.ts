@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { activityQuerySchema, transactionQuerySchema } from '@chipmunk/shared'
+import type { LlmCategorizer } from '../ai/types'
 import { linkLedgers } from '../db/scope'
 import { categoryId, makeAccount } from '../test/helpers'
 import { expectNoCrossLedgerReferences, expectPartsSumToAccount, sharedWorld, TESTER } from '../test/shared-accounts'
@@ -9,8 +10,10 @@ import { addTx } from '../test/transaction-twins'
 import { deleteAccount, getAccount } from './accounts'
 import { diff, listActivity, recordActivity } from './activity'
 import { leaveSharedList } from './catalog'
+import { OWN_TRANSFER } from './categorize'
 import { setParts } from './category-splits'
 import type { AppContext } from './context'
+import { categorizeUncategorized } from './import'
 import { applyLabel, createLabel } from './labels'
 import { setLinks, setLinksTogether } from './links'
 import { matchTransactions } from './matching'
@@ -37,8 +40,8 @@ import {
  * 8 to 12): Personal has Chequing and Savings, and Savings moves to Family, which is on its own
  * category list, so no category of one ledger is a category of the other. Trip is on the shared list.
  */
-function world() {
-  const w = sharedWorld({ now: '2026-09-25T12:00:00Z' })
+function world(llm?: LlmCategorizer) {
+  const w = sharedWorld({ now: '2026-09-25T12:00:00Z', llm })
   const { personal, family, trip, storage } = w
   leaveSharedList(family)
   const chequing = makeAccount(personal, 'Chequing', 'chequing', 500_000)
@@ -68,7 +71,7 @@ function world() {
     for (const id of [chequing, savings]) expectPartsSumToAccount(storage, id)
   }
   const only = (ctx: AppContext): AppContext => ({ ...ctx, usable: [ctx.ledger.id] })
-  return { ...w, chequing, savings, across, move, counted, whole, balances, linked, activity, sound, only }
+  return { ...w, chequing, savings, across, move, counted, whole, balances, linked, activity, sound, only, categoryOf: categoryId }
 }
 
 const status = (fn: () => unknown) => {
@@ -85,6 +88,8 @@ const NEEDS_BOTH = {
   status: 403,
   message: 'This record is linked as a refund or payback with a record in another ledger. Changing, unlinking or deleting it needs a key that can use both ledgers, or do it in the app.',
 }
+
+const MISSING = { status: 404, message: 'Transaction not found' }
 
 /** A purchase on Chequing and its refund on Savings, in Personal. */
 function refundWorld() {
@@ -256,14 +261,16 @@ describe('a refund that moves with its account, its purchase staying', () => {
     expect(w.activity(personal).at(-1)).toBe('Sport Store -$80.00 on 2026-09-10 is no longer linked as a refund: its other record in Family was unlinked')
     w.sound()
 
-    // A new link by hand between the two ledgers is refused, saying where the record is. A key that can't use that ledger hears of no record.
+    // A key that can't use the purchase's ledger hears of no record. Linked by hand again, it is the link the move left.
     const byHand = [{ transactionId: purchase, kind: 'refund' as const, amountMinor: 2_000 }]
-    expect(status(() => setLinks(family, refund, byHand, w.across))).toEqual({
-      status: 404,
-      message: 'That record is in Personal, and this one is in Family. A refund or payback can’t be linked by hand between records in different ledgers.',
-    })
-    expect(status(() => setLinks(w.only(family), refund, byHand, w.across))).toEqual({ status: 404, message: 'Transaction not found' })
+    expect(status(() => setLinks(w.only(family), refund, byHand, w.across))).toEqual(MISSING)
     expect(getTransaction(family, refund).links).toEqual([])
+    setLinks(family, refund, byHand, w.across)
+    expect(getTransaction(family, refund)).toMatchObject({ links: [link], categoryId: categoryId(family, 'Groceries'), categorySource: 'user' })
+    expect(w.counted(personal)).toEqual(before.counted)
+    expect(w.counted(family)).toEqual({ spent: {}, income: 0 })
+    expect(w.whole()).toBe(before.whole)
+    w.sound()
   })
 
   it('makes the link one inside a ledger again when the purchase’s account follows', () => {
@@ -616,5 +623,212 @@ describe('a key limited to the money in’s ledger', () => {
     const hidden = { transactionId: null, amountMinor: 2_000, ledger: null }
     expect(read(w.only(personal))).toMatchObject({ before: { links: [{ ...hidden, amountMinor: 3_000 }] }, after: { links: [hidden] } })
     expect(getTransaction(w.only(personal), payback).links).toMatchObject([hidden])
+  })
+})
+
+describe('a refund or payback linked by hand with a record another ledger holds', () => {
+  /** Family has an account of its own, Joint. */
+  function handWorld(llm?: LlmCategorizer) {
+    const w = world(llm)
+    return { ...w, joint: makeAccount(w.family, 'Joint', 'chequing', 50_000) }
+  }
+  const PERSONAL = { slug: 'personal', name: 'Personal' }
+  const FAMILY = { slug: 'family', name: 'Family' }
+
+  it('links a refund from either side, counted in the purchase’s ledger as after a move', () => {
+    const w = handWorld()
+    const { personal, family } = w
+    const purchase = addTx(personal, w.chequing, '2026-09-10', -8_000, 'Sport Store', { categoryId: w.categoryOf(personal, 'Groceries') })
+    const mine = w.categoryOf(family, 'Groceries')
+    const refund = addTx(family, w.joint, '2026-09-15', 2_000, 'Sport Store', { categoryId: mine })
+    const before = { personal: w.counted(personal), family: w.counted(family), whole: w.whole() }
+    expect(before).toMatchObject({ personal: { spent: { Groceries: 8_000 } }, family: { spent: { Groceries: -2_000 } } })
+
+    // Offered with its ledger, as that ledger has it. Not without the other ledgers' contexts, nor to a key limited to this ledger.
+    const offered = linkCandidates(family, refund, { kind: 'refund' }, w.across)
+    expect(offered).toMatchObject([{ transaction: { id: purchase, categoryId: w.categoryOf(personal, 'Groceries'), accountId: w.chequing }, ledger: PERSONAL, likely: true, leftMinor: 8_000 }])
+    expect(linkCandidates(family, refund, { kind: 'refund' })).toEqual([])
+    expect(linkCandidates(w.only(family), refund, { kind: 'refund' }, w.across)).toEqual([])
+    // By this ledger's categories: this ledger's records only.
+    expect(linkCandidates(family, refund, { kind: 'refund', categoryId: ['none', mine] }, w.across)).toEqual([])
+
+    // A key limited to this ledger hears of no record, and without the other ledger's context nobody does.
+    const byHand = [{ transactionId: purchase, kind: 'refund' as const, amountMinor: 2_000 }]
+    expect(status(() => setLinks(w.only(family), refund, byHand, w.across))).toEqual(MISSING)
+    expect(status(() => setLinks(family, refund, byHand))).toEqual(MISSING)
+    expect(status(() => setLinks(w.only(personal), purchase, [{ transactionId: refund, kind: 'refund', amountMinor: 2_000 }], w.across))).toEqual(MISSING)
+
+    const linkedSo = () => {
+      expect(getTransaction(family, refund)).toMatchObject({
+        links: [{ kind: 'refund', transactionId: purchase, amountMinor: 2_000, ledger: PERSONAL }],
+        // Its own category: never one of Personal's.
+        categoryId: mine,
+        categorySource: 'user',
+      })
+      expect(getTransaction(personal, purchase).links).toMatchObject([{ kind: 'refund', transactionId: refund, amountMinor: 2_000, ledger: FAMILY }])
+      expect(w.linked(refund)).toBe(2_000)
+      expect(w.counted(personal)).toEqual({ spent: { Groceries: 6_000 }, income: 0 })
+      expect(w.counted(family)).toEqual({ spent: {}, income: 0 })
+      expect(w.whole()).toBe(before.whole)
+      w.sound()
+    }
+    const unlinkedSo = () => {
+      expect(getTransaction(family, refund)).toMatchObject({ links: [], categoryId: mine, categorySource: 'user' })
+      expect(getTransaction(personal, purchase).links).toEqual([])
+      expect(w.counted(personal)).toEqual(before.personal)
+      expect(w.counted(family)).toEqual(before.family)
+      w.sound()
+    }
+
+    // From the money in.
+    setLinks(family, refund, byHand, w.across)
+    linkedSo()
+    expect(w.activity(personal).at(-1)).toBe('Sport Store -$80.00 on 2026-09-10 is linked as a refund with a record in Family for $20.00 now')
+    // Changing it needs both ledgers.
+    expect(status(() => setLinks(w.only(family), refund, [], w.across))).toEqual(NEEDS_BOTH)
+    expect(status(() => setLinks(w.only(personal), purchase, [], w.across))).toEqual(NEEDS_BOTH)
+    linkedSo()
+    // Unlinked, from the purchase.
+    setLinks(personal, purchase, [], w.across)
+    unlinkedSo()
+    expect(w.activity(family).at(-1)).toBe('Sport Store $20.00 on 2026-09-15 is no longer linked as a refund: its other record in Personal was unlinked')
+
+    // From the purchase.
+    setLinks(personal, purchase, [{ transactionId: refund, kind: 'refund', amountMinor: 2_000 }], w.across)
+    linkedSo()
+    expect(w.activity(family).at(-1)).toBe('Sport Store $20.00 on 2026-09-15 is linked as a refund with a record in Personal for $20.00 now')
+    setLinks(family, refund, [], w.across)
+    unlinkedSo()
+  })
+
+  it('links a payback from either side, and it no longer looks like a transfer', () => {
+    const w = handWorld()
+    const { personal, family } = w
+    const bill = addTx(family, w.joint, '2026-09-12', -6_000, 'Bistro', { categoryId: w.categoryOf(family, 'Dine out') })
+    const payback = addTx(personal, w.chequing, '2026-09-14', 3_000, 'Jane e-Transfer')
+    const before = { personal: w.counted(personal), family: w.counted(family), whole: w.whole() }
+    expect(before).toEqual({ personal: { spent: {}, income: 3_000 }, family: { spent: { 'Dine out': 6_000 }, income: 0 }, whole: 3_000 })
+
+    // Offered from both sides.
+    expect(linkCandidates(personal, payback, { kind: 'payback' }, w.across)).toMatchObject([{ transaction: { id: bill }, ledger: FAMILY, likely: true, leftMinor: 6_000 }])
+    expect(linkCandidates(family, bill, { kind: 'payback' }, w.across)).toMatchObject([{ transaction: { id: payback }, ledger: PERSONAL, likely: true, leftMinor: 3_000 }])
+
+    const linkedSo = () => {
+      expect(getTransaction(personal, payback)).toMatchObject({ links: [{ kind: 'payback', transactionId: bill, amountMinor: 3_000, ledger: FAMILY }], categoryId: null, categorySource: null, transferHint: false, needsReview: false })
+      expect(getTransaction(family, bill).links).toMatchObject([{ kind: 'payback', transactionId: payback, amountMinor: 3_000, ledger: PERSONAL }])
+      expect(w.counted(family)).toEqual({ spent: { 'Dine out': 3_000 }, income: 0 })
+      expect(w.counted(personal)).toEqual({ spent: {}, income: 0 })
+      expect(w.whole()).toBe(before.whole)
+      w.sound()
+    }
+    // From the money in, which looked like a transfer: linked, it's a payback.
+    personal.q.run('UPDATE transactions SET transfer_hint = 1, needs_review = 1 WHERE ledger_id = @ledger AND id = ?', payback)
+    setLinks(personal, payback, [{ transactionId: bill, kind: 'payback', amountMinor: 3_000 }], w.across)
+    linkedSo()
+    expect(w.activity(family).at(-1)).toBe('Bistro -$60.00 on 2026-09-12 is linked as a payback with a record in Personal for $30.00 now')
+    setLinks(family, bill, [], w.across)
+    expect(w.counted(personal)).toEqual(before.personal)
+    expect(w.counted(family)).toEqual(before.family)
+    expect(w.activity(personal).at(-1)).toBe('Jane e-Transfer $30.00 on 2026-09-14 is no longer linked as a payback: its other record in Family was unlinked')
+
+    // From the bill.
+    personal.q.run('UPDATE transactions SET transfer_hint = 1, needs_review = 1 WHERE ledger_id = @ledger AND id = ?', payback)
+    setLinks(family, bill, [{ transactionId: payback, kind: 'payback', amountMinor: 3_000 }], w.across)
+    linkedSo()
+    expect(w.activity(personal).at(-1)).toBe('Jane e-Transfer $30.00 on 2026-09-14 is linked as a payback with a record in Family for $30.00 now')
+    // The offer counts what is left of each, whichever ledger holds its links.
+    const more = addTx(personal, w.chequing, '2026-09-15', 1_000, 'Sam e-Transfer')
+    expect(linkCandidates(personal, more, { kind: 'payback' }, w.across)).toMatchObject([{ transaction: { id: bill }, ledger: FAMILY, leftMinor: 3_000 }])
+  })
+
+  it('keeps AI from marking linked money in as a transfer again', async () => {
+    const w = handWorld(async () => ({ category: OWN_TRANSFER, confidence: 0.9, slot: 'primary', model: 'm' }))
+    const { personal, family } = w
+    const bill = addTx(family, w.joint, '2026-09-12', -6_000, 'Bistro', { categoryId: w.categoryOf(family, 'Dine out') })
+    const payback = addTx(personal, w.chequing, '2026-09-14', 3_000, 'Jane e-Transfer')
+    const loose = addTx(personal, w.chequing, '2026-09-14', 3_000, 'Sam e-Transfer')
+    personal.q.run("UPDATE transactions SET origin = 'sync' WHERE ledger_id = @ledger AND id IN (?, ?)", payback, loose)
+    setLinks(personal, payback, [{ transactionId: bill, kind: 'payback', amountMinor: 3_000 }], w.across)
+    await categorizeUncategorized(personal, { ids: [payback, loose] })
+    // The one with no link is marked, so AI did answer. The linked one still counts in the bill's ledger.
+    expect(getTransaction(personal, loose)).toMatchObject({ transferHint: true, needsReview: true })
+    expect(getTransaction(personal, payback)).toMatchObject({ transferHint: false, needsReview: false, categoryId: null })
+    expect(w.counted(family)).toEqual({ spent: { 'Dine out': 3_000 }, income: 0 })
+  })
+
+  it('refuses what it refuses inside a ledger, an archived ledger, and several together', () => {
+    const w = handWorld()
+    const { personal, family, trip } = w
+    const bill = addTx(family, w.joint, '2026-09-12', -6_000, 'Bistro')
+    const payback = addTx(personal, w.chequing, '2026-09-14', 3_000, 'Jane e-Transfer')
+    const other = addTx(personal, w.chequing, '2026-09-14', 4_000, 'Sam e-Transfer')
+    const link = (amountMinor = 3_000, transactionId = bill) => [{ transactionId, kind: 'payback' as const, amountMinor }]
+
+    // Several money in together stay inside one ledger. A key limited to this ledger hears of no record.
+    const together = [{ id: payback, links: link() }, { id: other, links: link(1_000) }]
+    expect(status(() => setLinksTogether(personal, together))).toEqual({
+      status: 400,
+      message: 'One of these records is in Family. A record in another ledger is linked from one record at a time, not several together.',
+    })
+    expect(status(() => setLinksTogether(w.only(personal), together))).toEqual(MISSING)
+
+    // More than is left of the bill.
+    setLinks(personal, other, link(4_000), w.across)
+    expect(status(() => setLinks(personal, payback, link(), w.across))).toEqual({ status: 400, message: 'Only $20.00 of Bistro (-$60.00 on 2026-09-12) is left to pay back.' })
+    expect(status(() => setLinks(family, bill, [...link(4_000, other), ...link(3_000, payback)], w.across))).toEqual({ status: 400, message: 'That’s $70.00, more than the $60.00 it cost.' })
+    setLinks(personal, other, [], w.across)
+
+    // Another currency, and it isn't offered.
+    family.q.run("UPDATE transactions SET currency = 'USD' WHERE ledger_id = @ledger AND id = ?", bill)
+    expect(status(() => setLinks(personal, payback, link(), w.across))).toEqual({ status: 400, message: 'Bistro (-US$60.00 on 2026-09-12) is in another currency.' })
+    expect(linkCandidates(personal, payback, { kind: 'payback' }, w.across)).toEqual([])
+    family.q.run("UPDATE transactions SET currency = 'CAD' WHERE ledger_id = @ledger AND id = ?", bill)
+
+    // A deleted record is one that doesn't exist, and isn't offered.
+    deleteTransaction(family, bill, w.across)
+    expect(status(() => setLinks(personal, payback, link(), w.across))).toEqual(MISSING)
+    expect(status(() => setLinksTogether(personal, together))).toEqual(MISSING)
+    expect(linkCandidates(personal, payback, { kind: 'payback' }, w.across)).toEqual([])
+    restoreTransaction(family, bill)
+
+    // A record in an archived ledger: not offered, and refused in words.
+    const far = addTx(trip, makeAccount(trip, 'Cash', 'cash'), '2026-09-12', -3_000, 'Hostel')
+    expect(linkCandidates(personal, payback, { kind: 'payback' }, w.across).map((c) => [c.transaction.id, c.ledger?.slug])).toEqual([[bill, 'family'], [far, 'trip']])
+    w.storage.registry.update(trip.ledger.id, { archived: true })
+    expect(linkCandidates(personal, payback, { kind: 'payback' }, w.across).map((c) => c.transaction.id)).toEqual([bill])
+    expect(status(() => setLinks(personal, payback, link(3_000, far), w.across))).toEqual({ status: 400, message: 'Trip is archived. Restore it to link a record there.' })
+    expect(status(() => setLinks(w.only(personal), payback, link(3_000, far), w.across))).toEqual(MISSING)
+
+    // A bill can't pay a bill back.
+    expect(status(() => setLinks(family, bill, link(1_000, addTx(personal, w.chequing, '2026-09-13', -500, 'Cafe')), w.across))).toEqual({
+      status: 400,
+      message: 'Only money in can pay back a purchase or bill.',
+    })
+
+    // Nothing was linked by any of it.
+    expect(getTransaction(personal, payback).links).toEqual([])
+    expect(getTransaction(family, bill).links).toEqual([])
+    w.sound()
+  })
+
+  it('offers this ledger’s first, then up to 20 of each other ledger, ranked the same way', () => {
+    const w = handWorld()
+    const { personal, family } = w
+    const payback = addTx(personal, w.chequing, '2026-09-14', 3_000, 'Jane e-Transfer')
+    // In Personal: one that doesn't fit. In Family: 24 that don't fit, and one that does, the oldest.
+    const here = addTx(personal, w.savings, '2026-09-13', -7_100, 'Corner Cafe')
+    const fits = addTx(family, w.joint, '2026-08-20', -6_000, 'Bistro')
+    const rest = Array.from({ length: 24 }, (_, i) => addTx(family, w.joint, `2026-09-${String(i + 1).padStart(2, '0')}`, -7_100 - i, 'Corner Cafe'))
+    const offered = linkCandidates(personal, payback, { kind: 'payback' }, w.across)
+    expect(offered.map((c) => c.ledger?.slug ?? null)).toEqual([null, ...Array.from({ length: 20 }, () => 'family')])
+    expect(offered.slice(0, 2)).toMatchObject([
+      { transaction: { id: here }, likely: false },
+      { transaction: { id: fits }, likely: true },
+    ])
+    // Then the nearest to its date, the newer of two as near first.
+    expect(offered.slice(2, 5).map((c) => c.transaction.id)).toEqual([rest[13], rest[14], rest[12]])
+    // Searched, at any date, in every ledger.
+    expect(linkCandidates(personal, payback, { kind: 'payback', q: 'bistro' }, w.across).map((c) => [c.transaction.id, c.ledger])).toEqual([[fits, FAMILY]])
+    expect(linkCandidates(personal, payback, { kind: 'payback', q: 'corner' }, w.across)).toHaveLength(21)
   })
 })

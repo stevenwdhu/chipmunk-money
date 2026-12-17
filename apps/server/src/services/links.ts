@@ -1,6 +1,6 @@
 import { formatMoney, type LinkKind, type TransactionLink, type TransactionLinksSet } from '@chipmunk/shared'
 import { HTTPException } from 'hono/http-exception'
-import { badRequest, notFound } from '../lib/http'
+import { badRequest } from '../lib/http'
 import type { LinkHeld } from './account-rows'
 import { recordActivity } from './activity'
 import { saveParts } from './category-splits'
@@ -19,7 +19,8 @@ import type { Across } from './transactions'
  * linked, the rest is in its own category.
  *
  * A link belongs to its two records, and two ledgers hold them once one of the two has moved to
- * another ledger (moves.ts): the only way a link comes to span two ledgers. It then counts in the
+ * another ledger (moves.ts), or once one is linked by hand to a record another ledger holds (setLinks),
+ * by a caller who may use that ledger. Nothing links across ledgers by itself. It then counts in the
  * bill's ledger (the view's line carries it), and the linked part of the money in is no income in
  * its own. Such a link is read with every ledger in scope (ctx.accountWide.links) and written in
  * the scope of the ledgers that hold its records (ctx.accountWide.writeLinks), since it is a child
@@ -152,15 +153,11 @@ export function setLinks(ctx: AppContext, id: number, input: TransactionLinksSet
   const others = input.map((l) => {
     if (seen.has(l.transactionId) || l.transactionId === id) badRequest('Link each transaction once.')
     seen.add(l.transactionId)
-    const at = there.get(l.transactionId) ?? ctx
-    if (at === ctx) {
-      // Only a move makes a link span two ledgers: not found here (404), saying where it is. A record in a ledger
-      // the caller can't use gets the words of one that doesn't exist.
-      const far = ctx.accountWide.otherSides([l.transactionId])[0]
-      if (far && far.ledgerId !== ctx.ledger.id && !far.deleted && mayUse(ctx, far.ledgerId)) {
-        notFound(`That record is in ${far.name}, and this one is in ${ctx.ledger.name}. A refund or payback can’t be linked by hand between records in different ledgers.`)
-      }
-    }
+    // A record another ledger holds is read and checked through that ledger's context. One in a ledger the caller
+    // can't use gets the words of one that doesn't exist (side, in this ledger).
+    const far = there.has(l.transactionId) ? undefined : ctx.accountWide.otherSides([l.transactionId])[0]
+    const at = there.get(l.transactionId) ?? (across && far && far.ledgerId !== ctx.ledger.id && mayUse(ctx, far.ledgerId) ? across.ctxOf(far.ledgerId) : ctx)
+    if (far && at !== ctx && at.ledger.archived) badRequest(`${at.ledger.name} is archived. Restore it to link a record there.`)
     const other = side(at, l.transactionId)
     if (isIn) checkBill(at, other)
     else checkMoneyIn(at, other)
@@ -197,6 +194,10 @@ export function setLinks(ctx: AppContext, id: number, input: TransactionLinksSet
         : `is no longer linked as a ${l.kind}: its other record in ${ctx.ledger.name} was unlinked`
       sayThere(there.get(l.theirs.id)!, across!, l.theirs.id, what)
     }
+    // And of a record of another ledger linked just now.
+    others.forEach((o, i) => {
+      if (o.at !== ctx && !there.has(o.id)) sayThere(o.at, across!, o.id, `is linked as a ${input[i]!.kind} with a record in ${ctx.ledger.name} for ${formatMoney(input[i]!.amountMinor, self.currency)} now`)
+    })
   })
 }
 
@@ -208,9 +209,12 @@ export function setLinks(ctx: AppContext, id: number, input: TransactionLinksSet
 export function setLinksTogether(ctx: AppContext, sets: Array<{ id: number; links: TransactionLinksSet['links'] }>) {
   if (new Set(sets.map((s) => s.id)).size !== sets.length) badRequest('Set each transaction once.')
   for (const s of sets) checkMoneyIn(ctx, side(ctx, s.id))
-  // shortcut: money in linked with a bill in another ledger is refused here, set its links by itself (PUT /transactions/{id}/links). Take them together when someone needs it.
+  // shortcut: this stays inside one ledger. Money in linked with a bill in another ledger, or to be linked with one, is refused here: its links are set by itself (PUT /transactions/{id}/links). Take them together when someone needs it.
   const far = linksElsewhere(ctx, sets.map((s) => s.id))[0]
   if (far) badRequest(`${describe(side(ctx, far.mine.id))} is linked with a record in another ledger. Set its links by itself, not together with others.`)
+  // One in a ledger the caller can't use, or deleted there, gets the words of a record that doesn't exist (setLinks).
+  const there = ctx.accountWide.otherSides(sets.flatMap((s) => s.links.map((l) => l.transactionId))).find((o) => o.ledgerId !== ctx.ledger.id && !o.deleted && mayUse(ctx, o.ledgerId))
+  if (there) badRequest(`One of these records is in ${there.name}. A record in another ledger is linked from one record at a time, not several together.`)
   ctx.q.transaction(() => {
     for (const s of sets) ctx.q.run('DELETE FROM transaction_links WHERE money_in_id IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND id = ?)', s.id)
     for (const s of sets) setLinks(ctx, s.id, s.links)
@@ -251,6 +255,8 @@ export function settleLinkedCategory(ctx: AppContext, moneyInId: number) {
     else if (here.length) set({ id: moneyInId, categoryId: here[0]!.categoryId, source: 'linked' })
     // Its one bill is another ledger's: it keeps its own category, as yours, and follows nothing.
     else if (t.source === 'linked') own(t.categoryId)
+    // Linked, it's a refund or payback: it no longer looks like a transfer, as `set` says for the others.
+    else ctx.q.run('UPDATE transactions SET transfer_hint = 0, needs_review = 0 WHERE id = ? AND ledger_id = @ledger AND transfer_hint = 1', moneyInId)
   } else if (t.source === 'linked') {
     if (links.length) set({ id: moneyInId, categoryId: null, source: null })
     else own(t.categoryId)

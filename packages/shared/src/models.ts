@@ -416,7 +416,7 @@ export const transactionLinkSchema = z
     transactionId: id
       .nullable()
       .describe(
-        'The other side: for money in, the purchase or bill it pays back. For money out, money in that pays it back. It can be a record another ledger holds, once one of the two has moved (`ledger`). Null when it is in a ledger this key can’t use: then only the link and its amount are told.',
+        'The other side: for money in, the purchase or bill it pays back. For money out, money in that pays it back. It can be a record another ledger holds (`ledger`): one of the two moved there, or they were linked across the two ledgers. Null when it is in a ledger this key can’t use: then only the link and its amount are told.',
       ),
     amountMinor: minor.describe('How much of the money in goes to that purchase or bill, as a positive number.'),
     ledger: z
@@ -728,6 +728,7 @@ export const linkCandidateSchema = z
     transaction: transactionSchema,
     leftMinor: minor.describe('How much of it is left to link, as a positive number: for a purchase or bill, its amount less what paid it back so far; for money in, what isn’t linked yet.'),
     likely: z.boolean().describe('A refund: from the same or a similar payee. A payback: the amounts fit (one is a whole share of the other, or what’s left matches).'),
+    ledger: ledgerRef.nullable().describe('The ledger that holds the record, when it isn’t this one: the transaction is then as that ledger has it (its category and account are that ledger’s). Null for a record of this ledger.'),
   })
   .meta({ id: 'LinkCandidate' })
   .describe('A transaction one could be linked to: a purchase or bill money in pays back, or money in that pays a bill back.')

@@ -281,7 +281,8 @@ export function payeesWaiting(ctx: AppContext): Set<string> {
  * (a share of a split payment, or what its holder gave): its category is the split's. With `payees`
  * (as categorizeKey names them), only theirs, however many. An answer that it's money moving between
  * your own accounts (from your history or from AI) marks a bank or file row as looking like a
- * transfer, with no category, unless you said that row isn't one. With `noTransfer`, that answer
+ * transfer, with no category, unless you said that row isn't one or it's money in linked as a
+ * refund or payback (the mark would stop its link counting). With `noTransfer`, that answer
  * isn't given: for a row you just said isn't a transfer.
  */
 export async function categorizeUncategorized(ctx: AppContext, opts: { batchId?: number; ids?: number[]; limit?: number; payees?: string[]; noTransfer?: boolean } = {}) {
@@ -309,7 +310,8 @@ export async function categorizeUncategorized(ctx: AppContext, opts: { batchId?:
     ctx.q.run(
       `UPDATE transactions SET transfer_hint = 1, needs_review = 1
        WHERE id = ? AND ledger_id = @ledger AND category_id IS NULL AND transfer_pair_id IS NULL AND transfer_account_id IS NULL AND origin IN ('sync', 'import')
-         AND split_of IS NULL AND ${noParts('transactions')} AND NOT ${NOT_A_TRANSFER('transactions')}`,
+         AND split_of IS NULL AND ${noParts('transactions')} AND NOT ${NOT_A_TRANSFER('transactions')}
+         AND NOT (amount_minor > 0 AND linked_minor != 0)`,
       id,
     )
   try {

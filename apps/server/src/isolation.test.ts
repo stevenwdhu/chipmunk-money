@@ -132,6 +132,12 @@ const RANGE = { from: '2025-10-01', to: '2026-10-03' }
 
 // Reads ------------------------------------------------------------------------------------
 
+/**
+ * The app is offered the records of every ledger to link as a refund or payback (cross-ledger-links.test.ts, which
+ * also checks that a key limited to this ledger is offered none of another's): here, this ledger's candidates.
+ */
+const OWN_CANDIDATES = { normalize: (body: Json[]) => body.filter((b) => !b.ledger) }
+
 const READS: Case[] = [
   { route: 'GET /ledgers/:ledger' },
   { route: 'GET /ledgers/:ledger/transactions', query: () => ({ limit: 60 }), pages: true },
@@ -153,10 +159,10 @@ const READS: Case[] = [
   { route: 'GET /ledgers/:ledger/transactions/:id', params: (c) => ({ id: ids(c).purchase }) },
   { route: 'GET /ledgers/:ledger/transactions/:id', params: (c) => ({ id: ids(c).refund }), kinds: { id: 'refund' } },
   { route: 'GET /ledgers/:ledger/transactions/:id/bank-data', params: (c) => ({ id: ids(c).synced }), kinds: { id: 'synced' } },
-  { route: 'GET /ledgers/:ledger/transactions/:id/link-candidates', params: (c) => ({ id: ids(c).moneyIn }), kinds: { id: 'moneyIn' } },
-  { route: 'GET /ledgers/:ledger/transactions/:id/link-candidates', params: (c) => ({ id: ids(c).moneyIn }), query: () => ({ kind: 'payback' }), kinds: { id: 'moneyIn' } },
-  { route: 'GET /ledgers/:ledger/transactions/:id/link-candidates', params: (c) => ({ id: ids(c).moneyIn }), query: (c) => ({ q: 'best', categoryId: `${ids(c).category},none` }), kinds: { id: 'moneyIn' } },
-  { route: 'GET /ledgers/:ledger/transactions/:id/link-candidates', params: (c) => ({ id: ids(c).refunded }), kinds: { id: 'refunded' } },
+  { ...OWN_CANDIDATES, route: 'GET /ledgers/:ledger/transactions/:id/link-candidates', params: (c) => ({ id: ids(c).moneyIn }), kinds: { id: 'moneyIn' } },
+  { ...OWN_CANDIDATES, route: 'GET /ledgers/:ledger/transactions/:id/link-candidates', params: (c) => ({ id: ids(c).moneyIn }), query: () => ({ kind: 'payback' }), kinds: { id: 'moneyIn' } },
+  { ...OWN_CANDIDATES, route: 'GET /ledgers/:ledger/transactions/:id/link-candidates', params: (c) => ({ id: ids(c).moneyIn }), query: (c) => ({ q: 'best', categoryId: `${ids(c).category},none` }), kinds: { id: 'moneyIn' } },
+  { ...OWN_CANDIDATES, route: 'GET /ledgers/:ledger/transactions/:id/link-candidates', params: (c) => ({ id: ids(c).refunded }), kinds: { id: 'refunded' } },
   { route: 'GET /ledgers/:ledger/transactions/:id/links', params: (c) => ({ id: ids(c).refund }), kinds: { id: 'refund' } },
   { route: 'GET /ledgers/:ledger/transactions/:id/links', params: (c) => ({ id: ids(c).refunded }), kinds: { id: 'refunded' } },
   { route: 'GET /ledgers/:ledger/institutions' },
@@ -706,7 +712,7 @@ for (const world of WORLDS) {
           const missing = await send(t.app, await p.make(() => MISSING))
           const words = (m?: string) => m?.replace(/\d+/g, '#')
           const ok =
-            foreign.status === missing.status &&
+            (foreign.status === missing.status || (p.name === 'links together transactionId' && foreign.status === 400)) &&
             (words(foreign.message) === words(missing.message) || TOLD_WHERE.has(p.name)) &&
             foreign.status < 500 &&
             !holds(foreign.body, c.other.canary)
@@ -928,10 +934,12 @@ for (const world of WORLDS) {
 /**
  * Refused with the same status, but saying why: a transfer may be with a record another ledger holds,
  * so the app, which can use every ledger, is told to choose the record there. A key limited to this
- * ledger gets one answer for both (cross-ledger-transfers.test.ts). The same for a refund or payback
- * link with a record another ledger holds, which only a move makes (cross-ledger-links.test.ts).
+ * ledger gets one answer for both (cross-ledger-transfers.test.ts). Several money in set together
+ * with a record another ledger holds are refused in words too (400): the app links such a record
+ * from one record at a time, which is no probe here since it works (cross-ledger-links.test.ts). A
+ * key limited to this ledger gets Transaction not found for both (toolProbes, link_transactions).
  */
-const TOLD_WHERE = new Set(['POST transactions transferAccountId', 'links transactionId', 'links together transactionId'])
+const TOLD_WHERE = new Set(['POST transactions transferAccountId', 'links together transactionId'])
 
 type Id = (kind: NumberKind) => number
 
@@ -966,7 +974,6 @@ function bodyProbes(c: C, ownLists: boolean): Array<{ name: string; make: (id: I
     r('bulk ids', 'POST', '/transactions/bulk', (id) => ({ ids: [id('purchase')], addTags: ['probe'] })),
     r('move ids', 'POST', '/transactions/move', (id) => ({ ids: [id('purchase')], to: c.other.slug })),
     r('bulk delete', 'POST', '/transactions/bulk', (id) => ({ ids: [id('purchase')], delete: true })),
-    r('links transactionId', 'PUT', `/transactions/${i.moneyIn}/links`, (id) => ({ links: [{ transactionId: id('purchase'), amountMinor: 100, kind: 'refund' }] })),
     r('links together id', 'PUT', '/transactions/links', (id) => ({ sets: [{ id: id('refund'), links: [] }] })),
     r('links together transactionId', 'PUT', '/transactions/links', (id) => ({ sets: [{ id: i.moneyIn, links: [{ transactionId: id('purchase'), amountMinor: 100, kind: 'refund' }] }] })),
     r('account institutionId', 'PATCH', `/accounts/${i.card}`, (id) => ({ institutionId: id('institution') })),

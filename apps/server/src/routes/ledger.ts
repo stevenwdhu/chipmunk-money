@@ -483,11 +483,11 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'read',
       summary: 'Find what a transaction could pay back, or be paid back by',
       description:
-        'In the same currency and any account, with something left to link, not a transfer, nor in a transfer category. For money in as a `refund`: purchases from the 6 months before it, of any amount (all of a refund refunds one, even more than it has left), the same or a similar payee first (the same amount first), then the most recent. As a `payback`: bills from 60 days before it to 7 days after, fitting amounts first (it’s a whole share of the bill, or what’s left of it), then the nearest. For money out (a bill): money in from 7 days before it to 60 days after, fitting amounts first, then e-Transfers, then the nearest. With `q` or `categoryId`, any that match, at any date, ranked the same way but the newest first instead of the nearest. Up to 50. Link them with PUT /transactions/{id}/links.',
+        'In the same currency and any account, with something left to link, not a transfer, nor in a transfer category. For money in as a `refund`: purchases from the 6 months before it, of any amount (all of a refund refunds one, even more than it has left), the same or a similar payee first (the same amount first), then the most recent. As a `payback`: bills from 60 days before it to 7 days after, fitting amounts first (it’s a whole share of the bill, or what’s left of it), then the nearest. For money out (a bill): money in from 7 days before it to 60 days after, fitting amounts first, then e-Transfers, then the nearest. With `q` or `categoryId`, any that match, at any date, ranked the same way but the newest first instead of the nearest. Up to 50. Then the ones in each other ledger this key can use that isn’t archived, found and ranked the same way, up to 20 a ledger: `ledger` names the ledger, and the transaction is as that ledger has it. With `categoryId` (this ledger’s categories), this ledger’s only. Link them with PUT /transactions/{id}/links.',
       query: linkCandidatesQuerySchema,
       response: z.array(linkCandidateSchema),
     },
-    (c, { params, query }) => txs.linkCandidates(c.var.ctx, params.id, query),
+    (c, { params, query }) => txs.linkCandidates(c.var.ctx, params.id, query, acrossOf(storage, c)),
   )
   r.get(
     '/transactions/:id/links',
@@ -496,7 +496,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'read',
       summary: 'List what a transaction pays back, or what paid it back',
       description:
-        'Its refunds and paybacks, each with the transaction on the other side. One of the two records can be in another ledger once it has moved there: `link.ledger` names that ledger, and the transaction is as that ledger has it (its category and account are that ledger’s). One in a ledger this key can’t use is left out here, and the record’s own `links` tell that it is there, with its amount.',
+        'Its refunds and paybacks, each with the transaction on the other side. One of the two records can be in another ledger (it moved there, or was linked there): `link.ledger` names that ledger, and the transaction is as that ledger has it (its category and account are that ledger’s). One in a ledger this key can’t use is left out here, and the record’s own `links` tell that it is there, with its amount.',
       response: z.array(linkedTransactionSchema),
     },
     (c, { params }) => txs.linkedTransactions(c.var.ctx, params.id, acrossOf(storage, c)),
@@ -508,7 +508,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Set what a transaction pays back, or what paid it back',
       description:
-        'Replaces all of its links. For money in: the purchases or bills it pays back (a `refund` from the merchant, a `payback` from someone sharing the bill), with how much goes to each. For money out: the money in that paid it back. Together they can’t be more than its amount, nor more than what’s left on each. Money in linked in full to one takes its category and follows it, to several has none of its own, and reports count each link in its bill’s category (a payback on the bill’s date). An empty list unlinks it: it keeps its category as yours. A link whose two records are in two ledgers (one of them moved) counts in the ledger of the purchase or bill, and the money in keeps its own category. It can be changed or removed here from either ledger with a key that can use both (403 otherwise). A new link between records in different ledgers is refused (404, saying where the record is): moving a record is the only way a link comes to span two.',
+        'Replaces all of its links. For money in: the purchases or bills it pays back (a `refund` from the merchant, a `payback` from someone sharing the bill), with how much goes to each. For money out: the money in that paid it back. Together they can’t be more than its amount, nor more than what’s left on each. Money in linked in full to one takes its category and follows it, to several has none of its own, and reports count each link in its bill’s category (a payback on the bill’s date). An empty list unlinks it: it keeps its category as yours. A `transactionId` can be a record in another ledger this key can use (GET /transactions/{id}/link-candidates lists them): the link then counts in the ledger of the purchase or bill, the linked part of the money in is no income in its own ledger, and the money in keeps its own category. That ledger’s activity says so. Not in an archived ledger (400), and a record in a ledger this key can’t use is not found (404). Such a link can be changed or removed here from either ledger with a key that can use both (403 otherwise).',
       body: transactionLinksSetSchema,
       response: transactionSchema,
     },
@@ -527,7 +527,7 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       scope: 'write',
       summary: 'Set what several money in pays back, together',
       description:
-        'Like PUT /transactions/{id}/links for each money in, all at once: all of them change, or none do. For paybacks from a few people for the same bills, each with its part of each bill. Their links are replaced first, so each is checked against the others’ new links.',
+        'Like PUT /transactions/{id}/links for each money in, all at once: all of them change, or none do. For paybacks from a few people for the same bills, each with its part of each bill. Their links are replaced first, so each is checked against the others’ new links. Inside this ledger only: a record in another ledger is linked from one record at a time, with PUT /transactions/{id}/links (400 here).',
       body: transactionLinksSetTogetherSchema,
       response: z.array(transactionSchema),
     },

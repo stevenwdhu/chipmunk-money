@@ -208,8 +208,8 @@ describe('links in two ledgers', () => {
     expect(linkCandidates(a, backA, { kind: 'payback', q: 'cafe' }).map((c) => c.transaction.id)).toEqual([billA])
 
     const missing = 'Transaction not found'
-    // A new link between records of two ledgers isn't made by hand: only a move makes one (cross-ledger-links.test.ts).
-    expect(() => setLinks(a, backA, [{ kind: 'payback', transactionId: billB, amountMinor: 3_000 }])).toThrow('can’t be linked by hand between records in different ledgers')
+    // Without the other ledger's context nothing links across two ledgers: a record of another ledger is missing (with it, cross-ledger-links.test.ts).
+    expect(() => setLinks(a, backA, [{ kind: 'payback', transactionId: billB, amountMinor: 3_000 }])).toThrow(missing)
     expect(() => setLinks(a, backB, [{ kind: 'payback', transactionId: billA, amountMinor: 3_000 }])).toThrow(missing)
     expect(() => setLinksTogether(a, [{ id: backB, links: [] }])).toThrow(missing)
 

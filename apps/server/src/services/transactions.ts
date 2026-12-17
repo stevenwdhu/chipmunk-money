@@ -379,6 +379,9 @@ function isShare(bill: number, share: number) {
  *   category (pay, interest) last.
  * With `q`, or `categoryId` (any of these categories), any that match instead, at any date: fitting ones
  * first still, then the newest. Up to 50.
+ * With `across`, then the ones in each other ledger the caller may use that isn't archived, ranked
+ * the same way, up to 20 each, with the ledger that holds them and as that ledger has them. Not by
+ * `categoryId`: those are this ledger's categories.
  */
 /**
  * How many link candidates are ranked: around its date, few are; at any date (searched, or by category),
@@ -386,77 +389,84 @@ function isShare(bill: number, share: number) {
  */
 const AROUND_ROWS = 300
 const LOOKING_ROWS = 5000
-export function linkCandidates(ctx: AppContext, id: number, opts: { kind: LinkKind; q?: string; categoryId?: Array<number | 'none'> }): LinkCandidate[] {
+export function linkCandidates(ctx: AppContext, id: number, opts: { kind: LinkKind; q?: string; categoryId?: Array<number | 'none'> }, across?: Across): LinkCandidate[] {
   const self = getRow(ctx, id)
   if (!self.amount_minor || self.transfer_pair_id || self.transfer_account_id !== null || self.split_of !== null || self.split_payment) return []
   const isIn = self.amount_minor > 0
   const refund = isIn && opts.kind === 'refund'
-  const where = [
-    't.ledger_id = @ledger',
-    't.deleted_at IS NULL',
-    't.transfer_pair_id IS NULL',
-    UNSPLIT,
-    '(t.category_id IS NULL OR t.category_id NOT IN (SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1))',
-    't.currency = ?',
-    't.id != ?',
-    isIn ? 't.amount_minor < 0' : 't.amount_minor > 0 AND t.recurring_item_id IS NULL',
-  ]
-  const params: unknown[] = [self.currency, self.id]
-  // Searched, or by category: at any date.
-  const looking = !!opts.q || !!opts.categoryId?.length
-  if (opts.q) {
-    const [sql, ...search] = textSearch(opts.q)
-    where.push(sql)
-    params.push(...search)
-  }
-  if (opts.categoryId?.length) inCategories(opts.categoryId, where, params)
-  if (!looking) {
-    where.push('t.date BETWEEN ? AND ?')
-    if (refund) params.push(addDays(self.date, -REFUND_LOOKBACK_DAYS), self.date)
-    else if (isIn) params.push(addDays(self.date, -PAYBACK_BEFORE_DAYS), addDays(self.date, PAYBACK_AFTER_DAYS))
-    else params.push(addDays(self.date, -PAYBACK_AFTER_DAYS), addDays(self.date, PAYBACK_BEFORE_DAYS))
-  }
-  // What's left of each to link: its amount, less its links to others (not this one), whichever ledger holds those. A bill's
-  // are the link lines in its ledger, and money in's are its linked amount.
-  const linked = isIn
-    ? 'coalesce((SELECT sum(x.amount_minor) FROM transaction_lines x WHERE x.ledger_id = t.ledger_id AND x.owner_id = t.id AND x.link_kind IS NOT NULL AND x.id != ? AND x.deleted_at IS NULL), 0)'
-    : '(t.linked_minor - coalesce((SELECT sum(l.amount_minor) FROM transaction_links l WHERE l.money_in_id = t.id AND l.money_out_id = ?), 0))'
-  const rows = ctx.q.all<TxRow & { left_minor: number; income: number }>(
-    `SELECT * FROM (
-       SELECT ${ROW}, abs(t.amount_minor) - ${linked} AS left_minor,
-         coalesce((SELECT c.is_income FROM ledger_categories c WHERE c.id = t.category_id AND c.ledger_id = t.ledger_id), 0) AS income
-       FROM transactions t WHERE ${where.join(' AND ')})
-     WHERE left_minor > 0 ORDER BY sort_key DESC LIMIT ${looking ? LOOKING_ROWS : AROUND_ROWS}`,
-    self.id,
-    ...params,
-  )
   // What's left of this one to link, its links with records of any ledger counted.
   const myLeft =
     Math.abs(self.amount_minor) -
     ctx.accountWide.links({ ids: [self.id] }).reduce((sum, l) => ((isIn ? l.in : l.out).id === self.id && !(isIn ? l.out : l.in).deleted ? sum + l.amountMinor : sum), 0)
   const days = (r: TxRow) => Math.abs(Date.parse(r.date) - Date.parse(self.date))
-  const ranked = rows
-    .map((r) => {
-      const likely = refund
-        ? r.payee_key === self.payee_key || payeeSimilarity(r.payee_key, self.payee_key) >= LIKELY_MERCHANT
-        : r.left_minor === myLeft || (isIn ? isShare(-r.amount_minor, self.amount_minor) : isShare(-self.amount_minor, r.amount_minor))
-      return { r, likely, exact: Math.abs(r.amount_minor) === Math.abs(self.amount_minor), person: !isIn && isPersonTransfer(r.payee), pay: !isIn && !!r.income }
-    })
-    .sort((a, b) =>
-      refund
-        ? Number(b.likely) - Number(a.likely) || (a.likely ? Number(b.exact) - Number(a.exact) : 0)
-        : Number(b.likely) - Number(a.likely) ||
-          Number(b.person) - Number(a.person) ||
-          Number(a.pay) - Number(b.pay) ||
-          // Searched, at any date: newest first, as they came (the nearest is only for the dates around it).
-          (looking ? 0 : days(a.r) - days(b.r)),
+  const lines = (ctx: AppContext, ledger: LinkCandidate['ledger'], limit: number): LinkCandidate[] => {
+    const where = [
+      't.ledger_id = @ledger',
+      't.deleted_at IS NULL',
+      't.transfer_pair_id IS NULL',
+      UNSPLIT,
+      '(t.category_id IS NULL OR t.category_id NOT IN (SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1))',
+      't.currency = ?',
+      't.id != ?',
+      isIn ? 't.amount_minor < 0' : 't.amount_minor > 0 AND t.recurring_item_id IS NULL',
+    ]
+    const params: unknown[] = [self.currency, self.id]
+    // Searched, or by category: at any date.
+    const looking = !!opts.q || !!opts.categoryId?.length
+    if (opts.q) {
+      const [sql, ...search] = textSearch(opts.q)
+      where.push(sql)
+      params.push(...search)
+    }
+    if (opts.categoryId?.length) inCategories(opts.categoryId, where, params)
+    if (!looking) {
+      where.push('t.date BETWEEN ? AND ?')
+      if (refund) params.push(addDays(self.date, -REFUND_LOOKBACK_DAYS), self.date)
+      else if (isIn) params.push(addDays(self.date, -PAYBACK_BEFORE_DAYS), addDays(self.date, PAYBACK_AFTER_DAYS))
+      else params.push(addDays(self.date, -PAYBACK_AFTER_DAYS), addDays(self.date, PAYBACK_BEFORE_DAYS))
+    }
+    // What's left of each to link: its amount, less its links to others (not this one), whichever ledger holds those. A bill's
+    // are the link lines in its ledger, and money in's are its linked amount.
+    const linked = isIn
+      ? 'coalesce((SELECT sum(x.amount_minor) FROM transaction_lines x WHERE x.ledger_id = t.ledger_id AND x.owner_id = t.id AND x.link_kind IS NOT NULL AND x.id != ? AND x.deleted_at IS NULL), 0)'
+      : '(t.linked_minor - coalesce((SELECT sum(l.amount_minor) FROM transaction_links l WHERE l.money_in_id = t.id AND l.money_out_id = ?), 0))'
+    const rows = ctx.q.all<TxRow & { left_minor: number; income: number }>(
+      `SELECT * FROM (
+         SELECT ${ROW}, abs(t.amount_minor) - ${linked} AS left_minor,
+           coalesce((SELECT c.is_income FROM ledger_categories c WHERE c.id = t.category_id AND c.ledger_id = t.ledger_id), 0) AS income
+         FROM transactions t WHERE ${where.join(' AND ')})
+       WHERE left_minor > 0 ORDER BY sort_key DESC LIMIT ${looking ? LOOKING_ROWS : AROUND_ROWS}`,
+      self.id,
+      ...params,
     )
-    .slice(0, 50)
-  const list = dtos(
-    ctx,
-    ranked.map(({ r }) => r),
-  )
-  return ranked.map(({ r, likely }, i) => ({ transaction: list[i]!, leftMinor: r.left_minor, likely }))
+    const ranked = rows
+      .map((r) => {
+        const likely = refund
+          ? r.payee_key === self.payee_key || payeeSimilarity(r.payee_key, self.payee_key) >= LIKELY_MERCHANT
+          : r.left_minor === myLeft || (isIn ? isShare(-r.amount_minor, self.amount_minor) : isShare(-self.amount_minor, r.amount_minor))
+        return { r, likely, exact: Math.abs(r.amount_minor) === Math.abs(self.amount_minor), person: !isIn && isPersonTransfer(r.payee), pay: !isIn && !!r.income }
+      })
+      .sort((a, b) =>
+        refund
+          ? Number(b.likely) - Number(a.likely) || (a.likely ? Number(b.exact) - Number(a.exact) : 0)
+          : Number(b.likely) - Number(a.likely) ||
+            Number(b.person) - Number(a.person) ||
+            Number(a.pay) - Number(b.pay) ||
+            // Searched, at any date: newest first, as they came (the nearest is only for the dates around it).
+            (looking ? 0 : days(a.r) - days(b.r)),
+      )
+      .slice(0, limit)
+    const list = dtos(
+      ctx,
+      ranked.map(({ r }) => r),
+    )
+    return ranked.map(({ r, likely }, i) => ({ transaction: list[i]!, leftMinor: r.left_minor, likely, ledger }))
+  }
+  const others =
+    across && !opts.categoryId?.length
+      ? ctx.q.all<{ id: string; slug: string; name: string }>('SELECT id, slug, name FROM ledgers WHERE id != @ledger AND archived_at IS NULL ORDER BY sort, created_at').filter((l) => mayUse(ctx, l.id))
+      : []
+  return [...lines(ctx, null, 50), ...others.flatMap((l) => lines(ctxThere(ctx, across!, l.id), { slug: l.slug, name: l.name }, 20))]
 }
 
 /**
