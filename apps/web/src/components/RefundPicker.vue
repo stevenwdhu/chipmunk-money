@@ -6,7 +6,7 @@ import { Loader2, Search } from '@lucide/vue'
 import { formatMoney, type LinkCandidate, type Transaction } from '@chipmunk/shared'
 import { ListboxContent, ListboxFilter, ListboxGroup, ListboxGroupLabel, ListboxItem, ListboxRoot } from 'reka-ui'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { useAccounts, useCategories, useLinkCandidates, useTransactionMutations } from '@/composables/queries'
+import { useAccounts, useCategories, useInvalidateAll, useLinkCandidates, useTransactionMutations } from '@/composables/queries'
 import { useToday } from '@/composables/useToday'
 import { errorMessage } from '@/lib/api'
 import { shortDate } from '@/lib/format'
@@ -16,7 +16,8 @@ import { titleOf } from '@/lib/payee'
  * "Refund of a purchase": money in you link to the purchase it gives money back for, from a list of
  * purchases with something left to refund (the same or a similar payee first), or any you search for.
  * All of it refunds that purchase, even more than it had left (a currency's rate moved, say): it takes
- * the purchase's category and follows it.
+ * the purchase's category and follows it. A purchase another ledger holds is listed too, after this
+ * ledger's: it counts there, and the money in keeps its own category here.
  */
 const props = defineProps<{ tx: Transaction }>()
 const emit = defineEmits<{ linked: [Transaction] }>()
@@ -25,22 +26,29 @@ const today = useToday()
 const { byId: accounts } = useAccounts()
 const { byId: categories } = useCategories()
 const m = useTransactionMutations()
+const invalidateAll = useInvalidateAll()
 
 const open = ref(false)
 const search = ref('')
 const q = refDebounced(search, 250)
 const candidates = useLinkCandidates(() => (open.value ? props.tx.id : null), 'refund', q)
 const groups = computed(() => {
+  // The server lists this ledger's first, then each other ledger's in turn.
   const all = candidates.data.value ?? []
+  const rest = all.filter((c) => !c.likely && c.ledger)
+  const others = [...new Map(rest.map((c) => [c.ledger!.slug, c.ledger!.name])).entries()]
   return [
-    { label: 'Likely', items: all.filter((c) => c.likely) },
-    { label: all.some((c) => c.likely) ? 'Other purchases' : 'Purchases', items: all.filter((c) => !c.likely) },
+    { key: 'likely', label: 'Likely', items: all.filter((c) => c.likely) },
+    { key: 'other', label: all.some((c) => c.likely) ? 'Other purchases' : 'Purchases', items: all.filter((c) => !c.likely && !c.ledger) },
+    ...others.map(([slug, name]) => ({ key: `in:${slug}`, label: `In ${name}`, items: rest.filter((c) => c.ledger!.slug === slug) })),
   ].filter((g) => g.items.length)
 })
 
 function details(c: LinkCandidate) {
   const t = c.transaction
-  return [shortDate(t.date, today.value), accounts.value.get(t.accountId)?.name, t.categoryId ? categories.value.get(t.categoryId)?.name : 'Uncategorized']
+  // Another ledger's record has that ledger's category, which this one may not have.
+  const where = c.ledger ? c.ledger.name : t.categoryId ? categories.value.get(t.categoryId)?.name : 'Uncategorized'
+  return [shortDate(t.date, today.value), accounts.value.get(t.accountId)?.name, where]
     .filter(Boolean)
     .join(' · ')
 }
@@ -48,9 +56,14 @@ function details(c: LinkCandidate) {
 async function choose(c: LinkCandidate) {
   try {
     const updated = await m.setLinks.mutateAsync({ id: props.tx.id, links: [{ transactionId: c.transaction.id, amountMinor: props.tx.amountMinor, kind: 'refund' }] })
+    if (c.ledger) void invalidateAll()
     const category = updated.categoryId ? categories.value.get(updated.categoryId)?.name : undefined
     toast.success(`Refund of ${titleOf(c.transaction)}`, {
-      description: category ? `It takes its category, ${category}.` : 'It takes its category.',
+      description: c.ledger
+        ? `It counts in ${c.ledger.name}, and keeps its own category here.`
+        : category
+          ? `It takes its category, ${category}.`
+          : 'It takes its category.',
     })
     open.value = false
     emit('linked', updated)
@@ -83,7 +96,7 @@ async function choose(c: LinkCandidate) {
           <p v-if="!groups.length && !candidates.isPending.value" class="px-2 py-6 text-center text-sm text-muted-foreground">
             {{ q ? 'No purchase with something left to refund matches.' : 'No purchase from the last 6 months has something left to refund. Search for older ones.' }}
           </p>
-          <ListboxGroup v-for="g in groups" :key="g.label">
+          <ListboxGroup v-for="g in groups" :key="g.key">
             <ListboxGroupLabel class="px-2 py-1.5 text-xs font-medium text-muted-foreground">{{ g.label }}</ListboxGroupLabel>
             <ListboxItem
               v-for="c in g.items"

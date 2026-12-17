@@ -711,14 +711,14 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Link refunds and paybacks',
     description:
-      'Sets what money in pays back (or, given a bill, what paid it back), replacing its links: a `refund` from the merchant, or a `payback` from someone sharing a bill you paid. One payback can cover several bills, each with its amount, and a bill can be paid back by several. Linked in full to one bill, money in takes its category; reports count each link in its bill’s category, a payback in the bill’s month. An empty list unlinks it.',
+      'Sets what money in pays back (or, given a bill, what paid it back), replacing its links: a `refund` from the merchant, or a `payback` from someone sharing a bill you paid. One payback can cover several bills, each with its amount, and a bill can be paid back by several. Linked in full to one bill, money in takes its category; reports count each link in its bill’s category, a payback in the bill’s month. The other record may be one another ledger holds, in a ledger this key can use too (find it with list_transactions there): the link counts in the ledger of the purchase or bill, and the money in keeps its own category. An empty list unlinks it.',
     input: z.object({
       ledger,
       id: z.number().int().describe('The money in (or the bill).'),
       links: z
         .array(
           z.object({
-            transactionId: z.number().int().describe('The purchase or bill it pays back (or, for a bill, the money in).'),
+            transactionId: z.number().int().describe('The purchase or bill it pays back (or, for a bill, the money in), in this ledger or another one this key can use.'),
             amount: z.number().positive().describe('In dollars: how much of the money in goes to it.'),
             kind: z.enum(['refund', 'payback']),
           }),

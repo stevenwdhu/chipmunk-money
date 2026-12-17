@@ -3,7 +3,7 @@ import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { refDebounced } from '@vueuse/core'
 import { toast } from 'vue-sonner'
 import { Loader2, RotateCcw, Search } from '@lucide/vue'
-import { formatMoney, parseMoney, type Transaction, type TransactionLink } from '@chipmunk/shared'
+import { formatMoney, parseMoney, type LinkCandidate, type Transaction, type TransactionLink } from '@chipmunk/shared'
 import CategoryFilter from '@/components/CategoryFilter.vue'
 import LedgerMark from '@/components/ledger/LedgerMark.vue'
 import { Button } from '@/components/ui/button'
@@ -24,8 +24,8 @@ import { cn } from '@/lib/utils'
  * money in that paid it back (several people can). Bills count only your share, in their own month.
  * Opened from a selection in the list, what was selected comes picked, and only the picked ones show.
  * Several money in selected pay back together: their amounts add up, and each takes its part of each bill.
- * The list offers this ledger's records. One linked already that another ledger holds (it moved there) is
- * listed with that ledger, and its share can be changed or it can be unpicked.
+ * The list offers this ledger's records, then each other ledger's. One another ledger holds is listed with
+ * that ledger, picked or linked already, and its share can be changed or it can be unpicked.
  */
 const props = defineProps<{
   tx: Transaction
@@ -58,8 +58,14 @@ const categoryIds = ref<Array<number | 'none'>>([])
 const looking = computed(() => !!q.value || categoryIds.value.length > 0)
 const candidates = useLinkCandidates(() => (open.value ? props.tx.id : null), 'payback', q, categoryIds)
 const linked = useLinkedTransactionsOf(() => (open.value ? sources.value.filter((t) => t.links.length).map((t) => t.id) : []))
-/** The linked ones another ledger holds, each with that ledger. */
-const far = computed(() => new Map((linked.data.value ?? []).flatMap((l) => (l.link.ledger ? [[l.transaction.id, l.link.ledger] as const] : []))))
+/** The ones another ledger holds (linked already, or listed since it opened), each with that ledger. */
+const far = computed(
+  () =>
+    new Map([
+      ...[...seen.value.values()].flatMap((r) => (r.ledger ? [[r.transaction.id, r.ledger] as const] : [])),
+      ...(linked.data.value ?? []).flatMap((l) => (l.link.ledger ? [[l.transaction.id, l.link.ledger] as const] : [])),
+    ]),
+)
 const markOf = (id: number) => ledgers.all.value.find((l) => l.slug === far.value.get(id)?.slug)
 
 interface Row {
@@ -67,6 +73,8 @@ interface Row {
   /** What's left of it to link (unknown for one linked already that isn't listed). */
   leftMinor: number | null
   likely: boolean
+  /** The ledger that holds it, when it isn't this one (a candidate says). */
+  ledger?: LinkCandidate['ledger']
 }
 /** Every row seen since it opened, so a picked one still shows after a search leaves it out. */
 const seen = ref(new Map<number, Row>())
@@ -302,7 +310,7 @@ const paybackLinks = (list: Array<{ id: number; minor: number }>) => list.map((a
 async function save() {
   if (invalid.value) return (error.value = invalid.value)
   error.value = ''
-  const across = sources.value.some(linkedAcross)
+  const across = sources.value.some(linkedAcross) || picked.value.some((id) => far.value.has(id))
   try {
     let updated: Transaction
     if (pooled.value) {

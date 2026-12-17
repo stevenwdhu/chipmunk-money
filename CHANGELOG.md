@@ -2,6 +2,12 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
+## Unreleased
+
+### Changed
+
+- **A refund or payback can be linked by hand to a record in another ledger.** Mark as refund and Paid back by others offer the other ledgers' records after this ledger's, each named with its ledger, where only a move used to link across ledgers. The link counts in the ledger of the purchase or bill, the money in keeps its own category, and each ledger's activity says so. A key limited to some ledgers needs both. In the API, `GET /transactions/{id}/link-candidates` gives each candidate's `ledger` (null in this ledger), and `PUT /transactions/{id}/links` takes a record another ledger holds. `PUT /transactions/links` still links records of one ledger only. `link_transactions` in MCP follows.
+
 ## v0.6.3 (2026-12-11)
 
 Exclude from totals and transfers with an account not in Chipmunk are new here, though the number goes up by a patch only. The database gets migration 0011, which adds two columns and changes nothing for existing data: every total stays as it was until you flip a switch. One input of the API changes (the entry marked Breaking).
