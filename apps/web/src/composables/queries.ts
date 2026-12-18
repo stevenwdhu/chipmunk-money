@@ -980,7 +980,11 @@ export function useLinkCandidates(
   const categoryId = () => toValue(categories).join(',') || undefined
   return useQuery({
     queryKey: computed(() => [...keys.transactions(), 'link-candidates', toValue(id), toValue(kind), toValue(q), categoryId()]),
-    queryFn: () => lapi.get<LinkCandidate[]>(`/transactions/${toValue(id)}/link-candidates`, { kind: toValue(kind), q: toValue(q) || undefined, categoryId: categoryId() }),
+    // From the key, not the refs: a refetch as the picker closes is still about the transaction it was open for.
+    queryFn: ({ queryKey }) => {
+      const [of, as, text, cats] = queryKey.slice(-4) as [number, LinkKind, string, string | undefined]
+      return lapi.get<LinkCandidate[]>(`/transactions/${of}/link-candidates`, { kind: as, q: text || undefined, categoryId: cats })
+    },
     enabled: computed(() => toValue(id) !== null),
     placeholderData: keepPreviousData,
   })
