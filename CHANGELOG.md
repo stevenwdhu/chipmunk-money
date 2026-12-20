@@ -4,6 +4,10 @@ What changed in each release of Chipmunk, called Spending Tracker before the ren
 
 ## Unreleased
 
+### Added
+
+- **Balance adjustments.** **Update balance** on an account with no bank link adds a Balance adjustment record for the difference, in place of a recorded balance that left nothing in the list. It has no category, is never counted in spending, income or any report, and is part of the account's balance like any record. Its date, amount, name, notes and tags can be changed, and deleting it takes it back. Balances recorded before stay, and a shared account's Update balance records the whole account's balance as before. The database gets migration 0012, which adds one column and changes no data. In the API, a transaction has `adjustment`, and `POST /accounts/{id}/balance` adds one on an account that isn't shared. `record_balance` in MCP follows.
+
 ### Changed
 
 - **A refund or payback can be linked by hand to a record in another ledger.** Mark as refund and Paid back by others offer the other ledgers' records after this ledger's, each named with its ledger, where only a move used to link across ledgers. The link counts in the ledger of the purchase or bill, the money in keeps its own category, and each ledger's activity says so. A key limited to some ledgers needs both. In the API, `GET /transactions/{id}/link-candidates` gives each candidate's `ledger` (null in this ledger), and `PUT /transactions/{id}/links` takes a record another ledger holds. `PUT /transactions/links` still links records of one ledger only. `link_transactions` in MCP follows.

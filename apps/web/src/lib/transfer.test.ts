@@ -564,7 +564,7 @@ describe('the totals tag of a row', () => {
     [8, { kind: 'transfer' as const, excludeFromTotals: false }],
   ])
   const of = (id: number) => cats.get(id)
-  const tx = { counting: 'category' as const, counted: true, categoryId: 1, parts: null, transferPairId: null, transferAccountId: null }
+  const tx = { counting: 'category' as const, counted: true, categoryId: 1, parts: null, transferPairId: null, transferAccountId: null, adjustment: false }
   const part = (categoryId: number | null) => ({ categoryId, amountMinor: -100, note: null })
 
   it('is Excluded when set by hand, or by an expense or income category with the switch on', () => {
@@ -575,6 +575,10 @@ describe('the totals tag of a row', () => {
     // Set to count, it has none.
     expect(totalsTag({ ...tx, categoryId: 2, counting: 'include' }, of)).toBe(null)
     expect(totalsTag({ ...tx, categoryId: null }, of)).toBe(null)
+  })
+
+  it('has none on a balance adjustment, which is never counted', () => {
+    expect(totalsTag({ ...tx, categoryId: null, counting: 'exclude', counted: false, adjustment: true }, of)).toBe(null)
   })
 
   it('a split into categories is Excluded only when every part is', () => {

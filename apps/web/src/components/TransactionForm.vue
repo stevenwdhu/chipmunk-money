@@ -98,6 +98,8 @@ const here = useLedger()
 const lapi = ledgerApi(here)
 
 const editing = computed(() => props.transaction)
+/** A balance adjustment: only its date, signed amount, name, notes and tags are yours to change. */
+const adjustment = computed(() => !!editing.value?.adjustment)
 /** A synced or imported one's payee is what the bank or file sent: matching and learning go by it. */
 const payeeLocked = computed(() => !!editing.value && editing.value.origin !== 'manual')
 
@@ -267,6 +269,7 @@ function reset(keep = false) {
     // A transfer you entered has its amount typed. A bank's or a file's record, and a side of a matched transfer, has its total (typesTotal).
     const total = Math.abs(tx.amountMinor)
     amountText.value = asText(transfer && handEntered(tx) && !tx.transferMatched ? transferAmount(total, tx.amountMinor > 0, tx.transferFeeMinor, tx.transferDiscountMinor) : total)
+    if (tx.adjustment) amountText.value = asText(tx.amountMinor)
     payee.value = tx.payee
     name.value = tx.name ?? ''
     // A transfer's category is a transfer one, which an expense or income can't have: as one, it starts with none.
@@ -640,7 +643,7 @@ const transferCategoryId = computed(() => {
 /** A transfer with a record in another ledger: its side can count in this ledger. */
 const acrossLedgers = computed(() => kind.value === 'transfer' && (!!otherLedger.value || (keeps.value && !!editing.value?.transferLedger)))
 /** It has the switch: an expense, an income, or a transfer across ledgers. Never a share of a split payment, which never counts. */
-const hasSwitch = computed(() => !splitRow.value && (kind.value !== 'transfer' || acrossLedgers.value || outside.value))
+const hasSwitch = computed(() => !adjustment.value && !splitRow.value && (kind.value !== 'transfer' || acrossLedgers.value || outside.value))
 const categoryOf = (id: number | null) => (id === null ? undefined : categoriesById.value.get(id))
 /** A transfer's category as saving leaves it: a kept side with none picked keeps its own, which may not be a transfer one. */
 const sideCategory = computed(() => {
@@ -667,6 +670,7 @@ const countsAs = computed(() => ((acrossLedgers.value || outside.value) && !excl
 
 /** What hits the account, signed: a transfer's is its own side's total. */
 const amountMinor = computed(() => {
+  if (adjustment.value) return parseMoney(amountText.value)
   if (kind.value === 'transfer') return transfer.value ? (ownIn.value ? transfer.value.own : -transfer.value.own) : null
   if (typedMinor.value === null) return null
   return kind.value === 'income' ? typedMinor.value : -typedMinor.value
@@ -689,7 +693,7 @@ const payeeOptions = usePayeeOptions()
 /** What a suggestion depends on. It's asked for again only when one of these changes, or with Ask again. */
 const suggestionKey = () => JSON.stringify([payee.value.trim(), kind.value, amountMinor.value, accountId.value])
 let askedFor = ''
-const canSuggest = computed(() => !isRefund.value && kind.value !== 'transfer' && !parts.value && payee.value.trim().length >= 2)
+const canSuggest = computed(() => !adjustment.value && !isRefund.value && kind.value !== 'transfer' && !parts.value && payee.value.trim().length >= 2)
 
 /** History first, then AI when history has nothing. `again`: you asked, so even with a category you picked. */
 async function runSuggestion(again = false) {
@@ -808,6 +812,21 @@ async function save(addAnother = false): Promise<boolean> {
   // Its other side says whether it's in a synced account: read first, when it hasn't been yet.
   if (editing.value?.transferPairId && !pair.data.value) await pair.refetch()
   try {
+    if (editing.value && adjustment.value) {
+      const before = editing.value
+      await m.update.mutateAsync({
+        id: before.id,
+        date: date.value,
+        datetime: datetime(),
+        ...moneyChanged({ amountMinor: amountMinor.value! }, before, null),
+        ...(nameChanged.value ? { name: name.value.trim() || null } : {}),
+        notes: notes.value.trim() || null,
+        tags: tags.value,
+      })
+      toast.success('Balance adjustment saved')
+      emit('done')
+      return true
+    }
     // The list as it is for what's typed now, not the one shown while that was read. Unread, it isn't saved: the app would pick with no list shown.
     const unread = !!candidateQuery.value && (candidates.isPlaceholderData.value || !candidates.data.value)
     const list = unread ? listed((await candidates.refetch({ throwOnError: true })).data ?? [], keeps.value) : offered.value
@@ -967,7 +986,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
         <Button type="button" variant="ghost" size="sm" :disabled="saving" @click="notATransfer">It’s not a transfer</Button>
       </div>
     </div>
-    <div class="grid grid-cols-3 rounded-lg bg-muted p-1" role="radiogroup" aria-label="Type">
+    <div v-if="!adjustment" class="grid grid-cols-3 rounded-lg bg-muted p-1" role="radiogroup" aria-label="Type">
       <button
         v-for="k in kinds"
         :key="k.value"
@@ -994,14 +1013,14 @@ const kinds: Array<{ value: Kind; label: string }> = [
         <div class="relative min-w-0 flex-1">
           <span
             class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-lg font-medium"
-            :class="kind === 'income' ? 'text-positive' : 'text-muted-foreground'"
-            >{{ kind === 'income' ? '+$' : kind === 'expense' ? '−$' : '$' }}</span
+            :class="kind === 'income' && !adjustment ? 'text-positive' : 'text-muted-foreground'"
+            >{{ adjustment ? '$' : kind === 'income' ? '+$' : kind === 'expense' ? '−$' : '$' }}</span
           >
           <Input
             id="tx-amount"
             ref="amountInput"
             v-model="amountText"
-            inputmode="decimal"
+            :inputmode="adjustment ? 'text' : 'decimal'"
             autocomplete="off"
             placeholder="0.00"
             :readonly="splitRow || amountLocked"
@@ -1013,12 +1032,13 @@ const kinds: Array<{ value: Kind; label: string }> = [
         <Button v-if="amountLocked && !splitRow" type="button" variant="outline" class="h-12 shrink-0" @click="unlockAmount('tx-amount')">Overwrite</Button>
       </div>
       <p v-if="errors.amount" class="text-xs text-destructive">{{ errors.amount }}</p>
+      <p v-else-if="adjustment" class="text-xs text-muted-foreground">What it adds to the balance. A negative amount lowers it.</p>
     </div>
 
     <datalist id="tx-payee-options">
       <option v-for="p in payeeOptions" :key="p" :value="p" />
     </datalist>
-    <div v-if="kind !== 'transfer'" class="grid gap-1.5">
+    <div v-if="kind !== 'transfer' && !adjustment" class="grid gap-1.5">
       <FieldLabel html-for="tx-payee" :hint="payeeHint">Payee</FieldLabel>
       <div class="flex items-center gap-2">
         <Input v-if="payeeFixed" id="tx-payee" :model-value="editing!.payee" readonly class="bg-muted/40 text-muted-foreground" />
@@ -1080,7 +1100,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
       <Label for="tx-category">Category</Label>
       <CategoryPicker id="tx-category" :model-value="transferCategoryId" :kinds="TRANSFER_ONLY" :allow-none="false" @update:model-value="(v) => (transferCategory = v)" />
     </div>
-    <div v-else class="grid gap-1.5">
+    <div v-else-if="!adjustment" class="grid gap-1.5">
       <Label for="tx-category">{{ parts ? 'Split into categories' : 'Category' }}</Label>
       <CategoryPartsEditor v-if="parts" v-model="parts" :total-minor="amountMinor === null ? null : Math.abs(amountMinor)" @undo="undoSplit" />
       <CategoryPicker
@@ -1126,13 +1146,13 @@ const kinds: Array<{ value: Kind; label: string }> = [
     </div>
     <p v-else-if="kind === 'transfer' && otherAccount && !splitRow" class="text-xs text-muted-foreground">A transfer inside one ledger never counts, as its two sides cancel.</p>
 
-    <div v-if="kind !== 'transfer'" class="grid min-w-0 gap-1.5">
+    <div v-if="kind !== 'transfer' && !adjustment" class="grid min-w-0 gap-1.5">
       <Label for="tx-account">Account</Label>
       <AccountSelect id="tx-account" v-model="accountId" :disabled="!!split" />
       <p v-if="errors.account" class="text-xs text-destructive">{{ errors.account }}</p>
     </div>
     <!-- A transfer: From, then To, and a button between them that swaps the two. One is this transaction's account, the other another account of the ledger, or one of another ledger for a record that's there. -->
-    <div v-else class="flex min-w-0 flex-col gap-1">
+    <div v-else-if="kind === 'transfer'" class="flex min-w-0 flex-col gap-1">
       <!-- Keyed by place, so the button stays where it is (and keeps the focus) when the two swap. -->
       <template v-for="(s, i) in sides" :key="i">
         <div v-if="i" class="relative z-10 -my-3 flex justify-center">
@@ -1304,7 +1324,7 @@ const kinds: Array<{ value: Kind; label: string }> = [
     >
       Not part of {{ recurringItem ? recurringLabel(recurringItem) : 'its recurring item' }}
     </button>
-    <FilterOutOfReport v-if="editing" :transactions="[editing]" />
+    <FilterOutOfReport v-if="editing && !adjustment" :transactions="[editing]" />
     <!-- On a shared account: to another ledger that has it, and a card payment between them. -->
     <template v-if="editing">
       <MoveToMenu v-slot="{ busy }" :ids="[editing.id]" :ledgers="moveLedgers" :blocked="moveBlocked" @moved="emit('done')">

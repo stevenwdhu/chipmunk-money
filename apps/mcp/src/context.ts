@@ -227,6 +227,9 @@ export const transactionView = z.object({
   transferHint: z
     .boolean()
     .describe('The app thinks it is one half of a transfer whose other side isn’t there. It has no category and isn’t counted until it is linked to the other account (`transferAccount`), given a category, or said not to be one (`transferHint: false` in update_transaction).'),
+  adjustment: z
+    .boolean()
+    .describe('A balance adjustment: the record record_balance adds on an account that isn’t shared, for the difference from its balance that day. It has no category, is never counted in any report, and is part of the account’s balance. Only its date, amount, name, payee, notes and tags change. Delete it to take it back.'),
   links: z
     .array(
       z.object({
@@ -304,6 +307,7 @@ export function viewTransaction(t: Transaction, lk: Lookups): TransactionView {
     counting: t.counting,
     counted: t.counted,
     transferHint: t.transferHint,
+    adjustment: t.adjustment,
     links: t.links.map((l) => ({ kind: l.kind, transactionId: l.transactionId, ledger: l.ledger?.slug ?? null, amount: money(l.amountMinor, t.currency) })),
     externalId: t.externalId,
     split: viewSplit(t),
@@ -322,11 +326,13 @@ function splitWords(t: TransactionView): string {
 
 /** One line per transaction for the text part of a result. */
 export function transactionLine(t: TransactionView): string {
-  const cat = t.parts
-    ? `split by category: ${t.parts.map((p) => `${p.category ?? 'uncategorized'} ${p.amount}`).join(', ')}`
-    : t.category
-      ? `${t.category}${t.needsReview ? ` (suggested${t.suggestedBy ? ` from ${t.suggestedBy}` : ''})` : ''}`
-      : 'uncategorized'
+  const cat = t.adjustment
+    ? 'balance adjustment'
+    : t.parts
+      ? `split by category: ${t.parts.map((p) => `${p.category ?? 'uncategorized'} ${p.amount}`).join(', ')}`
+      : t.category
+        ? `${t.category}${t.needsReview ? ` (suggested${t.suggestedBy ? ` from ${t.suggestedBy}` : ''})` : ''}`
+        : 'uncategorized'
   const extra = [
     ...t.links.map((l) => `${l.kind} ${l.amount} ${t.amountMinor > 0 ? 'for' : 'from'} ${l.transactionId === null ? 'a record in another ledger' : `#${l.transactionId}${l.ledger ? ` in ${l.ledger}` : ''}`}`),
     t.tags.length ? t.tags.map((x) => `#${x}`).join(' ') : '',
@@ -338,7 +344,8 @@ export function transactionLine(t: TransactionView): string {
     t.transferDiscountMinor ? `including discount ${t.transferDiscount}` : '',
     t.transferHint ? 'looks like a transfer' : '',
     // By hand, or by its category. Not said of linked money in: it can count in its bill's ledger and not in this one.
-    t.counting === 'exclude' || (!t.counted && !t.isTransfer && !t.transferOutside && !t.transferHint && !t.split && !(t.amountMinor > 0 && t.links.length))
+    // Nor of a balance adjustment, which is never counted and can't be set to.
+    !t.adjustment && (t.counting === 'exclude' || (!t.counted && !t.isTransfer && !t.transferOutside && !t.transferHint && !t.split && !(t.amountMinor > 0 && t.links.length)))
       ? 'excluded from totals'
       : t.counted && (t.isTransfer || t.transferOutside)
         ? 'counts in totals'

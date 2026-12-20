@@ -65,6 +65,7 @@ const badge = computed(() => ({
   bills: billCount(tx.value),
   acceptable: true,
   txId: tx.value.id,
+  adjustment: tx.value.adjustment,
 }))
 const split = computed(() => tx.value.split)
 const ledgerName = computed(() => ledger.value?.name ?? 'this ledger')

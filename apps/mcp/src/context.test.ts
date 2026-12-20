@@ -105,3 +105,15 @@ describe('a transfer with an account not in Chipmunk', () => {
     expect(transactionLine({ ...v, counted: true })).toContain('counts in totals')
   })
 })
+
+describe('a balance adjustment', () => {
+  it('says so where its category would be, and nothing about totals', () => {
+    const t = { id: 8, date: '2026-12-20', datetime: null, payee: 'Balance adjustment', name: null, amountMinor: 1500, currency: 'CAD', accountId: 1, categoryId: null, needsReview: false, categorySource: null, notes: null, tags: [], status: 'cleared', transferPairId: null, transferLedger: null, transferAccountId: null, transferWaiting: false, transferOutside: false, transferFeeMinor: 0, transferDiscountMinor: 0, notCounted: true, counting: 'exclude', counted: false, transferHint: false, adjustment: true, links: [], externalId: null, split: null, parts: null } as unknown as Transaction
+    const v = viewTransaction(t, lk)
+    expect(v.adjustment).toBe(true)
+    const line = transactionLine(v)
+    expect(line).toContain(' · balance adjustment · ')
+    expect(line).not.toContain('uncategorized')
+    expect(line).not.toContain('excluded')
+  })
+})

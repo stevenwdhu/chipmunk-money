@@ -141,6 +141,7 @@ async function submit() {
           </div>
           <Skeleton v-else-if="waiting" class="h-20" />
         </template>
+        <p v-else class="text-xs text-muted-foreground">Adds a Balance adjustment record for the difference. It isn’t counted in reports.</p>
         <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
         <DialogFooter>
           <Button type="button" variant="outline" @click="open = false">Cancel</Button>

@@ -509,6 +509,8 @@ function markPayback() {
   const outs = selectedItems.value.filter((t) => t.amountMinor < 0)
   const transfer = selectedItems.value.find((t) => t.transferPairId)
   if (transfer) return void toast.error(`${titleOf(transfer)} is a transfer, so it can’t be part of a payback. Unselect it, or say it’s not a transfer first.`)
+  const adjusted = selectedItems.value.find((t) => t.adjustment)
+  if (adjusted) return void toast.error(`${titleOf(adjusted)} is a balance adjustment, so it can’t be part of a payback. Unselect it.`)
   const payment = ins.find((t) => t.recurringItemId)
   if (payment) return void toast.error(`${titleOf(payment)} is a recurring item’s payment, so it can’t pay anything back.`)
   if (ins.length) {
@@ -752,11 +754,14 @@ async function accept(tx: Transaction & Pick<Item, 'across'>) {
                   <ArrowLeftRight class="size-3.5 shrink-0" /><span class="truncate">{{ tx.across!.category ?? 'Transfer' }}</span>
                   <LedgerMark v-if="transferAcross(tx.across!).ledger" :ledger="ledgerOf(transferAcross(tx.across!).ledger!.slug)" size="sm" />
                 </span>
-                <CategoryBadge v-else :category-id="null" :held="categoryAcross(tx.across!)" class="max-w-full" />
+                <CategoryBadge v-else :category-id="null" :held="categoryAcross(tx.across!)" :adjustment="tx.adjustment" class="max-w-full" />
               </TableCell>
               <!-- Split into categories: changed in the editor the row opens, so picking one here can't undo it by a slip. -->
               <TableCell v-else-if="col === 'category' && tx.parts" :style="columns.cellStyle(col)" class="max-w-0">
                 <CategoryParts :parts="tx.parts" />
+              </TableCell>
+              <TableCell v-else-if="col === 'category' && tx.adjustment" :style="columns.cellStyle(col)" class="max-w-0">
+                <CategoryBadge :category-id="null" adjustment class="max-w-full" />
               </TableCell>
               <TableCell v-else-if="col === 'category'" :style="columns.cellStyle(col)" class="max-w-0" @click.stop>
                 <span v-if="isTransfer(tx)" class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, transferOf(tx).name)">

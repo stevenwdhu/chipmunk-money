@@ -304,9 +304,11 @@ const excludes = (c: Pick<Category, 'kind' | 'excludeFromTotals'> | undefined) =
  * transfer side that counts. Else none, as for most records.
  */
 export function totalsTag(
-  tx: Pick<Transaction, 'counting' | 'counted' | 'categoryId' | 'parts' | 'transferPairId' | 'transferAccountId'>,
+  tx: Pick<Transaction, 'counting' | 'counted' | 'categoryId' | 'parts' | 'transferPairId' | 'transferAccountId' | 'adjustment'>,
   categoryOf: (id: number) => Pick<Category, 'kind' | 'excludeFromTotals'> | undefined,
 ): 'Excluded' | 'Counted' | null {
+  // A balance adjustment never counts: its label says so already.
+  if (tx.adjustment) return null
   if (tx.counting === 'exclude') return 'Excluded'
   const of = (id: number | null) => (id === null ? undefined : categoryOf(id))
   if (namesAccount(tx) || of(tx.categoryId)?.kind === 'transfer') return tx.counted ? 'Counted' : null

@@ -63,10 +63,10 @@ export function namesOf(list: Transaction[]) {
 export const billCount = (tx: Transaction) => (tx.amountMinor > 0 && tx.categorySource === 'linked' && tx.links.length > 1 ? tx.links.length : undefined)
 
 /** Money in that could pay something back: not a transfer, linked already, or a recurring payment. */
-export const couldBeRefund = (tx: Transaction) => tx.amountMinor > 0 && !tx.transferPairId && !tx.links.length && !tx.recurringItemId && !tx.split
+export const couldBeRefund = (tx: Transaction) => tx.amountMinor > 0 && !tx.transferPairId && !tx.links.length && !tx.recurringItemId && !tx.split && !tx.adjustment
 
 /** A bill others could pay you back for: money out, not a transfer, that nobody paid back yet. */
-export const couldBePaidBack = (tx: Transaction) => tx.amountMinor < 0 && !tx.transferPairId && !tx.links.some((l) => l.kind === 'payback') && !tx.split
+export const couldBePaidBack = (tx: Transaction) => tx.amountMinor < 0 && !tx.transferPairId && !tx.links.some((l) => l.kind === 'payback') && !tx.split && !tx.adjustment
 
 /** Links as they're sent to be set again. One whose record is in a ledger this key can't use has no id to send. */
 export const linkInputs = (links: TransactionLink[]) =>

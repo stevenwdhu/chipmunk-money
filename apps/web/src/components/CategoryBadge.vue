@@ -23,6 +23,8 @@ const props = defineProps<{
   acceptable?: boolean
   /** The transaction it's on: after accepting with ✓, what happens to its payee is asked by it. */
   txId?: number
+  /** A balance adjustment: no category of its own, said in a muted label. */
+  adjustment?: boolean
   class?: string
 }>()
 const emit = defineEmits<{ accept: [] }>()
@@ -30,7 +32,7 @@ const emit = defineEmits<{ accept: [] }>()
 const { byId, colorOf } = useCategories()
 const ui = useUiStore()
 const category = computed(() => (props.categoryId ? byId.value.get(props.categoryId) : undefined))
-const name = computed(() => (props.held ? props.held.name : category.value?.name))
+const name = computed(() => (props.adjustment ? 'Balance adjustment' : props.held ? props.held.name : category.value?.name))
 const color = computed(() => (props.held ? (props.held.name ? (props.held.color ?? UNGROUPED_COLOR) : undefined) : colorOf(category.value)))
 // A refund's or payback's is always what it pays back's: greyed out, as it isn't its own.
 const refund = computed(() => props.source === 'linked')
@@ -58,11 +60,12 @@ const title = computed(() => {
         cn(
           'inline-flex min-w-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap',
           needsReview ? 'border-dashed border-ai bg-ai-soft' : 'border-border',
-          (refund || (!name && !transfer)) && 'text-muted-foreground',
+          (refund || adjustment || (!name && !transfer)) && 'text-muted-foreground',
         )
       "
     >
       <span
+        v-if="!adjustment"
         :class="cn('size-2 shrink-0 rounded-full', refund && 'opacity-50')"
         :style="{ background: color ?? 'transparent', border: name ? undefined : '1px dashed currentColor' }"
       />

@@ -86,6 +86,7 @@ const badge = computed(() => ({
   hint: props.tx.transferHint,
   bills: billCount(props.tx),
   acceptable: !elsewhere.value,
+  adjustment: props.tx.adjustment,
   // Looked at in the phone's overview: the ✓ there asks about its payee, not the one under the Drawer.
   txId: ui.viewing && open.value ? undefined : props.tx.id,
 }))

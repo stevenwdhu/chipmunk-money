@@ -19,7 +19,7 @@ import UnsavedChangesDialog from './UnsavedChangesDialog.vue'
  */
 const ui = useUiStore()
 const form = useTemplateRef<InstanceType<typeof TransactionForm>>('form')
-const title = computed(() => (ui.editing ? 'Edit transaction' : 'Add transaction'))
+const title = computed(() => (ui.editing?.adjustment ? 'Balance adjustment' : ui.editing ? 'Edit transaction' : 'Add transaction'))
 const description = computed(() => editorDescription(ui.editing))
 /** The ledger that holds it, when it isn't the one on screen (a row of a shared account's All ledgers list). */
 const { all: ledgers } = useLedgers()

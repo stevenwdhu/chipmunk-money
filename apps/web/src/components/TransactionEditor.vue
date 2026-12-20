@@ -15,7 +15,7 @@ const ui = useUiStore()
 const isDesktop = useIsDesktop()
 const form = useTemplateRef<InstanceType<typeof TransactionForm>>('form')
 const viewing = computed(() => ui.viewing && !!ui.editing)
-const title = computed(() => (viewing.value ? 'Transaction' : ui.editing ? 'Edit transaction' : 'Add transaction'))
+const title = computed(() => (ui.editing?.adjustment ? 'Balance adjustment' : viewing.value ? 'Transaction' : ui.editing ? 'Edit transaction' : 'Add transaction'))
 const description = computed(() => editorDescription(ui.editing))
 /** The ledger that holds it, when it isn't the one on screen (a row of a shared account's All ledgers list). */
 const { all: ledgers } = useLedgers()

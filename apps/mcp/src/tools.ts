@@ -1224,7 +1224,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Create an account',
     description:
-      'Its balance adds up its transactions, from the latest balance recorded with record_balance (or the opening balance). Investments, loans and property mostly move by recorded balances, since their value changes on its own.',
+      'Its balance adds up its transactions, from the opening balance or the latest recorded balance. record_balance sets it on a day by adding a balance adjustment record for the difference. Investments, loans and property mostly move that way, since their value changes on its own.',
     input: z.object({
       ledger,
       name: z.string().min(1).max(80),
@@ -1296,7 +1296,7 @@ export const TOOLS: ToolDef[] = [
     scope: 'write',
     title: 'Record an account balance',
     description:
-      'The balance at the end of a day (default today). Mostly for investments, loans and property. Recording again on the same day replaces it. Not for a synced account, whose balance is the bank’s.',
+      'Sets the balance at the end of a day (default today). Mostly for investments, loans and property. On an account that isn’t shared it adds a balance adjustment record for the difference, which has no category and is never counted in any report. No difference adds nothing, and a day before the account’s opening date is refused. On a shared account it records the account’s total: recording again on the same day replaces it. Not for a synced account, whose balance is the bank’s.',
     input: z.object({ ledger, account: nameOrId, balance: z.number().describe('In dollars; negative for money owed.'), date: date.optional() }),
     output: z.object({ ledger: z.string(), account: accountView }),
     annotations: { ...WRITE, idempotentHint: true },
