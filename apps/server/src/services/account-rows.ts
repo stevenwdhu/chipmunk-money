@@ -440,7 +440,7 @@ const READS = {
    * The account's rows a sync can touch, in every ledger, deleted ones included: each with a bank
    * id, and each dated on or after `since` (what can be adopted, or matched to a bank's row under a
    * new id). And the frozen rows with a bank id (MATCHED), which a sync only knows. No split row
-   * (NOT_SPLIT). For the bank code only.
+   * (NOT_SPLIT) or balance adjustment: a sync must not adopt one as the bank's. For the bank code only.
    */
   bankRows(db: UnscopedQuery, accountId: number, since: ISODate): BankRow[] {
     return db
@@ -450,7 +450,7 @@ const READS = {
            t.external_id AS externalId, t.corrected_at AS correctedAt, t.deleted_at AS deletedAt, t.removed_at AS removedAt,
            t.transfer_pair_id AS transferPairId, t.transfer_account_id AS transferAccountId, ${FROZEN} AS frozen, ${SPLIT_PAYMENT} AS splitPayment, t.bank_id_only AS bankIdOnly
          FROM transactions t
-         WHERE ${MATCHED} AND ${NOT_SPLIT} AND (t.external_id IS NOT NULL OR (t.account_id = @accountId AND t.date >= @since))
+         WHERE ${MATCHED} AND ${NOT_SPLIT} AND t.adjustment = 0 AND (t.external_id IS NOT NULL OR (t.account_id = @accountId AND t.date >= @since))
          ORDER BY t.id`,
         { accountId, since },
       )
@@ -499,8 +499,8 @@ const READS = {
   /**
    * The account's rows a CSV import can duplicate, in every ledger, frozen ones too (MATCHED): each
    * with one of these bank ids (deleted ones too), and each live one dated from `from` to `to`. No
-   * split row (NOT_SPLIT): a share has the payment's payee and would pass for the next one. For
-   * import.ts only.
+   * split row (NOT_SPLIT): a share has the payment's payee and would pass for the next one. No balance
+   * adjustment: it is no record of the bank's. For import.ts only.
    */
   importedRows(db: UnscopedQuery, accountId: number, opts: { externalIds: readonly string[]; from: ISODate; to: ISODate }): ImportedRow[] {
     return db
@@ -509,7 +509,7 @@ const READS = {
          SELECT t.id, t.ledger_id AS ledgerId, t.date, t.amount_minor AS amount, t.payee_key AS payeeKey, t.external_id AS externalId,
            t.deleted_at IS NOT NULL AS deleted, ${FROZEN} AS frozen
          FROM transactions t
-         WHERE ${MATCHED} AND ${NOT_SPLIT}
+         WHERE ${MATCHED} AND ${NOT_SPLIT} AND t.adjustment = 0
            AND (t.external_id IN (SELECT value FROM json_each(@externalIds)) OR (t.deleted_at IS NULL AND t.date BETWEEN @from AND @to))
          ORDER BY t.id`,
         { accountId, externalIds: JSON.stringify(opts.externalIds), from: opts.from, to: opts.to },
@@ -538,7 +538,7 @@ const READS = {
 
   /**
    * The account's rows dated on or after `from`, in every ledger, deleted ones and frozen ones
-   * (MATCHED) too, and no split row (NOT_SPLIT): what a bank switch pairs. For the switch only.
+   * (MATCHED) too, and no split row (NOT_SPLIT) or balance adjustment: what a bank switch pairs. For the switch only.
    */
   switchRows(db: UnscopedQuery, accountId: number, from: ISODate): SwitchRow[] {
     return db
@@ -548,7 +548,7 @@ const READS = {
            t.external_id AS externalId, t.deleted_at AS deletedAt,
            CASE WHEN ${FROZEN} THEN (SELECT s.name FROM accounts s WHERE s.id = t.account_id) END AS splitOff, ${SPLIT_PAYMENT} AS splitPayment
          FROM transactions t
-         WHERE ${MATCHED} AND ${NOT_SPLIT} AND t.date >= @from
+         WHERE ${MATCHED} AND ${NOT_SPLIT} AND t.adjustment = 0 AND t.date >= @from
          ORDER BY t.id`,
         { accountId, from },
       )

@@ -33,7 +33,7 @@ import { currentParts, getAccount, usableTotal } from './accounts'
 import { diff, recordActivity, type ActivityActor } from './activity'
 import { COUNTABLE, countable, EXCLUDED, IS_INCOME, IS_SPENDING } from './totals'
 import { listScope, positional, textLike } from './filters'
-import { checkParts, isSplitIntoCategories, learnOwn, partsFor, saveParts, setParts } from './category-splits'
+import { ADJUSTMENT_ONLY, checkParts, isSplitIntoCategories, learnOwn, partsFor, saveParts, setParts } from './category-splits'
 import { heldForReview, historySuggestion, learn, suggestCategory, type SuggestionResult } from './categorize'
 import { upsertTags } from './categories'
 import type { UsableLedgers } from './bank/service'
@@ -96,6 +96,8 @@ interface TxRow {
   split_payment: number
   /** A transfer with an account not in Chipmunk (see ROW). */
   outside: number
+  /** A balance adjustment (accounts.ts updateBalance). */
+  adjustment: number
   created_at: string
   updated_at: string
 }
@@ -272,6 +274,7 @@ function toDTO(r: TxRow, tags: Tag[], links: TransactionLink[], payee: PayeeNami
     counted: !!r.counts,
     transferOutside: !!r.outside,
     transferHint: !!r.transfer_hint,
+    adjustment: !!r.adjustment,
     links,
     bankCategory: r.bank_category,
     status: r.status,
@@ -391,7 +394,7 @@ const AROUND_ROWS = 300
 const LOOKING_ROWS = 5000
 export function linkCandidates(ctx: AppContext, id: number, opts: { kind: LinkKind; q?: string; categoryId?: Array<number | 'none'> }, across?: Across): LinkCandidate[] {
   const self = getRow(ctx, id)
-  if (!self.amount_minor || self.transfer_pair_id || self.transfer_account_id !== null || self.split_of !== null || self.split_payment) return []
+  if (!self.amount_minor || self.adjustment || self.transfer_pair_id || self.transfer_account_id !== null || self.split_of !== null || self.split_payment) return []
   const isIn = self.amount_minor > 0
   const refund = isIn && opts.kind === 'refund'
   // What's left of this one to link, its links with records of any ledger counted.
@@ -404,6 +407,7 @@ export function linkCandidates(ctx: AppContext, id: number, opts: { kind: LinkKi
       't.ledger_id = @ledger',
       't.deleted_at IS NULL',
       't.transfer_pair_id IS NULL',
+      't.adjustment = 0',
       UNSPLIT,
       '(t.category_id IS NULL OR t.category_id NOT IN (SELECT id FROM ledger_categories WHERE ledger_id = @ledger AND exclude_from_totals = 1))',
       't.currency = ?',
@@ -482,6 +486,7 @@ export function recurringPaymentCandidates(ctx: AppContext, itemId: number, opts
     't.deleted_at IS NULL',
     't.recurring_item_id IS NULL',
     't.split_of IS NULL',
+    't.adjustment = 0',
     item.expectedAmountMinor < 0 ? 't.amount_minor < 0' : 't.amount_minor > 0',
   ]
   const params: unknown[] = []
@@ -571,13 +576,13 @@ const anyPart = (part: string) => `EXISTS (SELECT 1 FROM transaction_parts sp WH
  * Adds a condition (to `where`, and its values to `params`): in any of these categories, `none` for
  * uncategorized. Money in linked in full to several bills has no category of its own: it's in each
  * of theirs, and so is a refund of an uncategorized purchase. One split into categories is in each
- * of its parts'.
+ * of its parts'. A balance adjustment is in none, and isn't uncategorized.
  */
 function inCategories(categories: Array<number | 'none'>, where: string[], params: unknown[]) {
   const any: string[] = []
   for (const c of new Set(categories)) {
     if (c === 'none') {
-      any.push(`(t.category_id IS NULL AND t.transfer_pair_id IS NULL AND (t.category_source IS NOT 'linked' OR ${linkedTo('b.category_id IS NULL')}))`)
+      any.push(`(t.category_id IS NULL AND t.transfer_pair_id IS NULL AND t.adjustment = 0 AND (t.category_source IS NOT 'linked' OR ${linkedTo('b.category_id IS NULL')}))`)
       any.push(anyPart('sp.category_id IS NULL'))
     } else {
       any.push(`(t.category_id = ? OR (t.category_source = 'linked' AND t.category_id IS NULL AND EXISTS (
@@ -1370,6 +1375,22 @@ export function insertTransaction(ctx: AppContext, input: CreateInput, opts: Cre
 
 export function updateTransaction(ctx: AppContext, id: number, update: UpdateInput, across?: Across): Transaction {
   const row = getRow(ctx, id)
+  // A balance adjustment stays what it is: no category, never counted, no transfer, no recurring item's payment, on its account.
+  if (
+    row.adjustment &&
+    (update.categoryId != null ||
+      !!update.parts?.length ||
+      (update.counting !== undefined && update.counting !== 'exclude') ||
+      update.notCounted === false ||
+      update.transferAccountId != null ||
+      update.transferPairId != null ||
+      !!update.transferNew ||
+      update.transferOutside === true ||
+      update.recurringItemId != null ||
+      (update.accountId !== undefined && update.accountId !== row.account_id))
+  ) {
+    badRequest(ADJUSTMENT_ONLY)
+  }
   // Its other side when another ledger holds it: where it is. `far` only for a caller who may use that ledger, and when it names this record back.
   const farSide = row.transfer_pair_id && row.pair_account_id === null ? ctx.accountWide.otherSides([row.transfer_pair_id]).find((o) => o.ledgerId !== ctx.ledger.id) : undefined
   const far = farSide && farSide.pairId === id && mayUse(ctx, farSide.ledgerId) ? farSide : undefined
@@ -1860,7 +1881,7 @@ export function bulkUpdate(ctx: AppContext, input: BulkInput, across?: Across): 
       const row = ctx.q.get<TxRow>(`SELECT ${ROW} FROM transactions t WHERE t.id = ? AND t.ledger_id = @ledger AND t.deleted_at IS NULL`, id)
       if (!row) continue
       if (input.delete) refuseSplitDeletes(ctx, row)
-      else if (row.category_source !== 'linked' && row.split_of === null && !row.transfer_pair_id && row.transfer_account_id === null && !row.outside && input.categoryId !== row.category_id && toTransferCategory) {
+      else if (!row.adjustment && row.category_source !== 'linked' && row.split_of === null && !row.transfer_pair_id && row.transfer_account_id === null && !row.outside && input.categoryId !== row.category_id && toTransferCategory) {
         badRequest(TRANSFER_CATEGORY_ONLY)
       } else if (row.split_of !== null && row.category_source !== 'linked') {
         const edit: SplitEdit = { categoryId: input.categoryId ?? null }
@@ -1872,8 +1893,8 @@ export function bulkUpdate(ctx: AppContext, input: BulkInput, across?: Across): 
   // All of them or none: one that is refused (a link with a ledger the key can't use, say) leaves the ones before it as they were.
   ctx.q.transaction(() => {
     for (const id of input.ids) {
-      const row = ctx.q.get<{ id: number; deleted_at: string | null; category_source: string | null; with_account: number; split_of: number | null }>(
-        'SELECT id, deleted_at, category_source, transfer_pair_id IS NOT NULL OR transfer_account_id IS NOT NULL AS with_account, split_of FROM transactions WHERE id = ? AND ledger_id = @ledger',
+      const row = ctx.q.get<{ id: number; deleted_at: string | null; category_source: string | null; with_account: number; split_of: number | null; adjustment: number }>(
+        'SELECT id, deleted_at, category_source, transfer_pair_id IS NOT NULL OR transfer_account_id IS NOT NULL AS with_account, split_of, adjustment FROM transactions WHERE id = ? AND ledger_id = @ledger',
         id,
       )
       if (!row || row.deleted_at) continue
@@ -1885,11 +1906,12 @@ export function bulkUpdate(ctx: AppContext, input: BulkInput, across?: Across): 
       // Money in linked in full keeps what it pays back's category. A transfer stays one: an expense or
       // income category would take its other side off, which is for one edit at a time.
       const keepsTransfer = !!row.with_account && !toTransferCategory
-      if (input.categoryId !== undefined && row.category_source !== 'linked' && !keepsTransfer) updateTransaction(ctx, id, { categoryId: input.categoryId }, across)
+      // A balance adjustment has no category and never counts: it is skipped for both, and takes the tags.
+      if (input.categoryId !== undefined && row.category_source !== 'linked' && !keepsTransfer && !row.adjustment) updateTransaction(ctx, id, { categoryId: input.categoryId }, across)
       // A share of a split payment never counts, and a transfer inside the ledger is left as it is (updateTransaction). The older `notCounted` skips every transfer.
       if (input.counting !== undefined) {
-        if (row.split_of === null) updateTransaction(ctx, id, { counting: input.counting })
-      } else if (input.notCounted !== undefined && !row.with_account) updateTransaction(ctx, id, { notCounted: input.notCounted })
+        if (row.split_of === null && !row.adjustment) updateTransaction(ctx, id, { counting: input.counting })
+      } else if (input.notCounted !== undefined && !row.with_account && !row.adjustment) updateTransaction(ctx, id, { notCounted: input.notCounted })
       if (input.acceptSuggestions) acceptSuggestion(ctx, id)
       if (input.addTags?.length || input.removeTags?.length) {
         const current = (tagsFor(ctx, [id]).get(id) ?? []).map((t) => t.name)

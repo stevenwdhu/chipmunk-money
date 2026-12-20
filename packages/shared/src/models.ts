@@ -538,6 +538,11 @@ export const transactionSchema = z
     transferHint: z
       .boolean()
       .describe('It looks like one half of a transfer and has no other side yet. Until you link it, give it a category or say it isn’t one, it has no category and isn’t counted in spending or income.'),
+    adjustment: z
+      .boolean()
+      .describe(
+        'A balance adjustment: the record POST /accounts/{id}/balance adds on an account that isn’t shared, for the difference from the account’s balance that day. It has no category, `counting` is always `exclude`, and no report counts it. Its amount is part of its account’s balance. Only its date, amount, name, payee, notes and tags change (400 otherwise). It is never a transfer, a refund or payback, split, or a recurring item’s payment, and no list of candidates offers it. Delete it to take it back.',
+      ),
     links: z
       .array(transactionLinkSchema)
       .describe(

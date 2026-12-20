@@ -263,6 +263,7 @@ export function toListRow(row: AccountTransaction, accountId: number): ListRow {
     counted: false,
     transferOutside: false,
     transferHint: false,
+    adjustment: false,
     links: [],
     bankCategory: null,
     status: row.status,

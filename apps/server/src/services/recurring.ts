@@ -21,7 +21,7 @@ import type { z } from 'zod'
 import type { recurringCreateSchema, recurringUpdateSchema } from '@chipmunk/shared'
 import { payeeSimilarity } from '@chipmunk/shared'
 import { badRequest, notFound } from '../lib/http'
-import { noParts } from './category-splits'
+import { ADJUSTMENT_ONLY, noParts } from './category-splits'
 import type { AppContext } from './context'
 import { payeeKeyOf, payeeNameOf } from './payee-namer'
 import { recurringDetection, today } from './settings'
@@ -185,7 +185,7 @@ function suggestedPayments(ctx: AppContext, r: ItemRow): Array<{ id: number; dat
     .all<{ id: number; date: string; amount: number; transfer: number }>(
       `SELECT id, date, amount_minor AS amount, ${TRANSFER_SIDE('transactions')} AS transfer FROM transactions
        WHERE ledger_id = @ledger AND payee_key IN (SELECT value FROM json_each(@keys))
-         AND deleted_at IS NULL AND recurring_item_id IS NULL AND split_of IS NULL AND status <> 'pending'
+         AND deleted_at IS NULL AND recurring_item_id IS NULL AND split_of IS NULL AND adjustment = 0 AND status <> 'pending'
        ORDER BY date DESC, id DESC`,
       { keys: JSON.stringify([r.payee_key, ...(JSON.parse(r.other_keys) as string[])]) },
     )
@@ -299,7 +299,7 @@ function possiblePayment(ctx: AppContext, r: ItemRow, todayDate: ISODate): Recur
   const unlinked = (from: ISODate, to: ISODate) =>
     ctx.q.all<{ id: number; date: string; payee: string; payeeKey: string; amount: number }>(
       `SELECT id, date, payee, payee_key AS payeeKey, amount_minor AS amount FROM transactions
-       WHERE ledger_id = @ledger AND deleted_at IS NULL AND recurring_item_id IS NULL AND split_of IS NULL AND date BETWEEN @from AND @to
+       WHERE ledger_id = @ledger AND deleted_at IS NULL AND recurring_item_id IS NULL AND split_of IS NULL AND adjustment = 0 AND date BETWEEN @from AND @to
          AND (@account IS NULL OR account_id = @account)
          AND id NOT IN (SELECT transaction_id FROM recurring_not_payments WHERE ${THIS_ITEM('item_id')})`,
       { from, to, account: r.account_id, item: r.id },
@@ -394,7 +394,7 @@ function possiblePayment(ctx: AppContext, r: ItemRow, todayDate: ISODate): Recur
   return null
 }
 
-/** A payment to link to an item: one that isn't another item's, or a split row (409). A side of a transfer can be one. */
+/** A payment to link to an item: one that isn't another item's, a split row (409) or a balance adjustment. A side of a transfer can be one. */
 function paymentToLink(ctx: AppContext, txId: number) {
   const tx = ctx.q.mustGet<{
     payee: string
@@ -404,8 +404,9 @@ function paymentToLink(ctx: AppContext, txId: number) {
     amount: number
     recurringItemId: number | null
     splitOf: number | null
+    adjustment: number
   }>(
-    `SELECT payee, payee_key AS payeeKey, date, account_id AS accountId, amount_minor AS amount, recurring_item_id AS recurringItemId, split_of AS splitOf
+    `SELECT payee, payee_key AS payeeKey, date, account_id AS accountId, amount_minor AS amount, recurring_item_id AS recurringItemId, split_of AS splitOf, adjustment
      FROM transactions WHERE ledger_id = @ledger AND id = @id AND deleted_at IS NULL`,
     'Transaction not found',
     { id: txId },
@@ -413,6 +414,7 @@ function paymentToLink(ctx: AppContext, txId: number) {
   // A split row is its split's, never a recurring item's.
   if (tx.splitOf !== null) checkSplitEdit(ctx, splitPartOf(ctx, txId)!, { recurringItem: true })
   if (tx.recurringItemId) badRequest('That payment already belongs to a recurring item')
+  if (tx.adjustment) badRequest(ADJUSTMENT_ONLY)
   return tx
 }
 
@@ -833,7 +835,7 @@ export function matchingItem(ctx: AppContext, tx: PaymentFacts): { id: number; n
 export function matchRecurring(ctx: AppContext, txId: number): number | null {
   const tx = ctx.q.get<PaymentFacts & { id: number; recurringItemId: number | null }>(
     `SELECT id, account_id AS accountId, date, amount_minor AS amount, payee_key AS payeeKey, recurring_item_id AS recurringItemId
-     FROM transactions WHERE ledger_id = @ledger AND id = @id AND deleted_at IS NULL AND split_of IS NULL AND status <> 'pending'`,
+     FROM transactions WHERE ledger_id = @ledger AND id = @id AND deleted_at IS NULL AND split_of IS NULL AND adjustment = 0 AND status <> 'pending'`,
     { id: txId },
   )
   if (!tx || tx.recurringItemId) return null
@@ -914,7 +916,7 @@ function relink(ctx: AppContext, itemId: number, opts: { keepNextDue?: boolean; 
   // Its payees' payments: linked to it, or to nothing yet. Not a side of a transfer whose other side is an item's payment.
   const txs = ctx.q.all<{ id: number; date: string; amount: number; payeeKey: string; accountId: number; itemId: number | null; pending: number }>(
     `SELECT id, date, amount_minor AS amount, payee_key AS payeeKey, account_id AS accountId, recurring_item_id AS itemId, status = 'pending' AS pending FROM transactions
-     WHERE ledger_id = @ledger AND deleted_at IS NULL AND split_of IS NULL AND (recurring_item_id IS NULL OR recurring_item_id = @item)
+     WHERE ledger_id = @ledger AND deleted_at IS NULL AND split_of IS NULL AND adjustment = 0 AND (recurring_item_id IS NULL OR recurring_item_id = @item)
        AND payee_key IN (SELECT value FROM json_each(@keys))
        AND id NOT IN (SELECT transaction_id FROM recurring_not_payments WHERE ${THIS_ITEM('item_id')})
        AND (recurring_item_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM transactions o

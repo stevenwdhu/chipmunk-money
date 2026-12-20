@@ -140,6 +140,8 @@ interface CategoryNow {
   needsReview: number
   name: string | null
   excluded: number
+  /** A balance adjustment: it has no category in any ledger. */
+  adjustment: number
 }
 
 /** Thrown to roll a transaction back on purpose (a dry run's, and a try at joining an item): a throw out of one rolls it back. */
@@ -263,7 +265,7 @@ function withItems(
 function categoriesIn(from: AppContext, to: AppContext, rows: MovingRow[]): Map<number, MovedCategory> {
   const now = from.q.all<CategoryNow>(
     `SELECT t.id, t.category_id AS categoryId, t.category_source AS source, t.category_confidence AS confidence, t.needs_review AS needsReview,
-       c.name, coalesce(c.exclude_from_totals, 0) AS excluded
+       c.name, coalesce(c.exclude_from_totals, 0) AS excluded, t.adjustment
      FROM transactions t LEFT JOIN ledger_categories c ON c.id = t.category_id AND c.ledger_id = t.ledger_id
      WHERE t.ledger_id = @ledger AND t.${THESE}`,
     json(rows.map((r) => r.id)),
@@ -277,6 +279,9 @@ function categoriesIn(from: AppContext, to: AppContext, rows: MovingRow[]): Map<
       const categoryId = there?.excluded ? there.id : transferCategoryId(to, row.accountType)
       if (categoryId === null) badRequest(`${to.ledger.name} has no category for card payments, so ${describe(row)} can’t move there.`)
       out.set(c.id, { categoryId, categorySource: 'user', categoryConfidence: null, needsReview: false })
+    } else if (c.adjustment) {
+      // A balance adjustment has no category in any ledger.
+      out.set(c.id, { categoryId: null, categorySource: null, categoryConfidence: null, needsReview: false })
     } else if (there) {
       out.set(c.id, { categoryId: there.id, categorySource: c.source, categoryConfidence: c.confidence, needsReview: !!c.needsReview })
     } else {
@@ -623,7 +628,7 @@ export function moveTransactions(fromCtx: AppContext, ctxOf: CtxOf, input: MoveI
       const now = named.get(r.id) ?? null
       return now === null ? r.categoryName !== null : now.toLowerCase() !== r.categoryName?.toLowerCase()
     })
-    const uncategorized = toCtx.q.column<number>(`SELECT id FROM transactions WHERE ledger_id = @ledger AND category_id IS NULL AND ${THESE}`, these)
+    const uncategorized = toCtx.q.column<number>(`SELECT id FROM transactions WHERE ledger_id = @ledger AND category_id IS NULL AND adjustment = 0 AND ${THESE}`, these)
     categorize = input.trash ? [] : [...new Set([...uncategorized, ...match.cleared])]
 
     result = {
@@ -683,7 +688,7 @@ export function routeToItems(home: AppContext, ctxOf: CtxOf, ids: number[], acto
   const rows = home.q.all<{ id: number; accountId: number; date: string; amount: number; payeeKey: string; payee: string }>(
     `SELECT t.id, t.account_id AS accountId, t.date, t.amount_minor AS amount, t.payee_key AS payeeKey, coalesce(t.name, t.payee) AS payee
      FROM transactions t
-     WHERE t.ledger_id = @ledger AND t.${THESE} AND t.deleted_at IS NULL AND t.bank_id_only = 0 AND t.recurring_item_id IS NULL AND t.transfer_pair_id IS NULL
+     WHERE t.ledger_id = @ledger AND t.${THESE} AND t.deleted_at IS NULL AND t.bank_id_only = 0 AND t.adjustment = 0 AND t.recurring_item_id IS NULL AND t.transfer_pair_id IS NULL
        AND t.status <> 'pending' AND NOT ${SPLIT}
        AND NOT EXISTS (SELECT 1 FROM transaction_links l JOIN transactions i ON i.id = l.money_in_id WHERE i.ledger_id = @ledger AND (l.money_in_id = t.id OR l.money_out_id = t.id))
        AND NOT EXISTS (SELECT 1 FROM ledger_categories c WHERE c.ledger_id = t.ledger_id AND c.id = t.category_id AND c.exclude_from_totals <> 0)

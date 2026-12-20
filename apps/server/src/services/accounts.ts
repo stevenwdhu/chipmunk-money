@@ -16,7 +16,9 @@ import type { AccountFacts, Held } from './account-rows'
 import type { ActivityActor } from './activity'
 import type { UsableLedgers } from './bank/service'
 import type { AppContext, CtxOf } from './context'
+import { badRequest } from '../lib/http'
 import { resolveInstitution } from './institutions'
+import { payeeKeyOf } from './payee-namer'
 import { today } from './settings'
 import { monthToDate } from './totals'
 import { releaseLinksAcross } from './links'
@@ -404,6 +406,7 @@ export function saveImportMapping(ctx: AppContext, id: number, mapping: ColumnMa
 /**
  * Records the account balance at the end of `date` (upserts one snapshot per day). It is the
  * account's total, so for a shared account it's recorded in its home, for every ledger that has it.
+ * What a sync does, and Update balance on a shared account (updateBalance).
  */
 export function setBalance(ctx: AppContext, id: number, input: BalanceUpdate, source: 'manual' | 'sync' = 'manual') {
   requireHome(ctx, id, 'balance')
@@ -416,6 +419,38 @@ export function setBalance(ctx: AppContext, id: number, input: BalanceUpdate, so
     source,
   )
   return getAccount(ctx, id)
+}
+
+/** What a balance adjustment has as its payee. */
+export const ADJUSTMENT_PAYEE = 'Balance adjustment'
+
+/**
+ * Update balance: sets the account balance at the end of `date` by hand. On a shared account it is
+ * recorded (setBalance). On any other account a balance adjustment is added instead, dated `date`, for the difference from the account's balance at the end of that day: a
+ * record that is never counted and has no category (transactions.adjustment). A balance recorded on
+ * that day goes first, as it would rule the day and hide the record. Balances recorded on other
+ * days stay, and a later one still rules the days from its date. No difference adds nothing. 400
+ * for a date before the account's opening date, when its balance is 0 whatever it holds.
+ * `adjustedMinor` is the adjustment's amount (0 when nothing was added), or null when the balance
+ * was recorded.
+ */
+export function updateBalance(ctx: AppContext, id: number, input: BalanceUpdate): { account: Account; adjustedMinor: number | null } {
+  if (ctx.accountWide.isShared(id)) return { account: setBalance(ctx, id, input), adjustedMinor: null }
+  requireHome(ctx, id, 'balance')
+  const a = getAccount(ctx, id)
+  if (a.openingDate && input.date < a.openingDate) badRequest(`${a.name} starts on ${a.openingDate}. Pick that day or later.`)
+  return ctx.q.transaction(() => {
+    ctx.q.run('DELETE FROM balance_snapshots WHERE date = ? AND account_id IN (SELECT id FROM ledger_accounts WHERE ledger_id = @ledger AND id = ?)', input.date, id)
+    const adjustedMinor = input.balanceMinor - (balancesAt(ctx, [input.date]).get(id)?.[0] ?? 0)
+    if (adjustedMinor) {
+      ctx.q.run(
+        `INSERT INTO transactions (ledger_id, account_id, date, amount_minor, currency, payee, payee_key, status, origin, not_counted, adjustment)
+         VALUES (@ledger, @id, @date, @amount, @currency, @payee, @payeeKey, 'cleared', 'manual', 1, 1)`,
+        { id, date: input.date, amount: adjustedMinor, currency: a.currency, payee: ADJUSTMENT_PAYEE, payeeKey: payeeKeyOf(ctx, ADJUSTMENT_PAYEE) },
+      )
+    }
+    return { account: getAccount(ctx, id), adjustedMinor }
+  })
 }
 
 const SNAPSHOT_SQL = `SELECT s.id, s.date, s.balance_minor AS balanceMinor, s.source

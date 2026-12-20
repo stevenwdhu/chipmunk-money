@@ -940,17 +940,24 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
     {
       ...acc,
       scope: 'write',
-      summary: 'Record a balance',
+      summary: 'Update a balance',
       description:
-        'The account’s balance at the end of `date`. One per day; recording again replaces it. Mostly for investments, loans and property. Not for a synced account, whose balance is the bank’s. On a shared account it’s the account’s total, recorded in its home: with `dryRun=true` it answers the account as it would be (this ledger’s balance on it and the total) and records nothing.',
+        'Sets the account’s balance at the end of `date`. Not for a synced account, whose balance is the bank’s (409). On an account that isn’t shared it adds a balance adjustment: a record dated `date` for the difference from the account’s balance at the end of that day (`adjustment` true on the transaction). It has no category and is never counted in spending, income or any report, and its amount is part of the account’s balance. A balance recorded on that day before is deleted first, ones recorded on other days stay, and a later one still rules the days from its date. No difference adds nothing. A `date` before the account’s opening date is refused (400). On a shared account it’s the account’s total, recorded in its home, one per day (recording again replaces it). With `dryRun=true` it answers the account as it would be (on a shared account, this ledger’s balance on it and the total) and changes nothing.',
       body: balanceUpdateSchema,
       response: accountSchema,
       dryRun: true,
     },
     (c, { params, body }) => {
       accounts.requireManualBalance(c.var.ctx, params.id)
-      const a = accounts.setBalance(c.var.ctx, params.id, body)
-      log(c, { action: 'record_balance', entity: 'account', entityId: a.id, summary: `Recorded ${a.name}’s balance as ${formatMoney(body.balanceMinor, a.currency)} on ${body.date}`, after: body })
+      const { account: a, adjustedMinor } = accounts.updateBalance(c.var.ctx, params.id, body)
+      const balance = formatMoney(body.balanceMinor, a.currency)
+      const summary =
+        adjustedMinor === null
+          ? `Recorded ${a.name}’s balance as ${balance} on ${body.date}`
+          : adjustedMinor
+            ? `Adjusted ${a.name}’s balance to ${balance} on ${body.date} with a balance adjustment of ${formatMoney(adjustedMinor, a.currency)}`
+            : `${a.name}’s balance was already ${balance} on ${body.date}, so nothing was added`
+      log(c, { action: 'record_balance', entity: 'account', entityId: a.id, summary, after: body })
       return a
     },
   )

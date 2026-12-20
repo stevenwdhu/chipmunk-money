@@ -250,7 +250,7 @@ interface Uncategorized {
 /**
  * The transactions without a category that AI may be asked about, newest first: not a transfer,
  * one that looks like a transfer (it waits for review), one a review rule holds, money in that
- * follows what it pays back, a split row, or one split into categories. Money onto a credit card
+ * follows what it pays back, a split row, one split into categories, or a balance adjustment. Money onto a credit card
  * is a payment (or a refund), never a guess for AI, but cash back and rewards are.
  */
 function uncategorized(ctx: AppContext, opts: { batchId?: number; ids?: number[] } = {}): Uncategorized[] {
@@ -259,7 +259,7 @@ function uncategorized(ctx: AppContext, opts: { batchId?: number; ids?: number[]
        bank_category AS bankCategory, bank_category_confident AS bankConfident
      FROM transactions
      WHERE ledger_id = @ledger AND category_id IS NULL AND deleted_at IS NULL AND transfer_pair_id IS NULL AND category_source IS NOT 'linked'
-       AND split_of IS NULL AND ${noParts('transactions')} AND transfer_hint = 0 AND NOT ${HELD_FOR_REVIEW('transactions')}
+       AND split_of IS NULL AND ${noParts('transactions')} AND transfer_hint = 0 AND adjustment = 0 AND NOT ${HELD_FOR_REVIEW('transactions')}
        ${opts.batchId ? 'AND import_batch_id = ?' : ''}
        ${opts.ids ? 'AND id IN (SELECT value FROM json_each(?))' : ''}
      ORDER BY date DESC`,

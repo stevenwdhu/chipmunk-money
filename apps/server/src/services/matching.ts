@@ -81,13 +81,14 @@ const PAID = `${LINKABLE} AND a.type = 'credit' AND ${MOVES_MONEY}`
 /**
  * Every read of the rules starts here. Split rows (the pieces of a card payment split between the
  * ledgers that share its account) are left out: none is a refund, a payment or a purchase, and what
- * the payment's holder gave would otherwise count as a purchase from a merchant of its own.
+ * the payment's holder gave would otherwise count as a purchase from a merchant of its own. So are
+ * balance adjustments: none is a refund, a payment, a purchase or a withdrawal.
  */
 const SELECT = `SELECT t.id, t.account_id AS accountId, a.type AS accountType, t.date, t.amount_minor AS amount,
   t.payee, t.payee_key AS payeeKey, t.category_id AS categoryId, t.category_source AS source, t.needs_review AS needsReview,
   (${OPEN}) AS open, t.transfer_hint AS hint, (${MOVES_MONEY}) AS filed, ${NOT_A_TRANSFER('t')} AS notTransfer
   FROM transactions t JOIN ledger_accounts a ON a.id = t.account_id AND a.ledger_id = t.ledger_id
-  WHERE t.ledger_id = @ledger AND t.split_of IS NULL`
+  WHERE t.ledger_id = @ledger AND t.split_of IS NULL AND t.adjustment = 0`
 
 /**
  * A withdrawal that could have paid a card: not already a transfer or split into categories, not
@@ -273,10 +274,10 @@ function matchCards(ctx: AppContext, since: string): MatchResult {
 const TRANSFER_AMOUNT = (t: string) =>
   `(CASE WHEN ${t}.amount_minor < 0 THEN -${t}.amount_minor - ${t}.transfer_fee_minor + ${t}.transfer_discount_minor
      ELSE ${t}.amount_minor + ${t}.transfer_fee_minor - ${t}.transfer_discount_minor END)`
-/** Not a refund or payback, nor paid back by one, and not part of a payment split between ledgers. A recurring item's payment is free to be chosen by hand (ITEM_ALLOWS for the app). */
+/** Not a refund or payback, nor paid back by one, not part of a payment split between ledgers, and no balance adjustment. A recurring item's payment is free to be chosen by hand (ITEM_ALLOWS for the app). */
 const FREE = (t: string) =>
   `NOT EXISTS (SELECT 1 FROM transaction_links l WHERE l.money_in_id = ${t}.id) AND NOT EXISTS (SELECT 1 FROM transaction_links l WHERE l.money_out_id = ${t}.id)
-   AND ${t}.split_of IS NULL AND NOT EXISTS (SELECT 1 FROM transactions g WHERE g.ledger_id = ${t}.ledger_id AND g.split_of = ${t}.id)`
+   AND ${t}.split_of IS NULL AND NOT EXISTS (SELECT 1 FROM transactions g WHERE g.ledger_id = ${t}.ledger_id AND g.split_of = ${t}.id) AND ${t}.adjustment = 0`
 /**
  * What the app pairs by itself: no recurring item's payment, but one of an item that has a transfer
  * among its other payments. Not only its newest: several may wait for their other sides at once.

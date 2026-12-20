@@ -533,6 +533,12 @@ export const transactions = sqliteTable(
      * While it has the mark it doesn't count in totals and waits for review.
      */
     transferHint: integer('transfer_hint', { mode: 'boolean' }).notNull().default(false),
+    /**
+     * A balance adjustment: the record Update balance adds on an account with no bank link, for the
+     * difference. It has no category, is always set to Exclude (not_counted), and is no transfer,
+     * refund, payback, split or recurring payment. Its amount is part of the account's balance.
+     */
+    adjustment: integer('adjustment', { mode: 'boolean' }).notNull().default(false),
     /** On both sides of a transfer made by linking a row that was there already. 0 when the app added the other side. */
     transferLinked: integer('transfer_linked', { mode: 'boolean' }).notNull().default(false),
     /**

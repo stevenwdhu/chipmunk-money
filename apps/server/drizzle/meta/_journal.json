@@ -85,6 +85,13 @@
       "when": 1796425471363,
       "tag": "0011_exclude_from_totals",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797806740032,
+      "tag": "0012_balance_adjustments",
+      "breakpoints": true
     }
   ]
 }

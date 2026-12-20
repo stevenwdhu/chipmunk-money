@@ -23,8 +23,8 @@ export function listPayeeRules(ctx: AppContext): PayeeRule[] {
 
 /**
  * The payee's transactions `always` would set: waiting for review or uncategorized, and not a
- * transfer or linked money in (a refund or payback follows what it pays back), nor a split row or
- * a transaction split into categories. An income category only takes money in. None for a transfer
+ * transfer or linked money in (a refund or payback follows what it pays back), nor a split row, a
+ * transaction split into categories or a balance adjustment. An income category only takes money in. None for a transfer
  * category: a record with no other side isn't filed under one, so the choice only makes the
  * payee's new rows from a bank or a file look like a transfer.
  */
@@ -34,7 +34,7 @@ function pendingIds(ctx: AppContext, payeeKey: string, categoryId: number): numb
   return ctx.q.column<number>(
     `SELECT id FROM transactions
      WHERE ledger_id = @ledger AND payee_key = ? AND deleted_at IS NULL AND transfer_pair_id IS NULL AND category_source IS NOT 'linked'
-       AND (needs_review = 1 OR category_id IS NULL) AND split_of IS NULL AND ${noParts('transactions')}${isIncome ? ' AND amount_minor > 0' : ''}
+       AND (needs_review = 1 OR category_id IS NULL) AND split_of IS NULL AND adjustment = 0 AND ${noParts('transactions')}${isIncome ? ' AND amount_minor > 0' : ''}
      ORDER BY id`,
     payeeKey,
   )
@@ -125,7 +125,7 @@ function saveRule(ctx: AppContext, payeeKey: string, mode: 'always' | 'review', 
 }
 
 /**
- * Payees of your transactions (not transfers), most used first, named as the name rules call them:
+ * Payees of your transactions (not transfers or balance adjustments), most used first, named as the name rules call them:
  * those whose name (or name as sent) has `q` in it, or just these `keys`.
  */
 export function searchPayees(ctx: AppContext, q: { q?: string; keys?: string[]; limit: number }): PayeeSearchResult[] {
@@ -134,7 +134,7 @@ export function searchPayees(ctx: AppContext, q: { q?: string; keys?: string[]; 
        (SELECT p.payee FROM transactions p WHERE p.ledger_id = @ledger AND p.payee_key = t.payee_key AND p.deleted_at IS NULL
          ORDER BY p.date DESC, p.id DESC LIMIT 1) AS payee
      FROM transactions t
-     WHERE t.ledger_id = @ledger AND t.deleted_at IS NULL AND t.transfer_pair_id IS NULL${q.keys ? ' AND t.payee_key IN (SELECT value FROM json_each(?))' : ''}
+     WHERE t.ledger_id = @ledger AND t.deleted_at IS NULL AND t.transfer_pair_id IS NULL AND t.adjustment = 0${q.keys ? ' AND t.payee_key IN (SELECT value FROM json_each(?))' : ''}
      GROUP BY t.payee_key ORDER BY count DESC, lastDate DESC, t.payee_key`,
     ...(q.keys ? [JSON.stringify(q.keys)] : []),
   )

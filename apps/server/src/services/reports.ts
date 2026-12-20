@@ -157,13 +157,15 @@ export function periodSummary(ctx: AppContext, from?: ISODate, to?: ISODate, fil
   }
   const rank = (id: number | null) => (id === null ? Number.MAX_SAFE_INTEGER : (groupOrder.get(id) ?? 0))
 
-  // Everything COUNTABLE leaves out but deleted rows, with why (LEFT_OUT_REASON).
+  // Everything COUNTABLE leaves out but deleted rows, with why (LEFT_OUT_REASON). No balance adjustment: it is no spending or
+  // income that was left out, and no report has it.
   const excluded = ctx.q
     .all<CategoryAmount & { name: string | null; color: string | null; reason: LeftOutReason }>(
       `SELECT t.category_id AS categoryId, c.name, g.color, c.group_id AS groupId, g.name AS groupName,
          sum(t.amount_minor) AS amountMinor, count(DISTINCT t.id) AS count,
          ${LEFT_OUT_REASON} AS reason
        ${FROM} WHERE ${PIN} AND t.deleted_at IS NULL AND NOT (${COUNTABLE})
+         AND t.id NOT IN (SELECT id FROM transactions WHERE ledger_id = @ledger AND adjustment = 1)
          AND t.date BETWEEN ? AND ?
        GROUP BY reason, t.category_id ORDER BY abs(sum(t.amount_minor)) DESC`,
       start,

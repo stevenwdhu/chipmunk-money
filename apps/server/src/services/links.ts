@@ -3,7 +3,7 @@ import { HTTPException } from 'hono/http-exception'
 import { badRequest } from '../lib/http'
 import type { LinkHeld } from './account-rows'
 import { recordActivity } from './activity'
-import { saveParts } from './category-splits'
+import { ADJUSTMENT_ONLY, saveParts } from './category-splits'
 import type { AppContext } from './context'
 import { refuseSplitLink } from './splits'
 import type { Across } from './transactions'
@@ -73,6 +73,8 @@ interface Side {
   category_source: string | null
   /** Part of a split between ledgers: a split row, or a payment that's split. */
   split: number
+  /** A balance adjustment: never linked. */
+  adjustment: number
 }
 
 const WORD: Record<LinkKind, string> = { refund: 'refund', payback: 'pay back' }
@@ -99,7 +101,7 @@ export function linksFor(ctx: AppContext, ids: number[]): Map<number, Transactio
 
 function side(ctx: AppContext, id: number): Side {
   return ctx.q.mustGet<Side>(
-    `SELECT t.id, t.amount_minor, t.currency, t.payee, t.name, t.date, coalesce(t.transfer_pair_id, t.transfer_account_id) AS transfer_pair_id, t.recurring_item_id, t.category_id, t.category_source,
+    `SELECT t.id, t.amount_minor, t.currency, t.payee, t.name, t.date, coalesce(t.transfer_pair_id, t.transfer_account_id) AS transfer_pair_id, t.recurring_item_id, t.category_id, t.category_source, t.adjustment,
        (t.split_of IS NOT NULL OR EXISTS (SELECT 1 FROM transactions g WHERE g.ledger_id = t.ledger_id AND g.split_of = t.id)) AS split
      FROM transactions t WHERE t.id = ? AND t.ledger_id = @ledger AND t.deleted_at IS NULL`,
     'Transaction not found',
@@ -112,6 +114,7 @@ function side(ctx: AppContext, id: number): Side {
  * item's category), nor part of a split between ledgers (409).
  */
 function checkMoneyIn(ctx: AppContext, t: Side) {
+  if (t.adjustment) badRequest(ADJUSTMENT_ONLY)
   if (t.split) refuseSplitLink(ctx, t.id)
   if (t.amount_minor <= 0) badRequest('Only money in can pay back a purchase or bill.')
   if (t.transfer_pair_id) badRequest('A transfer can’t pay anything back. Say it’s not a transfer first.')
@@ -120,6 +123,7 @@ function checkMoneyIn(ctx: AppContext, t: Side) {
 
 /** What can be paid back: money out that isn't a transfer, nor part of a split between ledgers (409). */
 function checkBill(ctx: AppContext, t: Side) {
+  if (t.adjustment) badRequest(ADJUSTMENT_ONLY)
   if (t.split) refuseSplitLink(ctx, t.id)
   if (t.amount_minor >= 0 || t.transfer_pair_id) badRequest('Only a purchase or bill can be paid back: money out that isn’t a transfer.')
 }

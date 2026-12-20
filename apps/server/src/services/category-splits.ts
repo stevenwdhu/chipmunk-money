@@ -5,6 +5,12 @@ import { learn } from './categorize'
 import type { AppContext } from './context'
 
 /**
+ * What a balance adjustment is refused (400): a category, parts, counting, a transfer, a refund or
+ * payback link, a recurring item, another account. Here because every service that refuses reads this file.
+ */
+export const ADJUSTMENT_ONLY = 'A balance adjustment only has a date, an amount, a name, notes and tags.'
+
+/**
  * A transaction split into categories: its parts (`transaction_parts`), each with a category or
  * none, an amount and a note, adding up to its amount. It stays one transaction everywhere but in
  * reports, which count each part in its own category (the transaction_lines view).
@@ -66,8 +72,8 @@ const largest = (parts: TransactionPart[]) => parts.reduce((a, b) => (Math.abs(b
  * transfer category. 404 for a deleted transaction. An empty list (undo) is always fine.
  */
 export function checkParts(ctx: AppContext, id: number, input: Array<{ categoryId: number | null; amountMinor: number; note?: string | null }>, amountMinor?: number): TransactionPart[] {
-  const t = ctx.q.get<{ amount: number; currency: string; pairId: number | null; source: string | null; betweenLedgers: number }>(
-    `SELECT t.amount_minor AS amount, t.currency, coalesce(t.transfer_pair_id, t.transfer_account_id) AS pairId, t.category_source AS source,
+  const t = ctx.q.get<{ amount: number; currency: string; pairId: number | null; source: string | null; betweenLedgers: number; adjustment: number }>(
+    `SELECT t.amount_minor AS amount, t.currency, coalesce(t.transfer_pair_id, t.transfer_account_id) AS pairId, t.category_source AS source, t.adjustment,
        (t.split_of IS NOT NULL OR EXISTS (SELECT 1 FROM transactions g WHERE g.ledger_id = t.ledger_id AND g.split_of = t.id)) AS betweenLedgers
      FROM transactions t
      WHERE t.ledger_id = @ledger AND t.id = ? AND t.deleted_at IS NULL AND t.bank_id_only = 0`,
@@ -78,6 +84,7 @@ export function checkParts(ctx: AppContext, id: number, input: Array<{ categoryI
   if (t.betweenLedgers) throw new HTTPException(409, { message: 'It’s part of a payment split between ledgers, so it can’t be split into categories.' })
   if (t.pairId) badRequest('A transfer can’t be split into categories. Say it’s not a transfer first.')
   if (t.source === 'linked') badRequest('It has the category of what it pays back. Unlink it to split it into categories.')
+  if (t.adjustment) badRequest(ADJUSTMENT_ONLY)
 
   const amount = amountMinor ?? t.amount
   const parts = merged(input.map((p) => ({ categoryId: p.categoryId, amountMinor: p.amountMinor, note: p.note?.trim() || null })))
