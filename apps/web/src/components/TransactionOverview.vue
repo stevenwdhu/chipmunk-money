@@ -65,7 +65,6 @@ const badge = computed(() => ({
   bills: billCount(tx.value),
   acceptable: true,
   txId: tx.value.id,
-  adjustment: tx.value.adjustment,
 }))
 const split = computed(() => tx.value.split)
 const ledgerName = computed(() => ledger.value?.name ?? 'this ledger')
@@ -135,10 +134,11 @@ async function remove() {
   <div class="flex flex-col gap-4">
     <div class="grid gap-1">
       <div class="flex items-start justify-between gap-3">
-        <h3 class="min-w-0 text-lg leading-snug font-semibold break-words">{{ title }}</h3>
-        <MoneyText :amount="tx.amountMinor" class="text-xl font-semibold" />
+        <!-- A balance adjustment: the sheet's title says what it is, so only a name of its own is said here. -->
+        <h3 v-if="!tx.adjustment || tx.name" class="min-w-0 text-lg leading-snug font-semibold break-words">{{ title }}</h3>
+        <MoneyText :amount="tx.amountMinor" class="ml-auto text-xl font-semibold" />
       </div>
-      <p v-if="sent" class="text-sm break-words text-muted-foreground">{{ sent }}</p>
+      <p v-if="sent && !tx.adjustment" class="text-sm break-words text-muted-foreground">{{ sent }}</p>
       <div v-if="tx.status === 'pending' || totals" class="flex flex-wrap gap-1.5">
         <span v-if="tx.status === 'pending'" class="rounded-full border px-1.5 text-[11px] text-muted-foreground">Pending</span>
         <span v-if="totals" class="rounded-full border px-1.5 text-[11px] text-muted-foreground" :title="TOTALS_TITLE[totals]">{{ totals }}</span>
@@ -178,7 +178,7 @@ async function remove() {
         </template>
       </template>
       <!-- A transfer says its category only while it's a suggestion to accept. -->
-      <template v-if="!sides || tx.needsReview">
+      <template v-if="(!sides || tx.needsReview) && !tx.adjustment">
         <dt>Category</dt>
         <dd>
           <CategoryParts v-if="tx.parts" :parts="tx.parts" inline />

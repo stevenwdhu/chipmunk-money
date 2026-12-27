@@ -86,7 +86,6 @@ const badge = computed(() => ({
   hint: props.tx.transferHint,
   bills: billCount(props.tx),
   acceptable: !elsewhere.value,
-  adjustment: props.tx.adjustment,
   // Looked at in the phone's overview: the ✓ there asks about its payee, not the one under the Drawer.
   txId: ui.viewing && open.value ? undefined : props.tx.id,
 }))
@@ -154,7 +153,7 @@ const meta = computed(() => {
             <span class="truncate">{{ across.ledger.name }}</span>
           </div>
           <CategoryParts v-if="tx.parts" :parts="tx.parts" class="mt-1 @xl:hidden" />
-          <CategoryBadge v-else v-bind="badge" class="mt-1 max-w-full @xl:hidden" @accept="emit('accept', tx)" />
+          <CategoryBadge v-else-if="!tx.adjustment" v-bind="badge" class="mt-1 max-w-full @xl:hidden" @accept="emit('accept', tx)" />
         </template>
         <div v-if="meta" class="mt-1 truncate text-xs text-muted-foreground max-md:hidden @xl:hidden">{{ meta }}</div>
         <!-- Phone: the payee as sent comes after the category, and the account is under the amount. -->
@@ -171,9 +170,11 @@ const meta = computed(() => {
         <LedgerMark :ledger="holder" size="sm" />
         <span class="truncate">{{ across.ledger.name }}</span>
         <CategoryParts v-if="tx.parts" :parts="tx.parts" />
-        <CategoryBadge v-else v-bind="badge" class="min-w-0" @accept="emit('accept', tx)" />
+        <CategoryBadge v-else-if="!tx.adjustment" v-bind="badge" class="min-w-0" @accept="emit('accept', tx)" />
       </span>
       <CategoryParts v-else-if="tx.parts" :parts="tx.parts" class="hidden @xl:flex" />
+      <!-- A balance adjustment has no category: its payee says what it is, once. The empty cell keeps the grid's columns. -->
+      <span v-else-if="tx.adjustment" class="hidden @xl:block" />
       <CategoryBadge v-else v-bind="badge" class="hidden @xl:inline-flex" @accept="emit('accept', tx)" />
       <span v-if="showAccount" class="hidden pt-px text-sm whitespace-nowrap text-muted-foreground @xl:block">{{ account?.name }}</span>
       <div class="flex min-w-0 flex-col items-end gap-1">

@@ -754,15 +754,14 @@ async function accept(tx: Transaction & Pick<Item, 'across'>) {
                   <ArrowLeftRight class="size-3.5 shrink-0" /><span class="truncate">{{ tx.across!.category ?? 'Transfer' }}</span>
                   <LedgerMark v-if="transferAcross(tx.across!).ledger" :ledger="ledgerOf(transferAcross(tx.across!).ledger!.slug)" size="sm" />
                 </span>
-                <CategoryBadge v-else :category-id="null" :held="categoryAcross(tx.across!)" :adjustment="tx.adjustment" class="max-w-full" />
+                <CategoryBadge v-else-if="!tx.adjustment" :category-id="null" :held="categoryAcross(tx.across!)" class="max-w-full" />
               </TableCell>
               <!-- Split into categories: changed in the editor the row opens, so picking one here can't undo it by a slip. -->
               <TableCell v-else-if="col === 'category' && tx.parts" :style="columns.cellStyle(col)" class="max-w-0">
                 <CategoryParts :parts="tx.parts" />
               </TableCell>
-              <TableCell v-else-if="col === 'category' && tx.adjustment" :style="columns.cellStyle(col)" class="max-w-0">
-                <CategoryBadge :category-id="null" adjustment class="max-w-full" />
-              </TableCell>
+              <!-- A balance adjustment has no category: its payee says what it is, once. -->
+              <TableCell v-else-if="col === 'category' && tx.adjustment" :style="columns.cellStyle(col)" />
               <TableCell v-else-if="col === 'category'" :style="columns.cellStyle(col)" class="max-w-0" @click.stop>
                 <span v-if="isTransfer(tx)" class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" :title="transferWith(tx, transferOf(tx).name)">
                   <ArrowLeftRight class="size-3.5 shrink-0" /><span class="truncate">{{ transferOf(tx).category ?? 'Transfer' }}</span>
