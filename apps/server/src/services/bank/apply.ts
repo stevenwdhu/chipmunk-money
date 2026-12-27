@@ -74,11 +74,15 @@ function one(result: { changes: number }, what: string, id: number) {
 
 /**
  * What a sync brought for one account:
- * - SimpleFIN: everything the bank reports for [from, to]; a pending one it stopped reporting there is gone.
+ * - SimpleFIN, Wealthsimple: everything the bank reports for [from, to]; a pending one it stopped reporting there is gone.
+ *   `pendingFrom` is how far back the fetch went for the account's pending rows (on or before `from`): a charge can stay
+ *   pending for longer than the window and then fall off, or post at last with its first date. So those rows are still
+ *   checked, and a bank row that old is read only for the pending row it is (the same id, or posted under a new one):
+ *   nothing that old is adopted, restored or added.
  * - Plaid: what's new or changed since the last sync, and the ids Plaid says were removed.
  */
 export type ApplyScope =
-  | { from: ISODate; to: ISODate; floor: ISODate | null }
+  | { from: ISODate; to: ISODate; floor: ISODate | null; pendingFrom?: ISODate | null }
   | { removed: Array<{ remoteId: string; raw?: unknown }>; floor: ISODate | null }
 
 /**
@@ -146,8 +150,16 @@ export function applyRemoteTransactions(
   // Only this account's window: when another account needs older data, the fetch reaches further
   // back, but what's older than this window was handled by earlier syncs.
   const earliest = window ? addDays(window.from, -3) : null
+  /** A live pending row of the bank's dated from here on was asked about: not reported, it's gone. */
+  const asked = (t: { status: string; date: string }) => !!window && (t.date >= earliest! || (t.status === 'pending' && !!window.pendingFrom && t.date >= window.pendingFrom))
   const floor = earliest && (!scope.floor || scope.floor < earliest) ? earliest : scope.floor
-  const incoming = remote.filter((r) => !r.trade && (!floor || r.date >= floor)).sort((a, b) => a.date.localeCompare(b.date))
+  /** A bank row from before the window, read only for a pending row it is: earlier syncs handled everything else that old. */
+  const old = (r: RemoteTransaction) => !!floor && r.date < floor
+  const incoming = remote
+    .filter((r) => !r.trade && (!old(r) || (!!window?.pendingFrom && r.date >= window.pendingFrom)))
+    .sort((a, b) => a.date.localeCompare(b.date))
+  /** The old ones that were no pending row's: left as they are, and not logged. */
+  const passed = new Set<string>()
   const reported = new Set(remote.map((r) => r.remoteId))
   const removedIds = new Set('removed' in scope ? scope.removed.map((r) => r.remoteId) : [])
 
@@ -246,6 +258,10 @@ export function applyRemoteTransactions(
         fresh.push(r)
         continue
       }
+      if (old(r) && (row.status !== 'pending' || row.deletedAt || row.frozen)) {
+        passed.add(r.remoteId)
+        continue
+      }
       used.add(row.id)
       if (row.frozen || (row.deletedAt && !restorable(row))) continue
       // One the bank removed and sends again: the one entered by hand meanwhile is the bank's row
@@ -270,7 +286,7 @@ export function applyRemoteTransactions(
     // And the pending ones other ledgers hold that the bank removed lately, which can come back.
     const orphaned = own.filter((t) =>
       window
-        ? t.origin === 'sync' && !t.deletedAt && t.externalId && !reported.has(t.externalId) && t.date >= addDays(window.from, -3) && t.date <= window.to
+        ? t.origin === 'sync' && !t.deletedAt && t.externalId && !reported.has(t.externalId) && asked(t) && t.date <= window.to
         : !t.deletedAt && t.externalId && removedIds.has(t.externalId),
     )
     const returning = own.filter((t) => restorable(t) && !used.has(t.id))
@@ -304,7 +320,7 @@ export function applyRemoteTransactions(
       // when the payee is worded differently (another service's ids, after an account moves to it:
       // Plaid's "Golden Noodle" is Wealthsimple's "Tst-Golden Noodle House"), the only one with that amount
       // within 3 days.
-      const unused = orphaned.filter((p) => !used.has(p.id))
+      const unused = orphaned.filter((p) => !used.has(p.id) && (!old(r) || p.status === 'pending'))
       const sameAmount = unused.filter((p) => p.amount === r.amountMinor && Math.abs(daysBetween(p.date, r.date)) <= 3)
       const previous =
         unused.find((p) => (p.status === 'pending' && !r.pending ? couldBePosted(p, r, key) : sameTransaction(p, r, key))) ??
@@ -313,6 +329,10 @@ export function applyRemoteTransactions(
         used.add(previous.id)
         write(previous, r)
         counted(previous.ledgerId, 'updated')
+        continue
+      }
+      if (old(r)) {
+        passed.add(r.remoteId)
         continue
       }
       // 3. Adopt what you entered or imported, in whichever ledger holds it.
@@ -370,7 +390,7 @@ export function applyRemoteTransactions(
     const now = ctx.now().toISOString()
     for (const p of orphaned) {
       if (used.has(p.id) || p.correctedAt) continue
-      if (window && (p.status !== 'pending' || p.date < window.from)) continue
+      if (window && (p.status !== 'pending' || p.date < (window.pendingFrom && window.pendingFrom < window.from ? window.pendingFrom : window.from))) continue
       const at = holder(p)
       const itemId = at.q.pluck<number | null>('SELECT recurring_item_id FROM transactions WHERE id = @id AND ledger_id = @ledger', { id: p.id })
       const items = losing.get(p.ledgerId) ?? new Map<number, boolean>()
@@ -394,7 +414,7 @@ export function applyRemoteTransactions(
       counted(p.ledgerId, 'removed')
     }
 
-    logPayloads(ctx, accountId, provider, incoming, 'removed' in scope ? scope.removed : [])
+    logPayloads(ctx, accountId, provider, incoming.filter((r) => !passed.has(r.remoteId)), 'removed' in scope ? scope.removed : [])
   })
   // A removed payment of a recurring item: the item works its payments out again, in its own ledger.
   // So does one whose payment came back.

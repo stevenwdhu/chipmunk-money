@@ -280,6 +280,80 @@ describe('bank connections', () => {
     expect((await transactions()).filter((t) => t.payee === 'Shell')).toEqual([expect.objectContaining({ id: shell.id, externalId: 's1-new' })])
   })
 
+  it('removes a pending charge that falls off after staying pending for longer than the sync window', async () => {
+    const { connect, remote, link, sync, transactions, storage, bridge } = await setup()
+    const visa = makeAccount(storage.registry.defaultContext(), 'TD Visa', 'credit')
+    const hold = tx('p1', '2026-10-02', '-1.09', 'Hold', { pending: true })
+    bridge.state.accounts[1]!.transactions = [hold]
+    const conn = await connect()
+    await link(visa, remote(conn, 'visa').id, '2026-09-15')
+    expect((await sync(conn.id)).accounts[0]).toMatchObject({ added: 1 })
+    const on = (day: string) => storage.now().setTime(Date.parse(`${day}T18:00:00Z`))
+
+    // Still pending at the bank days later, when the window (5 days before the last sync) no longer reaches its day.
+    on('2026-10-10')
+    expect((await sync(conn.id)).accounts[0]).toMatchObject({ added: 0, removed: 0 })
+    on('2026-10-14')
+    expect((await sync(conn.id)).accounts[0]).toMatchObject({ added: 0, removed: 0 })
+    expect(await transactions()).toEqual([expect.objectContaining({ externalId: 'p1', status: 'pending' })])
+    // The fetch still reaches the day before it.
+    expect(Number(bridge.state.requests.at(-1)!.searchParams.get('start-date'))).toBeLessThanOrEqual(Date.parse('2026-10-01T00:00:00Z') / 1000)
+
+    // Then the bank drops it: it's removed, and nothing that old is added (earlier syncs handled those days).
+    on('2026-10-16')
+    bridge.state.accounts[1]!.transactions = [tx('old', '2026-10-03', '-20.00', 'Long ago'), tx('new', '2026-10-15', '-7.00', 'Coffee')]
+    expect((await sync(conn.id)).accounts[0]).toMatchObject({ added: 1, removed: 1 })
+    expect((await transactions()).map((t) => t.externalId)).toEqual(['new'])
+    // With none left pending, the fetch is back to its window.
+    on('2026-10-17')
+    await sync(conn.id)
+    expect(Number(bridge.state.requests.at(-1)!.searchParams.get('start-date'))).toBeGreaterThan(Date.parse('2026-10-09T00:00:00Z') / 1000)
+  })
+
+  it('keeps a long-pending charge as one record when it posts at last with its first date', async () => {
+    const { connect, remote, link, sync, transactions, storage, bridge } = await setup()
+    const visa = makeAccount(storage.registry.defaultContext(), 'TD Visa', 'credit')
+    bridge.state.accounts[1]!.transactions = [tx('p1', '2026-10-02', '-45.00', 'Hotel', { pending: true }), tx('p2', '2026-10-02', '-80.00', 'Car rental', { pending: true })]
+    const conn = await connect()
+    await link(visa, remote(conn, 'visa').id, '2026-09-15')
+    expect((await sync(conn.id)).accounts[0]).toMatchObject({ added: 2 })
+    const before = new Map((await transactions()).map((t) => [t.payee, t.id]))
+    const on = (day: string) => storage.now().setTime(Date.parse(`${day}T18:00:00Z`))
+    on('2026-10-10')
+    await sync(conn.id)
+    on('2026-10-14')
+    await sync(conn.id)
+
+    // One posts under a new id and one under its own, both still dated the day of the charge, with a posted
+    // row that old which is no pending row's. Each pending row is the posted one now, and nothing is added or removed.
+    on('2026-10-16')
+    bridge.state.accounts[1]!.transactions = [tx('s1', '2026-10-02', '-45.00', 'Hotel'), tx('p2', '2026-10-02', '-82.50', 'Car rental'), tx('old', '2026-10-03', '-20.00', 'Long ago')]
+    expect((await sync(conn.id)).accounts[0]).toMatchObject({ added: 0, updated: 2, removed: 0 })
+    expect((await transactions()).map((t) => [t.id, t.payee, t.externalId, t.status, t.amountMinor]).sort()).toEqual(
+      [
+        [before.get('Hotel'), 'Hotel', 's1', 'cleared', -4500],
+        [before.get('Car rental'), 'Car rental', 'p2', 'cleared', -8250],
+      ].sort(),
+    )
+  })
+
+  it('keeps an old pending charge when its account comes back with an error, which may be only part of it', async () => {
+    const { connect, remote, link, sync, transactions, storage, bridge } = await setup()
+    const visa = makeAccount(storage.registry.defaultContext(), 'TD Visa', 'credit')
+    bridge.state.accounts[1]!.transactions = [tx('p1', '2026-10-02', '-1.09', 'Hold', { pending: true })]
+    const conn = await connect()
+    await link(visa, remote(conn, 'visa').id, '2026-09-15')
+    await sync(conn.id)
+    const on = (day: string) => storage.now().setTime(Date.parse(`${day}T18:00:00Z`))
+    on('2026-10-10')
+    await sync(conn.id)
+    on('2026-10-16')
+    bridge.state.accounts[1]!.transactions = []
+    bridge.state.errlist = [{ code: 'con.auth', msg: 'Sign in again', conn_id: 'CON-1' }]
+    expect((await sync(conn.id)).accounts[0]).toMatchObject({ removed: 0 })
+    expect(await transactions()).toEqual([expect.objectContaining({ externalId: 'p1', status: 'pending' })])
+  })
+
   it('leaves a pending charge off its recurring item, and links it when it posts under a new id', async () => {
     const { connect, remote, link, sync, transactions, ctx, bridge } = await setup()
     const visa = makeAccount(ctx, 'TD Visa', 'credit')

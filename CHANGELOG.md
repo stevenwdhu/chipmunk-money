@@ -2,6 +2,12 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
+## Unreleased
+
+### Fixed
+
+- **A pending charge the bank drops after more than a few days is removed.** A SimpleFIN or Wealthsimple sync looked back only 5 days before the last one, so a charge that stayed pending for longer and then fell off stayed in the list as pending for good. A sync now reaches back to the oldest pending charge, up to about 87 days with SimpleFIN, and asks the bank about it. One the bank no longer lists goes to the trash, and one that posts after that long updates the same transaction. Ones already stuck go on the next sync. Nothing else that old is added or changed.
+
 ## v0.6.4 (2026-12-27)
 
 Balance adjustments are new here, though the number goes up by a patch only. The database gets migration 0012, which adds one column and changes no data. Update balance on an account with no bank link now adds a record where it used to record a balance, in the app, the API and MCP.

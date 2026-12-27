@@ -497,6 +497,23 @@ const READS = {
   },
 
   /**
+   * The date of the account's oldest pending row a sync would remove once the bank stops reporting it, in
+   * any ledger, or null: from a bank, live, not corrected by hand, and dated on or after `since` (how
+   * far back the bank can still be asked). For the bank code only.
+   */
+  oldestPending(db: UnscopedQuery, accountId: number, since: ISODate): ISODate | null {
+    return (
+      db.pluck<ISODate | null>(
+        `SELECT min(t.date) FROM transactions t
+         WHERE t.account_id = ? AND t.status = 'pending' AND t.origin = 'sync' AND t.external_id IS NOT NULL AND t.deleted_at IS NULL AND t.corrected_at IS NULL
+           AND t.date >= ?`,
+        accountId,
+        since,
+      ) ?? null
+    )
+  },
+
+  /**
    * The account's rows a CSV import can duplicate, in every ledger, frozen ones too (MATCHED): each
    * with one of these bank ids (deleted ones too), and each live one dated from `from` to `to`. No
    * split row (NOT_SPLIT): a share has the payment's payee and would pass for the next one. No balance

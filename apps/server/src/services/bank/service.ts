@@ -913,14 +913,30 @@ export class BankService {
   }
 
   /**
+   * How far back a linked account's pending rows are asked about (SimpleFIN, Wealthsimple): the day before
+   * its oldest one, when that's before its window. A charge can stay pending for longer than the overlap
+   * and then fall off, and only a fetch that still reaches its day sees that it's gone. Not within 3 days
+   * of how far the service goes: what the fetch may not cover isn't judged, and doesn't widen it. Null when
+   * the window covers them. Worked out once, before the request: what's applied is judged by what was asked.
+   */
+  private pendingFrom(a: AccountRow, today: string, full: boolean, maxDays: number): ISODate | null {
+    if (!a.ledgerId || a.accountId === null) return null
+    const limit = addDays(today, -(maxDays - 3))
+    const pending = this.storage.registry.context(a.ledgerId).accountWide.oldestPending(a.accountId, limit)
+    if (!pending) return null
+    const from = addDays(pending, -1) < limit ? limit : addDays(pending, -1)
+    return from < this.fromFor(a, today, full, maxDays) ? from : null
+  }
+
+  /**
    * Where the fetch starts for a bank account (SimpleFIN, Wealthsimple): just before it was last
    * fetched, or (never fetched, or `full`) as far back as the service goes. A linked one's no later
-   * than its ledger account needs (`fromFor`).
+   * than its ledger account needs (`fromFor`), or its oldest pending row does (`pendingFrom`).
    */
-  private fetchFrom(a: AccountRow, today: string, full: boolean, maxDays: number) {
+  private fetchFrom(a: AccountRow, today: string, full: boolean, maxDays: number, pendingFrom: ISODate | null) {
     const oldest = addDays(today, -maxDays)
     const kept = a.fetchedAt && !full ? addDays(this.localDate(a.fetchedAt), -OVERLAP_DAYS) : oldest
-    const needed = a.ledgerId && a.accountId ? this.fromFor(a, today, full, maxDays) : kept
+    const needed = a.ledgerId && a.accountId ? (pendingFrom ?? this.fromFor(a, today, full, maxDays)) : kept
     const from = needed < kept ? needed : kept
     return from < oldest ? oldest : from
   }
@@ -929,7 +945,8 @@ export class BankService {
   private async fetchSimpleFin(row: ConnectionRow, all: AccountRow[], full: boolean): Promise<Fetched> {
     const now = this.now()
     const today = this.localDate(now)
-    const start = all.length ? all.map((a) => this.fetchFrom(a, today, full, MAX_HISTORY_DAYS)).sort()[0]! : null
+    const pending = new Map(all.map((a) => [a.id, this.pendingFrom(a, today, full, MAX_HISTORY_DAYS)]))
+    const start = all.length ? all.map((a) => this.fetchFrom(a, today, full, MAX_HISTORY_DAYS, pending.get(a.id) ?? null)).sort()[0]! : null
     try {
       this.takeRequest(row)
       // SimpleFIN caps a request at 90 days, so start no earlier than 89 days before the end.
@@ -941,7 +958,7 @@ export class BankService {
       return {
         data,
         received: (_, remote) => ({ transactions: remote.transactions, window, removed: [] }),
-        changesFor: (acct, remote) => ({ transactions: remote.transactions, scope: { from: this.fromFor(acct, today, full), to: today, floor: acct.syncFrom } }),
+        changesFor: (acct, remote) => ({ transactions: remote.transactions, scope: { from: this.fromFor(acct, today, full), to: today, floor: acct.syncFrom, pendingFrom: remote.error ? null : (pending.get(acct.id) ?? null) } }),
       }
     } catch (err) {
       return { error: this.recordFailure(row, err) }
@@ -965,7 +982,8 @@ export class BankService {
     const now = this.now()
     const today = this.localDate(now)
     const maxDays = HISTORY_DAYS.wealthsimple
-    const start = all.length ? all.map((a) => this.fetchFrom(a, today, full, maxDays)).sort()[0]! : null
+    const pending = new Map(all.map((a) => [a.id, this.pendingFrom(a, today, full, maxDays)]))
+    const start = all.length ? all.map((a) => this.fetchFrom(a, today, full, maxDays, pending.get(a.id) ?? null)).sort()[0]! : null
     try {
       this.takeRequest(row)
       const session = await this.wealthsimpleSession(row)
@@ -978,7 +996,7 @@ export class BankService {
       return {
         data,
         received: (_, remote) => ({ transactions: remote.transactions, window, removed: [] }),
-        changesFor: (acct, remote) => ({ transactions: remote.transactions, scope: { from: this.fromFor(acct, today, full, maxDays), to: today, floor: acct.syncFrom } }),
+        changesFor: (acct, remote) => ({ transactions: remote.transactions, scope: { from: this.fromFor(acct, today, full, maxDays), to: today, floor: acct.syncFrom, pendingFrom: remote.error ? null : (pending.get(acct.id) ?? null) } }),
       }
     } catch (err) {
       return { error: this.recordFailure(row, err) }
