@@ -2,7 +2,9 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
-## Unreleased
+## v0.6.4 (2026-12-27)
+
+Balance adjustments are new here, though the number goes up by a patch only. The database gets migration 0012, which adds one column and changes no data. Update balance on an account with no bank link now adds a record where it used to record a balance, in the app, the API and MCP.
 
 ### Added
 
