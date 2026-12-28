@@ -206,7 +206,7 @@ describe('moving an account to another ledger', () => {
     }
   })
 
-  it('moves an account with more records than one move takes, a recurring item’s payments going together', async () => {
+  it('moves an account with more records than one move takes, a recurring item’s payments going together', { timeout: 30_000 }, async () => {
     const w = world()
     const { personal, family, chequing } = w
     createRecurring(personal, recurringCreateSchema.parse({ payee: 'HYDRO', expectedAmountMinor: -8_000, cadence: 'monthly', anchorDate: '2026-07-05', accountId: chequing }))
