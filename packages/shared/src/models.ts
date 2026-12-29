@@ -580,6 +580,19 @@ export const bankPayloadSchema = z
   .describe('What the bank sync service sent for a transaction, as it sent it.')
 export type BankPayload = z.output<typeof bankPayloadSchema>
 
+export const pendingCheckSchema = z
+  .object({
+    outcome: z
+      .enum(['posted', 'removed', 'pending', 'unknown'])
+      .describe(
+        '`posted`: the bank has posted it, and it’s cleared now. `removed`: the bank no longer lists it, and it’s in the trash. `pending`: the bank still lists it as pending. `unknown`: this one couldn’t be judged, and `message` says why.',
+      ),
+    message: z.string().describe('What happened, as a sentence to show. For `unknown`, why: the bank’s error, or what keeps it from being asked.'),
+  })
+  .meta({ id: 'PendingCheck' })
+  .describe('What checking a pending transaction with the bank found.')
+export type PendingCheck = z.output<typeof pendingCheckSchema>
+
 export const transactionListItemSchema = transactionSchema
   .extend({
     balanceAfterMinor: minor

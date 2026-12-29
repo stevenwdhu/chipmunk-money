@@ -354,6 +354,74 @@ describe('bank connections', () => {
     expect(await transactions()).toEqual([expect.objectContaining({ externalId: 'p1', status: 'pending' })])
   })
 
+  it('checks a pending record with the bank by syncing its connection, and says what the bank had', async () => {
+    const { api, connect, remote, link, sync, transactions, storage, bridge } = await setup()
+    const visa = makeAccount(storage.registry.defaultContext(), 'TD Visa', 'credit')
+    const hold = tx('p1', '2026-10-02', '-1.09', 'Hold', { pending: true })
+    const hotel = tx('p2', '2026-10-02', '-45.00', 'Hotel', { pending: true })
+    bridge.state.accounts[1]!.transactions = [hold, hotel]
+    const conn = await connect()
+    await link(visa, remote(conn, 'visa').id, '2026-09-15')
+    await sync(conn.id)
+    const id = (externalId: string) => transactions().then((all) => all.find((t) => t.externalId === externalId)!.id)
+    const [p1, p2] = [await id('p1'), await id('p2')]
+    const check = async (transactionId: number) => (await api('POST', `/ledgers/personal/transactions/${transactionId}/check-pending`)).body as Json
+    const on = (day: string) => storage.now().setTime(Date.parse(`${day}T18:00:00Z`))
+
+    // Still pending at the bank: a sync ran, and it stays.
+    on('2026-10-10')
+    const requests = bridge.state.requests.length
+    expect(await check(p1)).toEqual({ outcome: 'pending', message: 'The bank still lists it as pending.' })
+    expect(bridge.state.requests.length).toBe(requests + 1)
+    // The sync fails: nothing is judged, and its error is the message.
+    bridge.state.status = 500
+    expect(await check(p1)).toMatchObject({ outcome: 'unknown', message: expect.stringMatching(/SimpleFIN/) })
+    bridge.state.status = 200
+    // The bank drops the hold and posts the hotel under a new id.
+    on('2026-10-14')
+    bridge.state.accounts[1]!.transactions = [tx('s2', '2026-10-02', '-47.50', 'Hotel')]
+    expect(await check(p2)).toEqual({ outcome: 'posted', message: 'The bank has posted it. It’s cleared now.' })
+    expect((await transactions()).map((t) => [t.id, t.externalId, t.status, t.amountMinor])).toEqual([[p2, 's2', 'cleared', -4750]])
+    // The same sync removed the hold, so there's nothing left to check on it.
+    expect((await api('POST', `/ledgers/personal/transactions/${p1}/check-pending`)).status).toBe(400)
+  })
+
+  it('says what a check did to a pending record even when the bank reports the account with an error', async () => {
+    const { api, connect, remote, link, sync, transactions, storage, bridge } = await setup()
+    const visa = makeAccount(storage.registry.defaultContext(), 'TD Visa', 'credit')
+    bridge.state.accounts[1]!.transactions = [tx('p1', '2026-10-02', '-1.09', 'Hold', { pending: true }), tx('p2', '2026-10-02', '-45.00', 'Hotel', { pending: true })]
+    const conn = await connect()
+    await link(visa, remote(conn, 'visa').id, '2026-09-15')
+    await sync(conn.id)
+    const all = await transactions()
+    const [p1, p2] = [all.find((t) => t.externalId === 'p1')!.id, all.find((t) => t.externalId === 'p2')!.id]
+    const check = async (id: number) => (await api('POST', `/ledgers/personal/transactions/${id}/check-pending`)).body as Json
+    bridge.state.errlist = [{ code: 'con.auth', msg: 'Sign in again', conn_id: 'CON-1' }]
+    // Still pending at the bank: the error is the answer.
+    expect(await check(p1)).toEqual({ outcome: 'unknown', message: 'Sign in again' })
+    // The data that came with the error is applied all the same, so what it did is the answer: the hotel posted.
+    bridge.state.accounts[1]!.transactions = [tx('p1', '2026-10-02', '-1.09', 'Hold', { pending: true }), tx('p2', '2026-10-02', '-45.00', 'Hotel')]
+    expect(await check(p2)).toEqual({ outcome: 'posted', message: 'The bank has posted it. It’s cleared now.' })
+    // And the hold is no longer listed.
+    bridge.state.accounts[1]!.transactions = [tx('p2', '2026-10-02', '-45.00', 'Hotel')]
+    expect(await check(p1)).toEqual({ outcome: 'removed', message: 'The bank no longer lists it, so it’s in the trash.' })
+    expect((await transactions()).map((t) => [t.id, t.status])).toEqual([[p2, 'cleared']])
+  })
+
+  it('says a pending record is too old to ask about when the service no longer reaches its day', async () => {
+    const { api, connect, remote, link, sync, transactions, storage, bridge } = await setup()
+    const visa = makeAccount(storage.registry.defaultContext(), 'TD Visa', 'credit')
+    bridge.state.accounts[1]!.transactions = [tx('p1', '2026-10-02', '-1.09', 'Hold', { pending: true })]
+    const conn = await connect()
+    await link(visa, remote(conn, 'visa').id, '2026-09-15')
+    await sync(conn.id)
+    const [pending] = await transactions()
+    storage.now().setTime(Date.parse('2027-01-20T18:00:00Z'))
+    bridge.state.accounts[1]!.transactions = []
+    expect((await api('POST', `/ledgers/personal/transactions/${pending!.id}/check-pending`)).body).toEqual({ outcome: 'unknown', message: 'It’s too old to ask SimpleFIN Bridge about.' })
+    expect(await transactions()).toEqual([expect.objectContaining({ externalId: 'p1', status: 'pending' })])
+  })
+
   it('leaves a pending charge off its recurring item, and links it when it posts under a new id', async () => {
     const { connect, remote, link, sync, transactions, ctx, bridge } = await setup()
     const visa = makeAccount(ctx, 'TD Visa', 'credit')
@@ -664,6 +732,19 @@ describe('bank sync across ledgers', () => {
       const activity = ((await api('GET', `/ledgers/${slug}/activity?entity=account`)).body as ActivityPage).items.filter((a) => a.action === 'sync')
       expect(activity.map((a) => a.summary)).toEqual([expect.stringContaining(`Synced ${name}`)])
     }
+  })
+
+  it('checks a pending record only for a key that may sync the connection', async () => {
+    const { api, ctx, list, bridge } = await twoLedgers()
+    const pending = (await list('personal')).find((t) => t.externalId === 't2')!
+    const key = async (ledgers?: string[]) =>
+      ({ authorization: `Bearer ${((await api('POST', '/api-keys', { name: 'k', scopes: ['read', 'write'], ...(ledgers ? { ledgers } : {}) })).body as ApiKeyCreated).key}` })
+    const requests = bridge.state.requests.length
+    // The connection also syncs into Family, which this key can't use.
+    const refused = await api('POST', `/ledgers/personal/transactions/${pending.id}/check-pending`, undefined, await key([ctx.ledger.id]))
+    expect(refused).toMatchObject({ status: 403, body: { error: { message: 'This connection syncs into ledgers this API key can’t use.' } } })
+    expect(bridge.state.requests.length).toBe(requests)
+    expect((await api('POST', `/ledgers/personal/transactions/${pending.id}/check-pending`, undefined, await key())).body).toMatchObject({ outcome: 'pending' })
   })
 
   it('keeps changes to one ledger’s synced transactions out of the other', async () => {

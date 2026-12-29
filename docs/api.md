@@ -161,6 +161,7 @@ Money in and out of an account. Amounts are in minor units (cents): negative is 
 | POST | `/ledgers/{ledger}/transactions/move` | Move transactions to another ledger. Accepts `?dryRun=true`. | write |
 | GET | `/ledgers/{ledger}/transactions/{id}` | Get a transaction. | read |
 | GET | `/ledgers/{ledger}/transactions/{id}/bank-data` | Get what the bank last sent for a transaction. | read |
+| POST | `/ledgers/{ledger}/transactions/{id}/check-pending` | Check a pending transaction with the bank. | write |
 | GET | `/ledgers/{ledger}/transactions/{id}/link-candidates` | Find what a transaction could pay back, or be paid back by. | read |
 | GET | `/ledgers/{ledger}/transactions/{id}/links` | List what a transaction pays back, or what paid it back. | read |
 | PUT | `/ledgers/{ledger}/transactions/{id}/links` | Set what a transaction pays back, or what paid it back. | write |

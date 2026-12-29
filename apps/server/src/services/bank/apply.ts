@@ -80,10 +80,32 @@ function one(result: { changes: number }, what: string, id: number) {
  *   checked, and a bank row that old is read only for the pending row it is (the same id, or posted under a new one):
  *   nothing that old is adopted, restored or added.
  * - Plaid: what's new or changed since the last sync, and the ids Plaid says were removed.
+ * - A check of the account's pending rows (Plaid): everything the bank lists from `checkFrom` to `to`, read only to
+ *   settle the pending rows that can be judged (checkablePending) dated in those days. One the bank lists as posted
+ *   (its id, a posted row that names it, or one matched as in 2) is that row, cleared. One it lists as pending stays.
+ *   One it doesn't list is removed (5). Nothing else: no row is adopted, restored or added, and no other row changes.
  */
 export type ApplyScope =
   | { from: ISODate; to: ISODate; floor: ISODate | null; pendingFrom?: ISODate | null }
   | { removed: Array<{ remoteId: string; raw?: unknown }>; floor: ISODate | null }
+  | { checkFrom: ISODate; to: ISODate }
+
+/**
+ * The account's pending rows the bank can be asked about (of `rows`, or of all its rows with a bank id), in every
+ * ledger that holds them: live, from a sync, and last sent by this service (`ctx` is the account's home, which has its payloads). A row
+ * with another service's id, from before the account moved to this one, is never in this service's lists, so that
+ * says nothing about it. Neither does it about a row nothing was kept for.
+ */
+export function checkablePending(ctx: AppContext, accountId: number, provider: BankProviderKind, rows: BankRow[] = ctx.accountWide.bankRows(accountId, '9999-12-31')): BankRow[] {
+  const sentBy = (remoteId: string) =>
+    ctx.q.pluck<BankProviderKind>(
+      `SELECT p.provider FROM ledger_accounts a JOIN bank_payloads p ON p.account_id = a.id
+       WHERE a.ledger_id = @ledger AND a.id = @accountId AND p.remote_id = @remoteId
+       ORDER BY p.id DESC LIMIT 1`,
+      { accountId, remoteId },
+    )
+  return rows.filter((t) => !t.frozen && !t.deletedAt && !t.bankIdOnly && t.status === 'pending' && t.origin === 'sync' && !!t.externalId && sentBy(t.externalId) === provider)
+}
 
 /**
  * Brings one account in line with what the bank reports, run in its home (`ctx`). A shared
@@ -107,7 +129,8 @@ export type ApplyScope =
  * land in the home, in the wrong ledger. Under a new id it's matched by its payee and amount. However
  * the bank sends it again, one entered by hand for the same charge has its chance first: that one is
  * adopted, and the removed row stays deleted, or one charge would be two rows. One a person deleted
- * is never restored.
+ * is never restored. A pending row of the home's that the bank removed is restored only when a posted
+ * transaction names it (Plaid), whenever that is: unnamed, the posted one is added as new.
  *
  * A row kept only for its bank id (bank_id_only: a ledger that left the account had it, and a sync
  * must not add it again) stays deleted whatever the bank sends. A pending one the bank stops
@@ -147,16 +170,20 @@ export function applyRemoteTransactions(
   /** Recurring items that get a payment back (a row restored), by ledger. */
   const gaining = new Map<string, Set<number>>()
   const window = 'from' in scope ? scope : null
+  const check = 'checkFrom' in scope ? scope : null
   // Only this account's window: when another account needs older data, the fetch reaches further
   // back, but what's older than this window was handled by earlier syncs.
   const earliest = window ? addDays(window.from, -3) : null
   /** A live pending row of the bank's dated from here on was asked about: not reported, it's gone. */
   const asked = (t: { status: string; date: string }) => !!window && (t.date >= earliest! || (t.status === 'pending' && !!window.pendingFrom && t.date >= window.pendingFrom))
-  const floor = earliest && (!scope.floor || scope.floor < earliest) ? earliest : scope.floor
-  /** A bank row from before the window, read only for a pending row it is: earlier syncs handled everything else that old. */
-  const old = (r: RemoteTransaction) => !!floor && r.date < floor
+  const floor = 'checkFrom' in scope ? null : earliest && (!scope.floor || scope.floor < earliest) ? earliest : scope.floor
+  /**
+   * A bank row from before the window, read only for a pending row it is: earlier syncs handled everything else that
+   * old. In a check every bank row is read that way, whatever its date.
+   */
+  const old = (r: RemoteTransaction) => !!check || (!!floor && r.date < floor)
   const incoming = remote
-    .filter((r) => !r.trade && (!old(r) || (!!window?.pendingFrom && r.date >= window.pendingFrom)))
+    .filter((r) => !r.trade && (!old(r) || !!check || (!!window?.pendingFrom && r.date >= window.pendingFrom)))
     .sort((a, b) => a.date.localeCompare(b.date))
   /** The old ones that were no pending row's: left as they are, and not logged. */
   const passed = new Set<string>()
@@ -164,7 +191,7 @@ export function applyRemoteTransactions(
   const removedIds = new Set('removed' in scope ? scope.removed.map((r) => r.remoteId) : [])
 
   // Rows the bank's data can touch, in every ledger: anything with a bank id, and recent ones that could be adopted.
-  const since = window ? addDays(window.from, -10) : incoming.length ? addDays(incoming[0]!.date, -10) : '9999-12-31'
+  const since = check ? addDays(check.to, 1) : window ? addDays(window.from, -10) : incoming.length ? addDays(incoming[0]!.date, -10) : '9999-12-31'
   const local = ctx.accountWide.bankRows(accountId, since)
   // The account's own row first, should a frozen one have the same bank id.
   const byExternalId = new Map(
@@ -190,6 +217,11 @@ export function applyRemoteTransactions(
   /** A pending row another ledger holds, which the bank (not a person) removed in the last 7 days. */
   const restorable = (t: LocalRow) =>
     t.ledgerId !== home && t.status === 'pending' && !!t.externalId && !!t.deletedAt && !!t.removedAt && t.removedAt >= restoreSince
+  /**
+   * A pending row of the home's that the bank (not a person) removed, which a posted row then names: it's that
+   * charge for sure, however long ago, and left deleted it would be counted nowhere.
+   */
+  const named = (t: LocalRow) => t.ledgerId === home && t.status === 'pending' && !t.bankIdOnly && !!t.deletedAt && !!t.removedAt
 
   // The bank's category comes along when it has one (Plaid); otherwise what's there stays. An amount
   // and date you corrected stay too.
@@ -233,6 +265,8 @@ export function applyRemoteTransactions(
     one(ctx.q.run('UPDATE transactions SET bank_category = @bankCategory, bank_category_confident = @bankConfident WHERE id = @id AND ledger_id = @ledger', { id, ...bank(r) }), 'bank category', id)
 
   const own = local.filter((t) => !t.frozen)
+  /** A check's pending rows: the ones the bank was asked about. */
+  const judged = new Set(check ? checkablePending(ctx, accountId, provider, own).filter((t) => t.date >= check.checkFrom && t.date <= check.to).map((t) => t.id) : [])
   /** What you entered or imported yourself, which the bank's row can turn out to be. */
   const candidates = own.filter((t) => !t.externalId && !t.deletedAt && t.origin !== 'sync')
   /**
@@ -285,7 +319,9 @@ export function applyRemoteTransactions(
     // removed: a pending one that posted under a new id (or was dropped), or one with a re-issued id.
     // And the pending ones other ledgers hold that the bank removed lately, which can come back.
     const orphaned = own.filter((t) =>
-      window
+      check
+        ? judged.has(t.id) && !reported.has(t.externalId!)
+        : window
         ? t.origin === 'sync' && !t.deletedAt && t.externalId && !reported.has(t.externalId) && asked(t) && t.date <= window.to
         : !t.deletedAt && t.externalId && removedIds.has(t.externalId),
     )
@@ -307,13 +343,25 @@ export function applyRemoteTransactions(
       // bank removed lately comes back, unless one entered by hand is the charge: then that's adopted.
       const key = payeeKeyOf(ctx, r.payee)
       const replaced = r.replaces ? byExternalId.get(r.replaces) : undefined
+      // A check settles live pending rows only. A posted row that names one which isn't (deleted, cleared already, or
+      // another account's now) is that one's, so it's no other pending row's either.
+      if (check && replaced && (replaced.frozen || replaced.deletedAt || replaced.status !== 'pending' || used.has(replaced.id))) {
+        passed.add(r.remoteId)
+        continue
+      }
       if (replaced && !replaced.frozen && !used.has(replaced.id)) {
         used.add(replaced.id)
-        const back = restorable(replaced)
+        const back = restorable(replaced) || named(replaced)
         if (back && adopt(r, key)) continue
         if (back) restore(replaced)
         write(replaced, r)
         if (!replaced.deletedAt || back) counted(replaced.ledgerId, 'updated')
+        continue
+      }
+      // A check matches by amount and payee only what's dated in its days. One with a known id, or that names a
+      // pending row, is read whatever its date: a posted row's date can be days before its pending one's.
+      if (check && r.date < check.checkFrom) {
+        passed.add(r.remoteId)
         continue
       }
       // Otherwise: posted replacing pending, or a re-issued id, matched by amount, date and payee. Or,

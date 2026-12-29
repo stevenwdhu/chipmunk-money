@@ -96,6 +96,11 @@ export interface PlaidProvider {
   /** The login's accounts and balances (no transactions), and the bank they're at. */
   fetchAccounts(accessToken: string): Promise<{ institution: { id: string; name: string } | null; accounts: RemoteAccount[] }>
   syncTransactions(accessToken: string, cursor: string | null): Promise<PlaidChanges>
+  /**
+   * Every transaction Plaid has for one account from `from` to `to`, pending and posted (/transactions/get): one
+   * that was removed, or a pending one that posted, isn't in it. All of it or an error, never a part.
+   */
+  listTransactions(accessToken: string, accountId: string, from: ISODate, to: ISODate): Promise<PlaidTransaction[]>
   /** Ends Plaid's access to the bank login. */
   removeItem(accessToken: string): Promise<void>
 }

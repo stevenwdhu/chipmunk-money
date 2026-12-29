@@ -306,6 +306,8 @@ function writeCases(ownLists: boolean): Case[] {
     { route: 'PUT /ledgers/:ledger/transactions/:id/parts', params: (c) => ({ id: ids(c).purchase }), body: () => ({ parts: [] }) },
     { route: 'DELETE /ledgers/:ledger/transactions/:id', params: (c) => ({ id: tx(c, 'TWIN SHOP') }) },
     { route: 'POST /ledgers/:ledger/transactions/:id/restore', params: (c) => ({ id: ids(c).deleted }), kinds: { id: 'deleted' } },
+    // Not pending, so there's nothing to ask the bank (400). What a check does with a bank is in the bank tests.
+    { route: 'POST /ledgers/:ledger/transactions/:id/check-pending', params: (c) => ({ id: ids(c).synced }), kinds: { id: 'synced' }, status: () => 400 },
     // Institutions and accounts
     { route: 'POST /ledgers/:ledger/institutions', body: () => ({ name: 'Twin Credit Union' }) },
     { route: 'POST /ledgers/:ledger/institutions/reorder', body: (c) => ({ ids: column(c, 'SELECT id FROM institutions WHERE ledger_id = @ledger ORDER BY id DESC') }) },

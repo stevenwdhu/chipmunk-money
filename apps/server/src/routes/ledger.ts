@@ -83,6 +83,7 @@ import {
   payeeRenameSchema,
   payeeChoiceUpdateSchema,
   payeeRuleSchema,
+  pendingCheckSchema,
   reviewRuleCreateSchema,
   reviewRuleSchema,
   payeeTotalSchema,
@@ -475,6 +476,18 @@ export function ledgerRoutes(storage: Storage, bank: BankService) {
       response: bankPayloadSchema.nullable(),
     },
     (c, { params }) => latestBankPayload(c.var.ctx, params.id),
+  )
+  r.post(
+    '/transactions/:id/check-pending',
+    {
+      ...tx,
+      scope: 'write',
+      summary: 'Check a pending transaction with the bank',
+      description:
+        'Asks the bank about a pending transaction that came from a sync, and settles it. When the bank has posted it, it’s cleared with the bank’s amount and date, and stays the same transaction. When the bank no longer lists it, it goes to the trash, as when a sync removes one. When the bank still lists it as pending, it stays. The account’s other pending transactions are settled the same way, in every ledger a shared account is in. With Plaid, only pending transactions change: nothing is added, and nothing deleted comes back. With SimpleFIN and Wealthsimple it runs a sync of the connection, which adds what’s new. With SimpleFIN that uses one of the day’s requests, and the check is refused (429) once they’re used. `unknown` means this one couldn’t be judged and stays pending, and `message` says why: the bank’s error, a transaction too old to ask about, one that came from another sync service, or one you corrected by hand. 400 for one that isn’t pending, is deleted, was entered or imported, or whose account isn’t synced now. 409 while the connection is syncing. A key limited to some ledgers needs the home of each account the connection syncs into, as for a sync.',
+      response: pendingCheckSchema,
+    },
+    (c, { params }) => bank.checkPending(c.var.ctx, params.id, usableLedgers(c)),
   )
   r.get(
     '/transactions/:id/link-candidates',

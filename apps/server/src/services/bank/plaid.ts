@@ -214,6 +214,33 @@ export function createPlaid(opts: {
       }
     },
 
+    async listTransactions(accessToken, accountId, from, to) {
+      const listed = new Map<string, PlaidTx>()
+      const incomplete = () => new ProviderRequestError('Plaid’s list of this account’s transactions wasn’t complete. Try again later.', null)
+      let total: number | null = null
+      for (let offset = 0; ; ) {
+        const r = await call<{ accounts?: Array<{ account_id: string }>; transactions?: PlaidTx[]; total_transactions?: number }>('/transactions/get', {
+          access_token: accessToken,
+          start_date: from,
+          end_date: to,
+          options: { account_ids: [accountId], count: 500, offset },
+        })
+        // What's missing from this list is taken as gone, so it has to be this account's, and whole: a list that
+        // changed between its pages can skip a transaction.
+        const page = r.transactions
+        if (!r.accounts?.some((a) => a.account_id === accountId) || !Array.isArray(page) || typeof r.total_transactions !== 'number' || (total !== null && r.total_transactions !== total)) {
+          throw incomplete()
+        }
+        total = r.total_transactions
+        for (const t of page) listed.set(t.transaction_id, t)
+        offset += page.length
+        if (offset >= total) break
+        if (!page.length) throw incomplete()
+      }
+      if (listed.size !== total) throw incomplete()
+      return [...listed.values()].filter((t) => t.account_id === accountId).map(toTransaction)
+    },
+
     async removeItem(accessToken) {
       await call('/item/remove', { access_token: accessToken })
     },

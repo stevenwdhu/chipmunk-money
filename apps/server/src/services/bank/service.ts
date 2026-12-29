@@ -16,6 +16,7 @@ import {
   type SyncResult,
   type ISODate,
   type LinkPreview,
+  type PendingCheck,
   type SwitchResult,
   type WealthsimpleConnect,
   type WealthsimpleConnectResult,
@@ -30,7 +31,7 @@ import { ulid } from '../../lib/ids'
 import { WrongSecretKeyError } from '../../lib/secrets'
 import type { Storage } from '../../storage'
 import * as accounts from '../accounts'
-import { recordActivity, type ActivityActor } from '../activity'
+import { recordActivity, type ActivityActor, type ActivityEntry } from '../activity'
 import type { AppContext } from '../context'
 import * as institutions from '../institutions'
 import { categorizeUncategorized } from '../import'
@@ -42,7 +43,7 @@ import { keepRuleNames, rebuildPayeeKeys, worldOf } from '../payee-names'
 import { applyPayeeChoices } from '../payees'
 import { tidyNewPayees } from '../payee-tidy'
 import { payeeKeyOf, payeeNameOf } from '../payee-namer'
-import { applyRemoteTransactions, syncActor, type ApplyScope } from './apply'
+import { applyRemoteTransactions, checkablePending, syncActor, type ApplyResult, type ApplyScope, type LedgerChanges } from './apply'
 import { keepTransactions, oldestStored, storedStamp, storedTransactions, type Received } from './store'
 import { applySwitch, localStamp, planSwitch, refuseSplitOffRemoval, refuseSplitRemoval } from './switching'
 import { createPlaid } from './plaid'
@@ -91,6 +92,8 @@ const MAX_HISTORY_DAYS = 90
  * far as it goes) Wealthsimple's whole history.
  */
 const HISTORY_DAYS: Record<BankProviderKind, number> = { simplefin: MAX_HISTORY_DAYS, plaid: 730, wealthsimple: 3650 }
+/** A Plaid sync checks an account's pending rows with the bank once one is this many days old: Plaid doesn't always say when one is gone. */
+const PENDING_CHECK_DAYS = 7
 /** The date of an account's oldest transaction (not deleted ones), if any: in any ledger, for a shared one. */
 const firstDate = (ctx: AppContext, accountId: number) => ctx.accountWide.firstDate(accountId)
 /** Who the activity log says made a change. */
@@ -128,7 +131,7 @@ function requireEveryLedger(ctx: AppContext, accountId: number, usable: UsableLe
  */
 export class BankService {
   /** Syncs in progress, by connection. */
-  private running = new Map<string, Promise<SyncResult>>()
+  private running = new Map<string, Promise<unknown>>()
   /**
    * Switches being reviewed (by ledger and account), and the connections they involve: those don't
    * sync on their own meanwhile, so what you review stays what's switched.
@@ -867,13 +870,142 @@ export class BankService {
    */
   async sync(id: string, opts: { full?: boolean } = {}): Promise<SyncResult> {
     const row = this.row(id)
+    return this.alone(id, () => this.runSync(row, !!opts.full))
+  }
+
+  /** One sync or check of a connection at a time (409 meanwhile), so the two never interleave. */
+  private async alone<T>(id: string, work: () => Promise<T>): Promise<T> {
     if (this.running.has(id)) throw new HTTPException(409, { message: 'This connection is already syncing.' })
-    const run = this.runSync(row, !!opts.full)
+    const run = work()
     this.running.set(id, run)
     try {
       return await run
     } finally {
       this.running.delete(id)
+    }
+  }
+
+  /**
+   * Asks the bank about a pending record, and settles it and the account's other pending ones: posted ones are
+   * cleared, and ones the bank no longer lists are removed, as a sync does. Plaid is asked for the account's
+   * transactions since its oldest pending one, and nothing but pending records changes. SimpleFIN and Wealthsimple
+   * sync the connection, which reaches back that far. Refuses (400) a record that isn't a live pending one from a
+   * sync, on an account synced now. The caller must be allowed to sync the connection (`usable`), as the check
+   * settles rows in every ledger that has the account.
+   */
+  async checkPending(ctx: AppContext, transactionId: number, usable: UsableLedgers): Promise<PendingCheck> {
+    const read = () =>
+      ctx.q.get<{ accountId: number; date: ISODate; status: string; origin: string; externalId: string | null; deletedAt: string | null; correctedAt: string | null }>(
+        `SELECT account_id AS accountId, date, status, origin, external_id AS externalId, deleted_at AS deletedAt, corrected_at AS correctedAt
+         FROM transactions WHERE id = @id AND ledger_id = @ledger`,
+        { id: transactionId },
+      )
+    const tx = read()
+    if (!tx) notFound('Transaction not found')
+    if (tx.deletedAt || tx.status !== 'pending' || tx.origin !== 'sync' || !tx.externalId) badRequest('Only a pending transaction that came from a bank sync can be checked with the bank.')
+    // The link is the account's, in its home, whichever ledger holds the record.
+    const homeId = ctx.accountWide.account(tx.accountId)?.homeLedgerId
+    const acct = homeId ? this.linkedTo(homeId, tx.accountId) : undefined
+    if (!homeId || !acct) badRequest('This transaction’s account isn’t synced with a bank now, so there’s no bank to ask.')
+    const row = this.row(acct.connectionId)
+    if (usable && this.accountRows(row.id).some((a) => a.ledgerId && a.accountId !== null && !usable.includes(a.ledgerId))) {
+      throw new HTTPException(403, { message: 'This connection syncs into ledgers this API key can’t use.' })
+    }
+    const home = homeId === ctx.ledger.id ? ctx : this.storage.registry.context(homeId)
+    const bankName = BANK_PROVIDER_LABELS[row.provider]
+    const unknown = (message: string): PendingCheck => ({ outcome: 'unknown', message })
+    const today = this.localDate(this.now())
+    const tooOld = tx.date < addDays(today, -(HISTORY_DAYS[row.provider] - 3))
+
+    /** Plaid: the record has another service's id, or nothing Plaid sent was kept for it, so its lists say nothing about it. */
+    let foreign = false
+    /** Plaid: the bank ids it lists as pending. Otherwise a sync without an error asked about every pending record it removes. */
+    let pending: Set<string> | null = null
+    /** SimpleFIN and Wealthsimple: the sync's error, or the account's. What the sync did get is applied all the same. */
+    let syncError: string | null = null
+    if (row.provider === 'plaid') {
+      foreign = !checkablePending(home, tx.accountId, 'plaid').some((t) => t.id === transactionId)
+      try {
+        pending = (await this.alone(row.id, () => this.checkPlaidPending(row, acct, home))) ?? new Set()
+      } catch (err) {
+        if (err instanceof HTTPException) throw err
+        if (!(err instanceof ProviderRequestError || err instanceof WrongSecretKeyError)) console.error('[bank] pending check failed', err)
+        return unknown(err instanceof WrongSecretKeyError ? WRONG_KEY : err instanceof Error ? err.message : String(err))
+      }
+    } else {
+      const result = await this.sync(row.id)
+      syncError = result.ok ? (result.accounts.find((a) => a.bankAccountId === acct.id)?.error ?? null) : (result.error ?? 'The sync failed.')
+    }
+
+    const now = read()
+    // A posted one that is a payment of another ledger's recurring item goes there, as after a sync.
+    if (!now) return { outcome: 'posted', message: 'The bank has posted it. It went to another ledger for its recurring item.' }
+    if (now.deletedAt) return { outcome: 'removed', message: 'The bank no longer lists it, so it’s in the trash.' }
+    if (now.status !== 'pending') return { outcome: 'posted', message: 'The bank has posted it. It’s cleared now.' }
+    if (syncError) return unknown(syncError)
+    if (tooOld) return unknown(`It’s too old to ask ${bankName} about.`)
+    if (pending ? pending.has(now.externalId ?? '') : !now.correctedAt) return { outcome: 'pending', message: 'The bank still lists it as pending.' }
+    if (foreign) return unknown(`It didn’t come from ${bankName}, so ${bankName} can’t be asked about it.`)
+    if (now.correctedAt) return unknown('You corrected it by hand, so it stays as it is.')
+    return unknown(`${bankName} couldn’t say what happened to it.`)
+  }
+
+  /**
+   * Plaid: lists a linked account's transactions since its oldest pending row that can be judged, and settles its
+   * pending rows by that (the check scope of applyRemoteTransactions). The balance, the last sync's time and the
+   * cursor stay as they are. Run in the account's home (`home`), inside `alone` or a sync. Returns the bank ids
+   * listed as pending, or null when there was no row to ask about. Throws when Plaid can't be asked: nothing
+   * is judged then.
+   */
+  private async checkPlaidPending(row: ConnectionRow, acct: AccountRow, home: AppContext): Promise<Set<string> | null> {
+    const accountId = acct.accountId!
+    const today = this.localDate(this.now())
+    // Not within 3 days of how far back Plaid goes: what its list may not cover isn't judged.
+    const limit = addDays(today, -(HISTORY_DAYS.plaid - 3))
+    const dates = checkablePending(home, accountId, 'plaid')
+      .map((t) => t.date)
+      .filter((d) => d >= limit && d <= today)
+      .sort()
+    if (!dates.length) return null
+    // A posted row can be dated the day before its pending one. Plaid doesn't say which of a transaction's dates
+    // its range goes by, so it's asked for 2 more days than are judged.
+    const checkFrom = addDays(dates[0]!, -1)
+    const from = addDays(checkFrom, -2)
+    // And to tomorrow: one authorized today can have tomorrow as its date, where the bank's day is ahead.
+    const listed = await this.plaid.listTransactions(this.storage.secrets.open(row.secret), acct.remoteId, from, addDays(today, 1))
+    // What's kept of the bank account follows: a pending one that's gone from these days is marked gone.
+    keepTransactions(this.app, acct.id, { transactions: listed, window: { from, to: today }, removed: [] }, this.now().toISOString())
+    const applied = applyRemoteTransactions(home, this.storage.ctxOf, accountId, listed, { checkFrom, to: today }, 'plaid')
+    const name = home.accountWide.account(accountId)!.name
+    const touched = this.noteChanges(home, applied, 'plaid', new Map(), (changes, parts) => ({
+      action: 'sync',
+      entity: 'account',
+      entityId: accountId,
+      summary: `Checked pending transactions on ${name} with ${acct.institution ?? acct.name}: ${parts}`,
+      after: changes,
+    }))
+    // Only the ledgers whose rows changed settle: a check that changed nothing leaves everything as it was.
+    for (const [ledgerId, t] of touched) if (applied.ledgers.has(ledgerId)) this.settle(t.ctx, t.newIds, actor('plaid'), t.posted)
+    return new Set(listed.filter((t) => t.pending).map((t) => t.remoteId))
+  }
+
+  /**
+   * After a Plaid sync: each linked account with a pending row a week old or older has its pending rows checked
+   * with the bank, since Plaid's changes don't always say when one is gone or posted. A check that fails
+   * leaves the sync as it was.
+   */
+  private async checkOldPending(row: ConnectionRow) {
+    const today = this.localDate(this.now())
+    for (const acct of this.accountRows(row.id)) {
+      if (!acct.ledgerId || acct.accountId === null || !this.storage.registry.find(acct.ledgerId)) continue
+      const home = this.storage.registry.context(acct.ledgerId)
+      const oldest = home.accountWide.oldestPending(acct.accountId, addDays(today, -(HISTORY_DAYS.plaid - 3)))
+      if (!oldest || oldest > addDays(today, -PENDING_CHECK_DAYS)) continue
+      try {
+        await this.checkPlaidPending(row, acct, home)
+      } catch (err) {
+        console.error(`[bank] checking ${acct.name}'s pending transactions failed: ${err instanceof Error ? err.message : err}`)
+      }
     }
   }
 
@@ -896,6 +1028,9 @@ export class BankService {
     this.applyToLinked(row, linked, fetched.data.accounts, fetched.changesFor, result)
     // Plaid: the next sync picks up where this one left off, now that its changes are in.
     if (fetched.cursor !== undefined) this.db.update(bankConnections).set({ cursor: fetched.cursor }).where(eq(bankConnections.id, row.id)).run()
+    // shortcut: this asks Plaid on every sync while an account has a pending row that old (one small request an
+    // account), as a once-a-day limit needs a stored value. Add one when the requests matter.
+    if (row.provider === 'plaid') await this.checkOldPending(row)
     // New payees get named by AI tidying, when it's on (in the background).
     void tidyNewPayees(worldOf(this.storage))
     return result
@@ -1051,6 +1186,39 @@ export class BankService {
     }
   }
 
+  /**
+   * What applying a bank's data to an account changed, noted for what follows (`touched`: the ledgers to settle,
+   * which it returns): the home's new and posted rows, and one activity entry (`entry`) in each ledger whose rows
+   * changed, the home's new and changed ones, and those of the ledgers it's shared with, where their rows are.
+   * Each of those settles too, and so does one where only a split row followed its payment (no entry: the
+   * payment's ledger has it).
+   */
+  private noteChanges(
+    ctx: AppContext,
+    applied: ApplyResult,
+    provider: BankProviderKind,
+    touched: Map<string, { ctx: AppContext; newIds: number[]; posted: number[] }>,
+    entry: (changes: LedgerChanges, parts: string) => ActivityEntry,
+  ) {
+    const home = touched.get(ctx.ledger.id) ?? { ctx, newIds: [], posted: [] }
+    home.newIds.push(...applied.newIds)
+    home.posted.push(...applied.posted)
+    touched.set(ctx.ledger.id, home)
+    for (const ledgerId of applied.ledgers) if (!touched.has(ledgerId)) touched.set(ledgerId, { ctx: this.storage.ctxOf(ledgerId), newIds: [], posted: [] })
+    for (const [ledgerId, changes] of applied.byLedger) {
+      const at = touched.get(ledgerId)?.ctx ?? this.storage.ctxOf(ledgerId)
+      if (!touched.has(ledgerId)) touched.set(ledgerId, { ctx: at, newIds: [], posted: [] })
+      const parts = [
+        changes.added && `${changes.added} new`,
+        changes.updated && `${changes.updated} updated`,
+        changes.adopted && `${changes.adopted} matched`,
+        changes.removed && `${changes.removed} removed`,
+      ].filter(Boolean)
+      recordActivity(at, actor(provider), entry(changes, parts.join(', ')))
+    }
+    return touched
+  }
+
   /** Puts what the bank reported into each linked ledger account. */
   private applyToLinked(row: ConnectionRow, linked: AccountRow[], remoteAccounts: RemoteAccount[], changesFor: Fetched_['changesFor'], result: SyncResult) {
     const now = this.now()
@@ -1080,32 +1248,13 @@ export class BankService {
       const applied = applyRemoteTransactions(ctx, this.storage.ctxOf, target.id, transactions, scope, row.provider)
       Object.assign(summary, { added: applied.added, updated: applied.updated, adopted: applied.adopted, removed: applied.removed })
       if (!providerError) this.alignWithBank(ctx, target.id, remote)
-      const entry = touched.get(ledger.id) ?? { ctx, newIds: [], posted: [] }
-      entry.newIds.push(...applied.newIds)
-      entry.posted.push(...applied.posted)
-      touched.set(ledger.id, entry)
-
-      // One entry in each ledger whose rows changed: the home's new and changed ones, and those of
-      // the ledgers it's shared with, where their rows are. Each of those settles too, and so does
-      // one where only a split row followed its payment (no entry: the payment's ledger has it).
-      for (const ledgerId of applied.ledgers) if (!touched.has(ledgerId)) touched.set(ledgerId, { ctx: this.storage.ctxOf(ledgerId), newIds: [], posted: [] })
-      for (const [ledgerId, changes] of applied.byLedger) {
-        const at = touched.get(ledgerId)?.ctx ?? this.storage.ctxOf(ledgerId)
-        if (!touched.has(ledgerId)) touched.set(ledgerId, { ctx: at, newIds: [], posted: [] })
-        const parts = [
-          changes.added && `${changes.added} new`,
-          changes.updated && `${changes.updated} updated`,
-          changes.adopted && `${changes.adopted} matched`,
-          changes.removed && `${changes.removed} removed`,
-        ].filter(Boolean)
-        recordActivity(at, actor(row.provider), {
-          action: 'sync',
-          entity: 'account',
-          entityId: target.id,
-          summary: `Synced ${target.name} from ${acct.institution ?? acct.name}: ${parts.join(', ')}`,
-          after: { ...changes, bankBalance: formatMoney(remote.balanceMinor, remote.currency) },
-        })
-      }
+      this.noteChanges(ctx, applied, row.provider, touched, (changes, parts) => ({
+        action: 'sync',
+        entity: 'account',
+        entityId: target.id,
+        summary: `Synced ${target.name} from ${acct.institution ?? acct.name}: ${parts}`,
+        after: { ...changes, bankBalance: formatMoney(remote.balanceMinor, remote.currency) },
+      }))
       this.db
         .update(bankAccounts)
         .set({ lastSyncedAt: now.toISOString(), error: providerError })
