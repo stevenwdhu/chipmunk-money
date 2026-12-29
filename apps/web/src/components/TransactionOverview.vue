@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { ArrowRightFromLine, Pencil, Trash2 } from '@lucide/vue'
+import { ArrowRightFromLine, Loader2, Pencil, Trash2 } from '@lucide/vue'
 import { formatDateLong, formatMoney, TRANSFER_PAYEE, type Transaction } from '@chipmunk/shared'
 import CategoryBadge from '@/components/CategoryBadge.vue'
 import CategoryParts from '@/components/CategoryParts.vue'
@@ -13,7 +13,9 @@ import TransactionLinks from '@/components/TransactionLinks.vue'
 import TransferSum from '@/components/TransferSum.vue'
 import { Button } from '@/components/ui/button'
 import { useAccounts, useCategories, useInvalidateAll, useLedgers, useShownCategory, useTransaction, useTransactionMutations, useTransferAccountName } from '@/composables/queries'
+import { useCheckPending } from '@/composables/useCheckPending'
 import { errorMessage } from '@/lib/api'
+import { canCheckPending } from '@/lib/bankAccounts'
 import { currentLedger, useLedger } from '@/lib/ledger'
 import { billCount, couldBePaidBack, couldBeRefund, linkedAcross } from '@/lib/links'
 import { payeeOf, titleOf } from '@/lib/payee'
@@ -112,6 +114,14 @@ async function notATransfer() {
   }
 }
 
+const { check, checking } = useCheckPending()
+async function checkPending() {
+  const { id } = tx.value
+  const found = await check(id)
+  // Gone from this ledger: removed, or posted and sent to another ledger. A sync can take a while, so not when another is open by now.
+  if (found && props.transaction.id === id && (found.outcome === 'removed' || live.isError.value)) emit('done')
+}
+
 /** Delete says what goes: both records of a transfer whose other side the app added, else this one. */
 const deletes = computed(() => deleteWords(tx.value))
 async function remove() {
@@ -139,8 +149,11 @@ async function remove() {
         <MoneyText :amount="tx.amountMinor" class="ml-auto text-xl font-semibold" />
       </div>
       <p v-if="sent && !tx.adjustment" class="text-sm break-words text-muted-foreground">{{ sent }}</p>
-      <div v-if="tx.status === 'pending' || totals" class="flex flex-wrap gap-1.5">
+      <div v-if="tx.status === 'pending' || totals" class="flex flex-wrap items-center gap-1.5">
         <span v-if="tx.status === 'pending'" class="rounded-full border px-1.5 text-[11px] text-muted-foreground">Pending</span>
+        <Button v-if="canCheckPending(tx, accounts.get(tx.accountId))" type="button" variant="ghost" size="xs" :disabled="checking" @click="checkPending">
+          <Loader2 v-if="checking" class="animate-spin" />Check with the bank
+        </Button>
         <span v-if="totals" class="rounded-full border px-1.5 text-[11px] text-muted-foreground" :title="TOTALS_TITLE[totals]">{{ totals }}</span>
       </div>
     </div>

@@ -40,9 +40,11 @@ import {
   useTransferCandidates,
 } from '@/composables/queries'
 import { useIsDesktop } from '@/composables/useBreakpoint'
+import { useCheckPending } from '@/composables/useCheckPending'
 import { usePayeeOptions } from '@/composables/usePayeeOptions'
 import { useToday } from '@/composables/useToday'
 import { errorMessage } from '@/lib/api'
+import { canCheckPending } from '@/lib/bankAccounts'
 import { money, shortDate } from '@/lib/format'
 import { checkLines, partLines, type PartLine } from '@/lib/parts'
 import { currentLedger, ledgerApi, useLedger } from '@/lib/ledger'
@@ -938,6 +940,15 @@ async function remove() {
   }
 }
 
+const { check, checking } = useCheckPending()
+async function checkPending() {
+  const tx = editing.value
+  if (!tx) return
+  const found = await check(tx.id)
+  // Posted, removed, or still pending with the bank's new amount or date, it isn't what the fields here say any more. What you've typed meanwhile, or another one opened, stays.
+  if (found && found.outcome !== 'unknown' && editing.value?.id === tx.id && !dirty.value) emit('done')
+}
+
 /** "It's not a transfer", for a record the app marked as looking like one: said right away, apart from saving. What's typed stays. */
 async function notATransfer() {
   const tx = editing.value
@@ -1337,6 +1348,16 @@ const kinds: Array<{ value: Kind; label: string }> = [
         <SplitPaymentDialog v-model:open="splitOpen" :tx="editing" @saved="(r) => ui.openEdit(r.transaction)" />
       </template>
     </template>
+    <!-- On a phone it's in the overview, beside Pending. -->
+    <button
+      v-if="isDesktop && editing && canCheckPending(editing, accountsById.get(editing.accountId))"
+      type="button"
+      class="self-start text-sm text-muted-foreground underline-offset-4 hover:underline disabled:pointer-events-none disabled:opacity-50"
+      :disabled="checking || dirty"
+      @click="checkPending"
+    >
+      {{ checking ? 'Checking with the bank…' : dirty ? 'Save your changes first to check with the bank' : 'Check with the bank' }}
+    </button>
     <!-- The bank's raw data is for checking a sync, on a computer. -->
     <template v-if="isDesktop && editing?.origin === 'sync'">
       <button type="button" class="self-start text-sm text-muted-foreground underline-offset-4 hover:underline" @click="showBankData = true">

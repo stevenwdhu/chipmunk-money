@@ -1,4 +1,11 @@
-import type { AccountType } from '@chipmunk/shared'
+import type { Account, AccountType, Transaction } from '@chipmunk/shared'
+
+/**
+ * Whether the bank can be asked about a transaction: a pending one a sync brought, with the bank's id, unless its
+ * account (when known) is no longer synced. A shared account's link is in its home, so elsewhere it can't be told.
+ */
+export const canCheckPending = (tx: Pick<Transaction, 'status' | 'origin' | 'externalId'>, account?: Pick<Account, 'bank' | 'sharing'>) =>
+  tx.status === 'pending' && tx.origin === 'sync' && !!tx.externalId && !(account && !account.bank && (!account.sharing || account.sharing.isHome))
 
 /** Matching a bank's account to yours: by the bank's name, and by what kind of account it looks like. */
 

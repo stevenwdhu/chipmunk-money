@@ -115,6 +115,7 @@ import type {
   CustomReportCreate,
   CustomReportUpdate,
   PayeeSearchResult,
+  PendingCheck,
   ReportPurchases,
   UpcomingPayment,
   WealthsimpleConnect,
@@ -951,6 +952,13 @@ export function useBankData(id: MaybeRefOrGetter<number | null>) {
     queryFn: () => lapi.get<BankPayload | null>(`/transactions/${toValue(id)}/bank-data`),
     enabled: computed(() => toValue(id) !== null),
   })
+}
+
+/** Asks the bank about a pending transaction (its id). It settles the account's other pending ones too, or syncs the connection, so everything refreshes as after a sync. */
+export function useCheckPendingMutation() {
+  const { lapi } = useScope()
+  const qc = useQueryClient()
+  return useMutation({ mutationFn: (id: number) => lapi.post<PendingCheck>(`/transactions/${id}/check-pending`), onSettled: () => qc.invalidateQueries() })
 }
 
 /** One transaction (such as the purchase a refund is for); nothing while `id` is null. `ledger`: the ledger that holds it when that isn't this one (a transfer's other side). */

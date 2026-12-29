@@ -2,6 +2,17 @@
 
 What changed in each release of Chipmunk, called Spending Tracker before the rename. Versions follow [Semantic Versioning](https://semver.org), and [docs/releasing.md](docs/releasing.md) says how a release is made. Docker images are on `ghcr.io/stevenwdhu/chipmunk-money` under each version (`ghcr.io/stevenwdhu/spending-tracker` up to v0.2.3).
 
+## Unreleased
+
+### Added
+
+- **Check with the bank, on a pending transaction.** Open a pending transaction that came from a bank sync and choose **Check with the bank** to ask about it now. If the bank has posted it, the same transaction is cleared, and if the bank no longer lists it, it goes to the trash. The account's other pending transactions are settled too. With Plaid only pending transactions change, so nothing is added and nothing you deleted comes back. With SimpleFIN and Wealthsimple it runs a sync of the connection, which with SimpleFIN uses one of the day's updates. In the API it's `POST /transactions/{id}/check-pending`.
+
+### Fixed
+
+- **A pending charge Plaid never reports as removed or posted is settled.** Plaid tells the app only what changed, and sometimes never says that a pending charge fell off or posted, so it stayed in the list as pending for good. Once a pending charge is 7 days old or older, each Plaid sync now asks for the account's transactions since then and settles its pending ones. Ones already stuck are settled on the next sync, unless the bank still lists them as pending. One you corrected by hand is cleared when it posts, with your amount and date, but is never removed.
+- **A charge that posts after the bank removed its pending one comes back.** With Plaid, when a pending charge was removed in one sync and its posted charge arrived in a later one, the posted charge stayed in the trash and was counted nowhere. It is restored now, as cleared.
+
 ## v0.6.5 (2026-12-28)
 
 ### Fixed
